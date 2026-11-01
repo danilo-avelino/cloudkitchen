@@ -4513,6 +4513,28 @@ async function dbSupplyAssortmentRemove(centralId, unitId, unitItemId) {
   return { error };
 }
 
+// Dias de carregamento por unidade (0=dom … 6=sáb): { [unitTenantId]: number[] }.
+// A RLS de supply_members já libera a leitura para membros da central.
+async function dbSupplyLoadDays(centralId) {
+  if (!isDbOnline() || !_client) return { data: {}, error: new Error("DB offline") };
+  const { data, error } = await _client.from("supply_members")
+    .select("member_tenant_id, load_days")
+    .eq("central_tenant_id", centralId);
+  if (error) return { data: {}, error };
+  const map = {};
+  for (const r of data || []) map[r.member_tenant_id] = (r.load_days || []).map(Number);
+  return { data: map, error: null };
+}
+
+async function dbSupplySetLoadDays(centralId, unitId, days) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const { data, error } = await _client.rpc("supply_set_load_days", {
+    p_central: centralId, p_unit: unitId, p_days: days || [],
+  });
+  if (error) return { data: null, error };
+  return { data: (data || []).map(Number), error: null };
+}
+
 // Reposição sugerida (abaixo do mínimo → completa até o máximo, descontando
 // o que já está em trânsito). unitId opcional filtra uma unidade.
 async function dbSupplyReplenishment(centralId, unitId = null) {
@@ -4611,6 +4633,7 @@ Object.assign(window, {
   dbSupplyListLedger, dbSupplyLedgerAdjust,
   dbSupplyUnitsSummary, dbSupplyUnitAssortment, dbSupplyAssortmentAdd,
   dbSupplyAssortmentSet, dbSupplyAssortmentRemove, dbSupplyReplenishment,
+  dbSupplyLoadDays, dbSupplySetLoadDays,
   mapSupplyTransferFromDb, mapSupplyRequestFromDb,
   dbSubscribeTable,
   getSession, useSession,

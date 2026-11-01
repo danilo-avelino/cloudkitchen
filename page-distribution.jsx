@@ -3,6 +3,8 @@
 // e painel de Gastos por tenant. Reusa os componentes de page-supply.jsx.
 // Spec: PRD-PRODUCAO-E-DISTRIBUICAO.md §6.
 
+import { LOAD_WEEK, upcomingLoadDates, cycleDaysAfter, daysUntil, loadQty } from "./lib-supply-load.js";
+
 const _distFmtBRL = (v) =>
   "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -933,9 +935,276 @@ function DistReplenishView({ centralId, rows, onGenerated }) {
   );
 }
 
+// Carregamento: a central escolhe os dias da semana em que carrega para cada
+// unidade e o sistema calcula quanto enviar de cada item do catálogo —
+// cobertura até o próximo carregamento + mínimo (lib-supply-load.js).
+const _distDayLabel = (d) =>
+  `${LOAD_WEEK.find((w) => w.d === d.getDay())?.short || ""} ${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
+
+function DistLoadDaySwitch({ on, disabled, onChange }) {
+  return (
+    <span style={{ position: "relative", display: "inline-block", width: 38, height: 22, flexShrink: 0 }}>
+      <input type="checkbox" checked={on} disabled={disabled}
+        onChange={(e) => !disabled && onChange(e.target.checked)}
+        style={{ position: "absolute", inset: 0, opacity: 0, margin: 0, cursor: disabled ? "not-allowed" : "pointer" }} />
+      <span style={{
+        position: "absolute", inset: 0, borderRadius: 999,
+        background: on ? "var(--ok)" : "var(--bg-3)",
+        border: `1px solid ${on ? "var(--ok-line)" : "var(--line)"}`,
+        transition: "background 140ms", opacity: disabled ? 0.6 : 1,
+      }} />
+      <span style={{
+        position: "absolute", top: 3, left: on ? 18 : 3, width: 14, height: 14, borderRadius: 50,
+        background: "var(--fg-0)", boxShadow: "0 1px 2px rgba(0,0,0,0.4)", transition: "left 140ms",
+      }} />
+    </span>
+  );
+}
+
+// Monta as linhas do carregamento de uma unidade numa data.
+function distBuildLoadLines(rows, days, loadDate) {
+  if (!loadDate) return [];
+  const cycleDays = cycleDaysAfter(days, loadDate);
+  const until = daysUntil(loadDate);
+  return (rows || []).filter((r) => r.isActive).map((r) => ({
+    ...r, ...loadQty(r, { daysUntilLoad: until, cycleDays }),
+  }));
+}
+
+function DistLoadView({ centralId, units, onGenerated }) {
+  const [unitId, setUnitId] = useState(units[0]?.tenantId || "");
+  const [daysByUnit, setDaysByUnit] = useState(null); // null = carregando
+  const [savingDays, setSavingDays] = useState(false); // guard de duplo-clique
+  const [rows, setRows] = useState(null);
+  const [dateIdx, setDateIdx] = useState(0);
+  const [overrides, setOverrides] = useState({}); // { unitItemId: qtyText }
+  const [showAll, setShowAll] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      const { data, error } = await dbSupplyLoadDays(centralId);
+      if (error) window.showToast?.(`Erro ao carregar dias de carregamento: ${error.message || error}`, { tone: "crit", ttl: 6000 });
+      setDaysByUnit(data || {});
+    })();
+  }, [centralId]);
+
+  useEffect(() => {
+    if (!units.some((u) => u.tenantId === unitId) && units[0]) setUnitId(units[0].tenantId);
+  }, [units]);
+
+  useEffect(() => {
+    if (!unitId) return;
+    let cancelled = false;
+    setRows(null); setOverrides({}); setDateIdx(0);
+    (async () => {
+      const { data, error } = await dbSupplyUnitAssortment(centralId, unitId);
+      if (cancelled) return;
+      if (error) window.showToast?.(`Erro ao carregar o catálogo: ${error.message || error}`, { tone: "crit", ttl: 6000 });
+      setRows(data || []);
+    })();
+    return () => { cancelled = true; };
+  }, [unitId]);
+
+  if (units.length === 0) {
+    return (
+      <div style={{ padding: "48px 20px", textAlign: "center", fontSize: 13, color: "var(--fg-2)" }}>
+        Nenhuma unidade ativa na rede ainda.
+      </div>
+    );
+  }
+
+  const unit = units.find((u) => u.tenantId === unitId);
+  const days = (daysByUnit && daysByUnit[unitId]) || [];
+  const dates = upcomingLoadDates(days, new Date(), 7);
+  const loadDate = dates[Math.min(dateIdx, dates.length - 1)] || null;
+  const cycle = loadDate ? cycleDaysAfter(days, loadDate) : 0;
+  const nextAfter = loadDate ? new Date(loadDate.getFullYear(), loadDate.getMonth(), loadDate.getDate() + cycle) : null;
+
+  const lines = distBuildLoadLines(rows, days, loadDate).map((l) => {
+    const qty = overrides[l.unitItemId] != null ? _distParseNum(overrides[l.unitItemId]) : l.need;
+    return { ...l, send: qty, cost: qty * l.centralCost, short: qty > l.centralQty };
+  });
+  const toSend = lines.filter((l) => l.send > 0);
+  const shown = showAll ? lines : lines.filter((l) => l.send > 0 || l.need > 0);
+  const total = toSend.reduce((s, l) => s + l.cost, 0);
+  const shortCount = toSend.filter((l) => l.short).length;
+
+  const toggleDay = async (d, on) => {
+    if (savingDays) return;
+    const next = on ? [...days, d] : days.filter((x) => x !== d);
+    setSavingDays(true);
+    try {
+      const { data, error } = await dbSupplySetLoadDays(centralId, unitId, next);
+      if (error) throw error;
+      setDaysByUnit((m) => ({ ...(m || {}), [unitId]: data }));
+      setDateIdx(0);
+    } catch (e) {
+      window.showToast?.(`Erro ao salvar dias: ${e.message || e}`, { tone: "crit", ttl: 6000 });
+    }
+    setSavingDays(false);
+  };
+
+  const generate = async () => {
+    if (busy || toSend.length === 0 || !loadDate) return;
+    setBusy(true);
+    try {
+      const { error } = await dbSupplyCreateTransfer({
+        centralId, fromTenantId: centralId, toTenantId: unitId,
+        notes: `Carregamento ${_distDayLabel(loadDate)} · cobre ${cycle} dia(s)`,
+        items: toSend.map((l) => ({ fromItemId: l.centralItemId, name: l.name, qty: l.send, unit: l.unit })),
+      });
+      if (error) throw error;
+      window.showToast?.("Rascunho de transferência criado — revise e envie na aba Transferências", { tone: "ok", ttl: 6000 });
+      setConfirmOpen(false);
+      setOverrides({});
+      await onGenerated();
+    } catch (e) {
+      window.showToast?.(`Erro ao gerar: ${e.message || e}`, { tone: "crit", ttl: 7000 });
+      setConfirmOpen(false);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "flex-start", padding: "14px 16px", background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 6, marginBottom: 18 }}>
+        <FormRow label="Unidade">
+          <select className="input" value={unitId} onChange={(e) => setUnitId(e.target.value)} style={{ minWidth: 220 }}>
+            {units.map((u) => <option key={u.tenantId} value={u.tenantId}>{u.name}</option>)}
+          </select>
+        </FormRow>
+        <div>
+          <div className="h-eyebrow" style={{ marginBottom: 8 }}>
+            Dias de carregamento {savingDays && <span style={{ color: "var(--fg-3)", textTransform: "none", letterSpacing: 0 }}>· salvando…</span>}
+          </div>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
+            {LOAD_WEEK.map((w) => (
+              <label key={w.d} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, fontSize: 11.5, color: days.includes(w.d) ? "var(--fg-0)" : "var(--fg-3)" }}>
+                {w.short}
+                <DistLoadDaySwitch on={days.includes(w.d)} disabled={savingDays || daysByUnit === null}
+                  onChange={(on) => toggleDay(w.d, on)} />
+              </label>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {daysByUnit === null || rows === null ? (
+        <div style={{ fontSize: 12.5, color: "var(--fg-3)", padding: 24, textAlign: "center" }}>Carregando…</div>
+      ) : days.length === 0 ? (
+        <div style={{ padding: "40px 20px", textAlign: "center", border: "1px dashed var(--line)", borderRadius: 8, fontSize: 13, color: "var(--fg-2)" }}>
+          Ligue os dias da semana em que você carrega para {unit?.name || "esta unidade"} e o sistema calcula quanto enviar de cada item.
+        </div>
+      ) : rows.length === 0 ? (
+        <div style={{ padding: "40px 20px", textAlign: "center", border: "1px dashed var(--line)", borderRadius: 8, fontSize: 13, color: "var(--fg-2)" }}>
+          {unit?.name} ainda não tem itens no catálogo — cadastre na aba Unidades.
+        </div>
+      ) : (
+        <>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+            <span className="h-eyebrow" style={{ marginRight: 4 }}>Carregamento</span>
+            {dates.map((d, i) => (
+              <button key={d.toISOString()} className="btn" data-size="sm"
+                data-variant={i === dateIdx ? "primary" : undefined}
+                onClick={() => { setDateIdx(i); setOverrides({}); }}>
+                {i === 0 && daysUntil(d) === 0 ? `Hoje · ${_distDayLabel(d)}` : _distDayLabel(d)}
+              </button>
+            ))}
+          </div>
+          <div style={{ fontSize: 12, color: "var(--fg-3)", marginBottom: 16, lineHeight: 1.6 }}>
+            Cobre {cycle} dia(s), até o próximo carregamento ({nextAfter ? _distDayLabel(nextAfter) : "—"}).
+            Quantidade = consumo médio/dia (30d) × {cycle} + mínimo − estoque previsto no dia − o que já está a caminho.
+          </div>
+
+          <div style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "flex-end", paddingBottom: 14, borderBottom: "1px solid var(--line)", marginBottom: 14 }}>
+            <SummaryStat label="Itens a enviar" value={String(toSend.length)} />
+            <SummaryStat label="Valor estimado" value={_distFmtBRL(total)} />
+            {shortCount > 0 && <SummaryStat label="Sem saldo na central" value={String(shortCount)} tone="crit" />}
+            <div style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center" }}>
+              <label style={{ fontSize: 12, color: "var(--fg-2)", display: "flex", gap: 6, alignItems: "center" }}>
+                <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
+                Mostrar itens já cobertos
+              </label>
+              <button className="btn" data-variant="primary" data-size="sm"
+                disabled={busy || toSend.length === 0} onClick={() => setConfirmOpen(true)}>
+                {busy ? "Gerando…" : "Gerar transferência"}
+              </button>
+            </div>
+          </div>
+
+          {shown.length === 0 ? (
+            <div style={{ padding: "32px 20px", textAlign: "center", fontSize: 13, color: "var(--fg-2)" }}>
+              Nada para enviar nesse carregamento — o estoque da unidade cobre até o próximo. ✨
+            </div>
+          ) : (
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead>
+                <tr>
+                  <th style={_distTh}>Item</th>
+                  <th style={{ ..._distTh, textAlign: "right" }}>Estoque</th>
+                  <th style={{ ..._distTh, textAlign: "right" }}>Consumo/dia</th>
+                  <th style={{ ..._distTh, textAlign: "right" }}>Previsto no dia</th>
+                  <th style={{ ..._distTh, textAlign: "right" }}>A caminho</th>
+                  <th style={{ ..._distTh, textAlign: "right" }}>Na central</th>
+                  <th style={{ ..._distTh, textAlign: "right", width: 150 }}>Enviar</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((l) => (
+                  <tr key={l.unitItemId}>
+                    <td style={_distTd}>
+                      <div style={{ color: "var(--fg-0)" }}>{l.name}</div>
+                      <div style={{ fontSize: 10.5, color: "var(--fg-3)", fontFamily: "var(--mono)" }}>
+                        {l.category || "sem categoria"} · mín {_distFmtNum(l.reorder, 2)}
+                      </div>
+                    </td>
+                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)" }}>{_distFmtNum(l.qty, 2)} {l.unit}</td>
+                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-2)" }}>
+                      {l.daily > 0 ? `${_distFmtNum(l.daily, 2)} ${l.unit}` : "—"}
+                    </td>
+                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-2)" }}>{_distFmtNum(l.projected, 2)} {l.unit}</td>
+                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-2)" }}>
+                      {l.inTransit > 0 ? `${_distFmtNum(l.inTransit, 2)} ${l.unit}` : "—"}
+                    </td>
+                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)", color: l.short ? "var(--crit)" : "var(--fg-2)" }}>
+                      {_distFmtNum(l.centralQty, 2)} {l.unit}
+                    </td>
+                    <td style={{ ..._distTd, textAlign: "right" }}>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center", justifyContent: "flex-end" }}>
+                        <input className="input mono" style={{ width: 90, textAlign: "right", borderColor: l.short ? "var(--crit-line)" : undefined }}
+                          value={overrides[l.unitItemId] != null ? overrides[l.unitItemId] : String(l.need).replace(".", ",")}
+                          onChange={(e) => setOverrides((o) => ({ ...o, [l.unitItemId]: e.target.value }))} />
+                        <span style={{ fontSize: 11, color: "var(--fg-3)", width: 24, textAlign: "left" }}>{l.unit}</span>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+
+      <ConfirmDialog
+        open={confirmOpen}
+        title="Gerar transferência do carregamento"
+        message={loadDate ? `Cria um rascunho com ${toSend.length} item(ns) para ${unit?.name} (carregamento ${_distDayLabel(loadDate)}). Nada sai do estoque até você enviar na aba Transferências.${shortCount > 0 ? ` Atenção: ${shortCount} item(ns) passam do saldo da central.` : ""}` : ""}
+        confirmLabel="Gerar rascunho"
+        tone="neutral"
+        busy={busy}
+        onConfirm={generate}
+        onCancel={() => setConfirmOpen(false)}
+      />
+    </div>
+  );
+}
+
 const _DIST_VIEWS = [
   { id: "units",       label: "Unidades" },
   { id: "replenish",   label: "Reposição" },
+  { id: "load",        label: "Carregamento" },
   { id: "transfers",   label: "Transferências" },
   { id: "requests",    label: "Solicitações" },
   { id: "divergences", label: "Divergências" },
@@ -1156,6 +1425,13 @@ function CentralDistribuicao({ scope }) {
           />
         )}
 
+        {view === "load" && (
+          <DistLoadView
+            centralId={tid} units={units}
+            onGenerated={async () => { await reload(); setView("transfers"); }}
+          />
+        )}
+
         {view === "network" && (
           <div>
             <div style={{
@@ -1340,5 +1616,6 @@ Object.assign(window, {
   CentralDistribuicao,
   // reusados pela versão mobile (page-mobile-distribution.jsx)
   SupplyLevelBar, UnitHealthBar,
+  DistLoadDaySwitch, distBuildLoadLines,
   DistAssortmentAddModal, DistAssortmentEditModal,
 });

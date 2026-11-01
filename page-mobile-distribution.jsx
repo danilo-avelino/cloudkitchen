@@ -4,6 +4,8 @@
 // ajustar mín/máx ficam no desktop — aqui dá pra gerar os rascunhos de reposição
 // (não mexem no estoque). Exclusivo de tenants kind='distribution_center'.
 
+import { LOAD_WEEK, upcomingLoadDates, cycleDaysAfter, daysUntil } from "./lib-supply-load.js";
+
 const _ctBRL = (v) => "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const _ctDate = (iso) => { if (!iso) return "—"; const d = new Date(iso); return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`; };
 const _CT_STATUS = { draft: { l: "Rascunho", t: "neutral" }, sent: { l: "Enviada", t: "warn" }, received: { l: "Recebida", t: "ok" }, cancelled: { l: "Cancelada", t: "crit" }, pending: { l: "Pendente", t: "warn" }, fulfilled: { l: "Atendido", t: "ok" }, rejected: { l: "Recusado", t: "crit" } };
@@ -76,6 +78,7 @@ function MobileDistribution() {
       <SegTabs value={view} onChange={setView} options={[
         { id: "units", label: "Unidades", count: members.length },
         { id: "replenish", label: "Repor", count: replenish.length || null, tone: "warn" },
+        { id: "load", label: "Carregar" },
         { id: "transfers", label: "Transferências" },
         { id: "requests", label: "Pedidos", count: pendingRequests || null, tone: "warn" },
         { id: "divergences", label: "Divergências" },
@@ -120,6 +123,10 @@ function MobileDistribution() {
 
         {view === "replenish" && (
           <_CtReplenish centralId={tid} rows={replenish} onGenerated={async () => { await load(tid); setView("transfers"); }} />
+        )}
+
+        {view === "load" && (
+          <_CtLoad centralId={tid} units={units} onGenerated={async () => { await load(tid); setView("transfers"); }} />
         )}
 
         {view === "transfers" && (
@@ -319,6 +326,161 @@ function _CtReplenish({ centralId, rows, onGenerated }) {
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+// Carregamento: liga/desliga os dias da semana de cada unidade e mostra quanto
+// enviar no próximo carregamento (mesmo cálculo do desktop). Ajuste fino das
+// quantidades fica no desktop; aqui gera o rascunho com o sugerido.
+const _ctDayLabel = (d) =>
+  `${LOAD_WEEK.find((w) => w.d === d.getDay())?.short || ""} ${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
+
+function _CtLoad({ centralId, units, onGenerated }) {
+  const [unitId, setUnitId] = useState(units[0]?.tenantId || "");
+  const [daysByUnit, setDaysByUnit] = useState(null);
+  const [savingDays, setSavingDays] = useState(false);
+  const [rows, setRows] = useState(null);
+  const [dateIdx, setDateIdx] = useState(0);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      const { data, error } = await dbSupplyLoadDays(centralId);
+      if (error) window.showToast?.(`Erro: ${error.message || error}`, { tone: "crit" });
+      setDaysByUnit(data || {});
+    })();
+  }, [centralId]);
+
+  useEffect(() => {
+    if (!unitId) return;
+    let cancelled = false;
+    setRows(null); setDateIdx(0);
+    (async () => {
+      const { data, error } = await dbSupplyUnitAssortment(centralId, unitId);
+      if (cancelled) return;
+      if (error) window.showToast?.(`Erro: ${error.message || error}`, { tone: "crit" });
+      setRows(data || []);
+    })();
+    return () => { cancelled = true; };
+  }, [unitId]);
+
+  if (units.length === 0) return <_CtEmpty>Nenhuma unidade ativa na rede.</_CtEmpty>;
+
+  const unit = units.find((u) => u.tenantId === unitId);
+  const days = (daysByUnit && daysByUnit[unitId]) || [];
+  const dates = upcomingLoadDates(days, new Date(), 7);
+  const loadDate = dates[Math.min(dateIdx, dates.length - 1)] || null;
+  const cycle = loadDate ? cycleDaysAfter(days, loadDate) : 0;
+  const lines = distBuildLoadLines(rows, days, loadDate).filter((l) => l.need > 0);
+  const total = lines.reduce((s, l) => s + l.need * l.centralCost, 0);
+  const short = lines.filter((l) => l.need > l.centralQty).length;
+
+  const toggleDay = async (d, on) => {
+    if (savingDays) return;
+    setSavingDays(true);
+    try {
+      const { data, error } = await dbSupplySetLoadDays(centralId, unitId, on ? [...days, d] : days.filter((x) => x !== d));
+      if (error) throw error;
+      setDaysByUnit((m) => ({ ...(m || {}), [unitId]: data }));
+      setDateIdx(0);
+    } catch (e) {
+      window.showToast?.(`Erro ao salvar dias: ${e.message || e}`, { tone: "crit", ttl: 6000 });
+    }
+    setSavingDays(false);
+  };
+
+  const generate = async () => {
+    if (busy || lines.length === 0 || !loadDate) return;
+    setBusy(true);
+    try {
+      const { error } = await dbSupplyCreateTransfer({
+        centralId, fromTenantId: centralId, toTenantId: unitId,
+        notes: `Carregamento ${_ctDayLabel(loadDate)} · cobre ${cycle} dia(s)`,
+        items: lines.map((l) => ({ fromItemId: l.centralItemId, name: l.name, qty: l.need, unit: l.unit })),
+      });
+      if (error) throw error;
+      window.showToast?.("Rascunho criado — envie pelo desktop", { tone: "ok", ttl: 6000 });
+      await onGenerated();
+    } catch (e) {
+      window.showToast?.(`Erro: ${e.message || e}`, { tone: "crit", ttl: 7000 });
+    }
+    setBusy(false);
+  };
+
+  const card = { padding: "12px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)" };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={card}>
+        <select className="input" value={unitId} onChange={(e) => setUnitId(e.target.value)} style={{ width: "100%", marginBottom: 12 }}>
+          {units.map((u) => <option key={u.tenantId} value={u.tenantId}>{u.name}</option>)}
+        </select>
+        <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", textTransform: "uppercase", marginBottom: 8 }}>
+          Dias de carregamento{savingDays ? " · salvando…" : ""}
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 4 }}>
+          {LOAD_WEEK.map((w) => (
+            <label key={w.d} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, fontSize: 11, color: days.includes(w.d) ? "var(--fg-0)" : "var(--fg-3)" }}>
+              {w.short}
+              <DistLoadDaySwitch on={days.includes(w.d)} disabled={savingDays || daysByUnit === null}
+                onChange={(on) => toggleDay(w.d, on)} />
+            </label>
+          ))}
+        </div>
+      </div>
+
+      {daysByUnit === null || rows === null ? <_CtEmpty>Carregando…</_CtEmpty>
+        : days.length === 0 ? <_CtEmpty>Ligue os dias em que você carrega para {unit?.name} e o sistema calcula o envio.</_CtEmpty>
+        : rows.length === 0 ? <_CtEmpty>{unit?.name} ainda não tem itens no catálogo.</_CtEmpty>
+        : (
+          <>
+            <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 2 }}>
+              {dates.map((d, i) => (
+                <button key={d.toISOString()} type="button" onClick={() => setDateIdx(i)}
+                  style={{ flexShrink: 0, padding: "6px 10px", borderRadius: 999, fontSize: 12,
+                    background: i === dateIdx ? "var(--accent-bright)" : "var(--bg-2)",
+                    color: i === dateIdx ? "var(--bg-0)" : "var(--fg-1)",
+                    border: `1px solid ${i === dateIdx ? "var(--accent-bright)" : "var(--line)"}` }}>
+                  {i === 0 && daysUntil(d) === 0 ? "Hoje" : _ctDayLabel(d)}
+                </button>
+              ))}
+            </div>
+
+            <div style={card}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "var(--fg-2)" }}>
+                <span>{lines.length} item(ns) · cobre {cycle} dia(s)</span>
+                <span style={{ fontFamily: "var(--mono)", color: "var(--fg-0)", fontWeight: 600 }}>{_ctBRL(total)}</span>
+              </div>
+              {short > 0 && (
+                <div style={{ fontSize: 11.5, color: "var(--crit)", marginTop: 6 }}>
+                  {short} item(ns) passam do saldo da central — ajuste no desktop antes de enviar.
+                </div>
+              )}
+              <div style={{ marginTop: 10 }}>
+                <MPrimaryButton onClick={generate} loading={busy} disabled={lines.length === 0}>
+                  Gerar rascunho
+                </MPrimaryButton>
+              </div>
+            </div>
+
+            {lines.length === 0 ? <_CtEmpty>Nada para enviar — o estoque cobre até o próximo carregamento. ✨</_CtEmpty> : (
+              <div style={{ ...card, display: "flex", flexDirection: "column", gap: 8 }}>
+                {lines.map((l) => (
+                  <div key={l.unitItemId} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                    <span style={{ flex: 1, minWidth: 0, color: "var(--fg-1)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {l.name}
+                      <span style={{ color: "var(--fg-3)", fontSize: 11 }}> · tem {l.qty.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}{l.daily > 0 ? `, ${l.daily.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}/dia` : ""}</span>
+                    </span>
+                    <span style={{ fontFamily: "var(--mono)", fontWeight: 600, color: l.need > l.centralQty ? "var(--crit)" : "var(--accent-bright)" }}>
+                      +{l.need.toLocaleString("pt-BR", { maximumFractionDigits: 3 })} {l.unit}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
     </div>
   );
 }

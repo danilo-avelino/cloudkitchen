@@ -5,6 +5,14 @@
 > tests** (seção 3) e os **commits** do front (seção 4) — este último só com
 > pedido explícito.
 
+## ⏳ Pendente (2026-11-01) — Dias de carregamento por unidade (Central de Distribuição)
+
+| # | Arquivo | O que faz |
+|---|---------|-----------|
+| 0 | `supabase/migrations/20261101120000_supply_load_days.sql` | `supply_members.load_days smallint[]` (0=dom … 6=sáb) + RPC `supply_set_load_days(p_central, p_unit, p_days int[])` (valida gestor da central + unidade ativa via `app.supply_assert_central`). Alimenta a aba **Carregamento** (desktop) / **Carregar** (mobile). O cálculo do envio é no front (`lib-supply-load.js`). |
+
+Pós-migration: `get_advisors` e conferir `prosecdef`/`proconfig` de `supply_set_load_days`.
+
 ## 0-quinquies. ✅ Aplicado em 2026-08-30 (via Supabase CLI) — Recalcular custos não chuta mais
 
 | # | Arquivo | O que faz |
