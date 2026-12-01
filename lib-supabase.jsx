@@ -2107,6 +2107,46 @@ async function dbInviteMember(tenantId, { email, password, role, ops, modules, n
   }
 }
 
+// =====================================================================
+// Agentes de IA · chaves de API (edge function `agent-keys`; MCP em `mcp`)
+// =====================================================================
+
+async function dbListAgentKeys(tenantId) {
+  if (!isDbOnline() || !_client) return { data: [], error: null };
+  const { data, error } = await _client.from("agent_api_keys")
+    .select("id, name, key_prefix, modules, created_at, last_used_at, revoked_at")
+    .eq("tenant_id", tenantId)
+    .order("created_at", { ascending: false });
+  return { data: data || [], error };
+}
+
+async function _callAgentKeys(body) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  try {
+    const { data: { session } } = await _client.auth.getSession();
+    if (!session) return { data: null, error: new Error("Não autenticado") };
+    const res = await fetch(window.SK_CONFIG?.supabaseUrl + "/functions/v1/agent-keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + session.access_token },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { data: null, error: new Error(json?.error || `[${res.status}] ${res.statusText}`) };
+    return { data: json, error: null };
+  } catch (e) {
+    return { data: null, error: e };
+  }
+}
+
+// Devolve { key, record } — a chave em texto só existe nesta resposta.
+async function dbCreateAgentKey(tenantId, { name, modules }) {
+  return _callAgentKeys({ action: "create", tenantId, name, modules });
+}
+
+async function dbRevokeAgentKey(tenantId, keyId) {
+  return _callAgentKeys({ action: "revoke", tenantId, keyId });
+}
+
 // Update único de membro (role/ops/modules em tenant_members + full_name em profiles).
 // Roteia pelo edge function `update-member` (service_role) — bypassa RLS de profiles
 // e evita roundtrips separados que silenciavam por policy.
@@ -4703,6 +4743,7 @@ Object.assign(window, {
   dbInsertTechSheetItem, dbUpdateTechSheetItem, dbDeleteTechSheetItem,
   dbListInventories, dbInsertInventory, dbUpdateInventory, dbDeleteInventory,
   dbListMembers, dbInviteMember, dbUpdateMember, dbUpdateMemberRole, dbUpdateMemberProfile, dbRemoveMember,
+  dbListAgentKeys, dbCreateAgentKey, dbRevokeAgentKey,
   dbAgilizoneListAccounts, dbAgilizoneSaveAccount, dbAgilizoneToggleAccount, dbAgilizoneDiscoverBrands, dbAgilizoneSaveBrandMap,
   dbAgilizoneListBrandMap, dbAgilizoneSync, dbAgilizoneIntegrationActive,
   dbFoodyListAccounts, dbFoodySaveAccount, dbFoodyToggleAccount, dbFoodyListPointMap, dbFoodyDiscoverPoints,

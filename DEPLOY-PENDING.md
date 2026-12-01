@@ -13,6 +13,43 @@
 
 Pós-migration: `get_advisors` e conferir `prosecdef`/`proconfig` de `supply_set_load_days`.
 
+## 0-octies. ✅ Aplicado em 2026-12-01 (migration via Supabase CLI isolado; functions via CLI) — Agentes de IA (chave de API + servidor MCP)
+
+| # | Arquivo | O que faz |
+|---|---------|-----------|
+| 0 | `supabase/migrations/20261201120000_agent_api_keys.sql` | Tabelas `agent_api_keys` (hash SHA-256 da chave, usuário-bot, módulos, revogação) e `agent_audit_log`. RLS: leitura só owner/admin, escrita só via edge function (service_role). `list_tenant_members` passa a esconder os usuários-bot da aba Usuários. GRANTs §5.3. |
+| 1 | `supabase/functions/agent-keys/index.ts` | Cria/revoga chave (owner/admin). Criar = usuário-bot `agent-<uuid>@agents.cloudkitchen.invalid` + `tenant_members` (role `manager`, modules escolhidos) + chave `ck_…` mostrada uma vez. Revogar = `revoked_at` + remove membership + ban. Deploy com `verify_jwt = true`. |
+| 2 | `supabase/functions/mcp/index.ts` | Servidor MCP remoto (Streamable HTTP, stateless). Cada ferramenta roda em transação com `SET LOCAL ROLE authenticated` + `request.jwt.claims.sub = bot`, ou seja, sob a RLS do app. 16 ferramentas: contexto, Estoque (itens, movimentos), Faturamento (CRUD com breakdown), Financeiro (plano de contas + CRUD). Usa `SUPABASE_DB_URL`. Deploy com **`verify_jwt = false`** (a chave não é JWT). |
+
+**Ordem:** migration → `agent-keys` → `mcp`.
+
+**Verificações:**
+- [x] `db push --dry-run` no workdir isolado listou só `20261201120000`; aplicada.
+- [x] Tabelas com RLS ligada, 1 policy cada, sem SELECT para `anon`; `list_tenant_members` com filtro de bots.
+- [x] `get_advisors` (security): nenhum lint novo (o de `list_tenant_members` DEFINER já existia).
+- [x] `mcp` sem chave e com chave inválida → 401 (a consulta da chave no banco via `SUPABASE_DB_URL` funciona).
+- [ ] Criar chave em Configurações > Agentes de IA → `claude mcp add --transport http cloud-kitchen <url>/functions/v1/mcp --header "Authorization: Bearer ck_…"` → `get_context`, `list_stock_items`, criar e excluir um lançamento financeiro de teste.
+- [ ] Chave com só "Financeiro": `tools/list` não mostra ferramentas de estoque; escrita fora do módulo é negada pela RLS.
+- [ ] Revogar → próxima chamada devolve 401.
+- [ ] Bot não aparece em Usuários & permissões.
+- [ ] Commit do front: `page-settings.jsx` (aba Agentes de IA), `page-mobile-settings.jsx` (aba Agentes), `lib-supabase.jsx` (`dbListAgentKeys`/`dbCreateAgentKey`/`dbRevokeAgentKey`).
+
+## 0-septies. ✅ Aplicado em 2026-11-28 (via Supabase CLI) — Módulo Escala (MVP)
+
+| # | Arquivo | O que faz |
+|---|---------|-----------|
+| 0 | `supabase/migrations/20261128120000_staff_schedule_module.sql` | Tabelas `staff_members` (cadastro + regra: 6x1/5x2/12x36, folga fixa, rodízio de domingos, turma, horário), `staff_schedule_days` (só **exceções** do dia; FK composta `(staff_id, tenant_id)`) e `staff_coverage_minimums`. RLS: leitura por `app.is_member`, escrita por `app.can_access_module(tenant,'staff')`. `app.role_default_modules` ganha `'staff'` em owner/admin/manager (corpo de prod conferido por probe antes — era idêntico à `20260712120000`). |
+
+| 1 | `supabase/migrations/20261128140000_staff_sectors.sql` | Setores cadastráveis: `staff_sectors` (nome + `min_by_weekday[7]` DOM..SÁB). `staff_members.sector` (texto fixo) → `sector_id` com FK composta `ON DELETE SET NULL (sector_id)` (excluir setor deixa o colaborador "Sem setor"). Migra dados antigos e dropa `staff_coverage_minimums`. Aba "Cobertura mínima" virou "Setores". |
+
+**Verificações (probe com `RAISE EXCEPTION`):**
+- [x] `staff_sectors`: RLS ligada, 2 policies, INSERT p/ `authenticated`; `sector` antiga e `staff_coverage_minimums` removidas; FK criada.
+- [x] 3 tabelas com RLS ligada, 2 policies cada, INSERT p/ `authenticated`, SELECT p/ `service_role`.
+- [x] `'staff'` nos presets de owner e manager; fora de kitchen.
+- [ ] `get_advisors` — **não rodado** (precisa do MCP). Sem view nem função DEFINER nova.
+- [ ] Smoke test de UI: cadastrar colaborador → grade do mês → lançar falta → conferir no celular (#/escala).
+- [ ] Commit do front: `lib-escala.js`, `lib-escala.test.js`, `page-escala.jsx`, `page-mobile-escala.jsx` + ligações em `src/App.jsx`, `src/main.jsx`, `shell.jsx`, `mobile-shell.jsx`, `page-settings.jsx`, `lib-supabase.jsx`, `package.json`.
+
 ## 0-quinquies. ✅ Aplicado em 2026-08-30 (via Supabase CLI) — Recalcular custos não chuta mais
 
 | # | Arquivo | O que faz |

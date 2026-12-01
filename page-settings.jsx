@@ -52,6 +52,7 @@ function Settings() {
             ["agilizone",    "Agilizone"],
             ["foody",        "Foody Delivery"],
             ["whatsapp",     "WhatsApp"],
+            ["agents",       "Agentes de IA"],
             ["billing",      "Plano & cobrança"],
           ].map(([id, label]) => {
             const active = tab === id;
@@ -75,6 +76,7 @@ function Settings() {
         {tab === "agilizone"    && <AgilizoneTab />}
         {tab === "foody"        && <FoodyTab />}
         {tab === "whatsapp"     && <WhatsAppTab />}
+        {tab === "agents"       && <AgentsTab />}
         {tab === "billing"      && <BillingTab />}
       </div>
     </div>
@@ -924,6 +926,227 @@ function UserModal({ initial, onClose, onSave }) {
           )}
         </div>
       </div>
+    </Modal>
+  );
+}
+
+// ===== Agentes de IA · chaves de API para o servidor MCP =====
+// Cada chave vira um usuário-bot da unidade (role manager, módulos escolhidos);
+// o MCP (edge function `mcp`) executa as ferramentas sob a RLS desse bot.
+const AGENT_MODULES = [
+  { id: "stock",   label: "Estoque" },
+  { id: "revenue", label: "Faturamento" },
+  { id: "finance", label: "Financeiro" },
+];
+const agentModuleLabel = (id) => AGENT_MODULES.find((m) => m.id === id)?.label || id;
+const agentMcpUrl = () => `${window.SK_CONFIG?.supabaseUrl || ""}/functions/v1/mcp`;
+const agentClaudeCmd = (key) =>
+  `claude mcp add --transport http cloud-kitchen ${agentMcpUrl()} --header "Authorization: Bearer ${key}"`;
+const agentFmtDate = (iso) => iso ? new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "—";
+
+async function agentCopy(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    window.showToast?.(`${label} copiado`, { tone: "ok", ttl: 1800 });
+  } catch (_) { /* noop */ }
+}
+
+function AgentsTab() {
+  const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
+  const [tenantId, setTenantId] = useState(null);
+  const [keys, setKeys] = useState([]);
+  const [tabLoading, setTabLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [revoking, setRevoking] = useState(null);
+
+  const reload = async (tid = tenantId) => {
+    if (!tid) return;
+    const { data, error } = await dbListAgentKeys(tid);
+    if (error) window.showToast?.(`Erro ao carregar chaves: ${error.message}`, { tone: "crit", ttl: 4500 });
+    else setKeys(data);
+  };
+
+  useEffect(() => {
+    if (dbStatus.state === "checking") return;
+    if (!dbStatus.isOnline) { setTabLoading(false); return; }
+    let cancelled = false;
+    (async () => {
+      try {
+        const ctx = await dbGetCurrentContext();
+        if (cancelled) return;
+        const tid = ctx?.tenant?.id || null;
+        setTenantId(tid);
+        if (tid) await reload(tid);
+      } finally {
+        if (!cancelled) setTabLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [dbStatus.state, dbStatus.isOnline]);
+
+  if (tabLoading) return <PageLoading label="Carregando agentes…" variant="table" hint="" />;
+  if (!dbStatus.isOnline || !tenantId) {
+    return <p style={{ margin: 0, color: "var(--warn)", fontSize: 13 }}>Agentes de IA só ficam disponíveis com Supabase online.</p>;
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+        <p style={{ margin: 0, color: "var(--fg-2)", fontSize: 13, maxWidth: 640 }}>
+          Agentes de IA (Claude, Cursor e outros clientes MCP) operam a unidade por código, sem abrir o navegador.
+          Cada chave só acessa os módulos escolhidos, e todas as ações ficam registradas.
+        </p>
+        <button className="btn" data-variant="primary" data-size="sm" onClick={() => setCreating(true)}>
+          <I.Plus size={13} />Nova chave
+        </button>
+      </div>
+
+      <div className="card">
+        <div className="card-body" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span className="h-eyebrow" style={{ margin: 0 }}>Endereço MCP</span>
+          <code className="mono" style={{ flex: 1, fontSize: 11.5, color: "var(--fg-1)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{agentMcpUrl()}</code>
+          <button className="btn" data-size="sm" onClick={() => agentCopy(agentMcpUrl(), "Endereço")}>Copiar</button>
+        </div>
+      </div>
+
+      <div className="card">
+        <table className="table">
+          <thead>
+            <tr><th>Agente</th><th>Chave</th><th>Módulos</th><th>Criada</th><th>Último uso</th><th>Status</th><th /></tr>
+          </thead>
+          <tbody>
+            {keys.length === 0 ? (
+              <tr><td colSpan={7} className="dim" style={{ textAlign: "center", padding: 24 }}>Nenhuma chave criada</td></tr>
+            ) : keys.map((k) => (
+              <tr key={k.id}>
+                <td style={{ color: "var(--fg-0)", fontWeight: 500 }}>{k.name}</td>
+                <td className="mono dim" style={{ fontSize: 11 }}>{k.key_prefix}…</td>
+                <td className="dim">{(k.modules || []).map(agentModuleLabel).join(", ")}</td>
+                <td className="dim mono" style={{ fontSize: 11 }}>{agentFmtDate(k.created_at)}</td>
+                <td className="dim mono" style={{ fontSize: 11 }}>{agentFmtDate(k.last_used_at)}</td>
+                <td>{k.revoked_at
+                  ? <span className="badge" data-tone="crit">Revogada</span>
+                  : <span className="badge" data-tone="ok">Ativa</span>}</td>
+                <td>{!k.revoked_at && (
+                  <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setRevoking(k)}>Revogar</button>
+                )}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {creating && <AgentKeyModal tenantId={tenantId} onClose={() => setCreating(false)} onCreated={() => reload()} />}
+      {revoking && <AgentRevokeModal tenantId={tenantId} agentKey={revoking}
+        onClose={() => setRevoking(null)} onRevoked={() => { setRevoking(null); reload(); }} />}
+    </div>
+  );
+}
+
+function AgentKeyModal({ tenantId, onClose, onCreated }) {
+  const [name, setName] = useState("");
+  const [modules, setModules] = useState(AGENT_MODULES.map((m) => m.id));
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [createdKey, setCreatedKey] = useState(null);
+  const valid = name.trim() && modules.length > 0;
+
+  const toggle = (id) => setModules((cur) => cur.includes(id) ? cur.filter((m) => m !== id) : [...cur, id]);
+
+  const submit = async () => {
+    if (savingRef.current || !valid) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const { data, error } = await dbCreateAgentKey(tenantId, { name: name.trim(), modules });
+      if (error) { window.showToast?.(`Erro ao criar chave: ${error.message}`, { tone: "crit", ttl: 4500 }); return; }
+      setCreatedKey(data.key);
+      onCreated();
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  if (createdKey) {
+    return (
+      <Modal title="Chave criada" subtitle="Copie agora: por segurança, ela não será exibida de novo." onClose={onClose} width={620}
+        footer={<button className="btn" data-variant="primary" data-size="sm" onClick={onClose}>Concluir</button>}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <FormRow label="Chave de API">
+            <div style={{ display: "flex", gap: 8 }}>
+              <input className="input mono" readOnly value={createdKey} style={{ flex: 1, fontSize: 11.5 }} />
+              <button className="btn" data-size="sm" onClick={() => agentCopy(createdKey, "Chave")}>Copiar</button>
+            </div>
+          </FormRow>
+          <FormRow label="Claude Code · comando para conectar">
+            <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+              <textarea className="input mono" readOnly rows={3} value={agentClaudeCmd(createdKey)} style={{ flex: 1, fontSize: 11, resize: "none" }} />
+              <button className="btn" data-size="sm" onClick={() => agentCopy(agentClaudeCmd(createdKey), "Comando")}>Copiar</button>
+            </div>
+          </FormRow>
+          <p style={{ margin: 0, fontSize: 12, color: "var(--fg-2)" }}>
+            Outros clientes MCP: use o endereço {agentMcpUrl()} com o cabeçalho <span className="mono">Authorization: Bearer &lt;chave&gt;</span>.
+          </p>
+        </div>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal title="Nova chave de agente" subtitle="O agente poderá ler e alterar os módulos marcados." onClose={saving ? undefined : onClose} width={480}
+      footer={<>
+        <button className="btn" data-size="sm" onClick={onClose} disabled={saving}>Cancelar</button>
+        <button className="btn" data-variant="primary" data-size="sm" disabled={!valid || saving} onClick={submit}>
+          {saving ? "Criando…" : "Criar chave"}
+        </button>
+      </>}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <FormRow label="Nome do agente">
+          <input className="input" autoFocus placeholder="Ex.: Assistente financeiro" value={name} onChange={(e) => setName(e.target.value)} />
+        </FormRow>
+        <FormRow label="Módulos liberados">
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {AGENT_MODULES.map((m) => (
+              <label key={m.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--fg-1)", cursor: "pointer" }}>
+                <input type="checkbox" checked={modules.includes(m.id)} onChange={() => toggle(m.id)} />{m.label}
+              </label>
+            ))}
+          </div>
+        </FormRow>
+      </div>
+    </Modal>
+  );
+}
+
+function AgentRevokeModal({ tenantId, agentKey, onClose, onRevoked }) {
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const confirm = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const { error } = await dbRevokeAgentKey(tenantId, agentKey.id);
+      if (error) { window.showToast?.(`Erro ao revogar: ${error.message}`, { tone: "crit", ttl: 4500 }); return; }
+      window.showToast?.(`Chave de ${agentKey.name} revogada`, { tone: "warn" });
+      onRevoked();
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="Revogar chave" onClose={busy ? undefined : onClose} width={440}
+      footer={<>
+        <button className="btn" data-size="sm" onClick={onClose} disabled={busy}>Cancelar</button>
+        <button className="btn" data-variant="danger" data-size="sm" onClick={confirm} disabled={busy}>
+          {busy ? "Revogando…" : "Revogar"}
+        </button>
+      </>}>
+      <p style={{ margin: 0, fontSize: 13, color: "var(--fg-1)" }}>
+        O agente <b>{agentKey.name}</b> perde o acesso imediatamente. Isso não pode ser desfeito: para voltar, crie uma chave nova.
+      </p>
     </Modal>
   );
 }

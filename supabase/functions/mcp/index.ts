@@ -1,0 +1,683 @@
+// mcp · servidor MCP remoto (Streamable HTTP, stateless) para agentes de IA.
+//
+// Auth: `Authorization: Bearer ck_...` (chave criada em Configurações > Agentes).
+// A chave é validada pelo hash SHA-256 em agent_api_keys. Cada ferramenta roda numa
+// transação Postgres com `SET LOCAL ROLE authenticated` e `request.jwt.claims.sub`
+// = usuário-bot da chave — ou seja, a RLS do app vale igual para o agente
+// (can_access_module, has_tenant_role, triggers). Toda chamada vai para agent_audit_log.
+//
+// Deploy com verify_jwt = false (a chave não é um JWT do Supabase).
+
+import postgres from "npm:postgres@3.4.5";
+
+const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, { prepare: false, max: 3, idle_timeout: 20 });
+
+const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const MAX_ROWS = 2000;
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, content-type, mcp-protocol-version, mcp-session-id",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+type Ctx = { keyId: string; tenantId: string; tenantName: string; botUserId: string; modules: string[] };
+type Tx = any;
+type Tool = {
+  name: string;
+  description: string;
+  module: "stock" | "revenue" | "finance" | null;
+  inputSchema: Record<string, unknown>;
+  run: (tx: Tx, args: any, ctx: Ctx) => Promise<unknown>;
+};
+
+class ToolError extends Error {}
+
+// ---------- helpers ----------
+
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+function reqDate(v: unknown, field: string): string {
+  if (typeof v !== "string" || !DATE_RE.test(v)) throw new ToolError(`${field} deve ser uma data YYYY-MM-DD`);
+  return v;
+}
+function optDate(v: unknown, field: string): string | null {
+  return v == null || v === "" ? null : reqDate(v, field);
+}
+function reqStr(v: unknown, field: string): string {
+  if (typeof v !== "string" || !v.trim()) throw new ToolError(`${field} é obrigatório`);
+  return v.trim();
+}
+function num(v: unknown, field: string): number {
+  const n = typeof v === "string" ? Number(v.replace(",", ".")) : Number(v);
+  if (!Number.isFinite(n)) throw new ToolError(`${field} deve ser numérico`);
+  return n;
+}
+function limitOf(v: unknown, def: number): number {
+  const n = v == null ? def : Math.floor(num(v, "limit"));
+  return Math.max(1, Math.min(MAX_ROWS, n));
+}
+// Copia só os campos presentes em `args` (undefined = não mexe), renomeando para a coluna.
+function pick(args: any, map: Record<string, string>, conv: Record<string, (v: any) => any> = {}) {
+  const out: Record<string, unknown> = {};
+  for (const [arg, col] of Object.entries(map)) {
+    if (args[arg] !== undefined) out[col] = conv[arg] ? conv[arg](args[arg]) : args[arg];
+  }
+  return out;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function resolveOperation(tx: Tx, ctx: Ctx, ref: unknown): Promise<string> {
+  const r = reqStr(ref, "operation");
+  const rows = UUID_RE.test(r)
+    ? await tx`select id from public.operations where tenant_id = ${ctx.tenantId} and id = ${r}`
+    : await tx`select id from public.operations where tenant_id = ${ctx.tenantId} and slug = ${r}`;
+  if (!rows.length) throw new ToolError(`Operação "${r}" não encontrada (use get_context)`);
+  return rows[0].id;
+}
+
+async function writeBreakdown(tx: Tx, ctx: Ctx, entryId: string, breakdown: unknown) {
+  if (breakdown == null || typeof breakdown !== "object" || Array.isArray(breakdown)) {
+    throw new ToolError("breakdown deve ser um objeto { slug_do_meio_de_pagamento: valor }");
+  }
+  const methods = await tx`select id, slug::text as slug from public.payment_methods where tenant_id = ${ctx.tenantId}`;
+  const bySlug: Record<string, string> = {};
+  methods.forEach((m: any) => { bySlug[m.slug.toLowerCase()] = m.id; });
+  const rows = [];
+  for (const [slug, raw] of Object.entries(breakdown as Record<string, unknown>)) {
+    const id = bySlug[slug.toLowerCase()];
+    if (!id) throw new ToolError(`Meio de pagamento "${slug}" não existe (use get_context)`);
+    const amount = num(raw, `breakdown.${slug}`);
+    if (amount < 0) throw new ToolError(`breakdown.${slug} não pode ser negativo`);
+    if (amount > 0) rows.push({ revenue_entry_id: entryId, payment_method_id: id, amount });
+  }
+  if (rows.length) await tx`insert into public.revenue_payment_breakdown ${tx(rows)}`;
+}
+
+async function assertManualSubcategory(tx: Tx, ctx: Ctx, subId: string) {
+  const rows = await tx`
+    select autofeed from public.dre_subcategories where tenant_id = ${ctx.tenantId} and id = ${subId}`;
+  if (!rows.length) throw new ToolError("Subcategoria não encontrada (use list_dre_subcategories)");
+  if (rows[0].autofeed) throw new ToolError("Subcategoria automática (autofeed) não aceita lançamento manual");
+}
+
+const REVENUE_SELECT = (tx: Tx) => tx`
+  select re.id, re.business_date::text as date, re.operation_id, o.slug::text as operation, o.name as operation_name,
+         re.shift_id, sh.name as shift, re.source::text as source, re.status::text as status,
+         re.orders_count, re.cogs::float8 as cogs, re.notes,
+         coalesce((select jsonb_object_agg(pm.slug::text, b.amount::float8)
+                     from public.revenue_payment_breakdown b
+                     join public.payment_methods pm on pm.id = b.payment_method_id
+                    where b.revenue_entry_id = re.id), '{}'::jsonb) as breakdown,
+         coalesce((select sum(b.amount) from public.revenue_payment_breakdown b
+                    where b.revenue_entry_id = re.id), 0)::float8 as total
+    from public.revenue_entries re
+    join public.operations o on o.id = re.operation_id
+    left join public.operation_shifts sh on sh.id = re.shift_id`;
+
+const FINANCE_SELECT = (tx: Tx) => tx`
+  select fe.id, fe.description, fe.value::float8 as value, fe.competence_date::text as competence_date,
+         fe.payment_date::text as payment_date, fe.status, fe.notes, fe.subcategory_id,
+         s.name as subcategory, c.name as category, fe.auto_source
+    from public.finance_entries fe
+    join public.dre_subcategories s on s.id = fe.subcategory_id
+    left join public.dre_categories c on c.id = s.category_id`;
+
+const STOCK_SELECT = (tx: Tx) => tx`
+  select si.id, si.code, si.name, si.unit, si.unit_cost::float8 as unit_cost, si.current_qty::float8 as current_qty,
+         si.reorder_point::float8 as min_qty, si.max_qty::float8 as max_qty, si.compose_cmv, si.item_kind,
+         si.category_id, c.name as category, si.supplier_id, s.name as supplier, si.notes
+    from public.stock_items si
+    left join public.stock_categories c on c.id = si.category_id
+    left join public.suppliers s on s.id = si.supplier_id`;
+
+// Início/fim de um intervalo de datas (inclusivo) no fuso de São Paulo.
+const spStart = (tx: Tx, d: string) => tx`(${d}::date)::timestamp at time zone 'America/Sao_Paulo'`;
+const spEnd = (tx: Tx, d: string) => tx`(${d}::date + 1)::timestamp at time zone 'America/Sao_Paulo'`;
+
+const MOVEMENT_KINDS = ["in", "out", "adjust", "loss", "expiration"];
+const WASTE_REASONS = ["vencido", "danificado", "estragado", "fora_de_uso"];
+const REVENUE_SOURCES = ["ifood", "rappi", "pdv", "balcao", "manual", "outro", "anota_ai", "beefood"];
+const FINANCE_STATUSES = ["paid", "pending", "scheduled", "overdue", "cancelled"];
+
+const dateRangeProps = {
+  from: { type: "string", description: "Data inicial YYYY-MM-DD (inclusiva)" },
+  to: { type: "string", description: "Data final YYYY-MM-DD (inclusiva)" },
+};
+
+// ---------- ferramentas ----------
+
+const TOOLS: Tool[] = [
+  {
+    name: "get_context",
+    module: null,
+    description: "Contexto da unidade: nome, data de hoje (São Paulo), módulos liberados para esta chave, operações (marcas) com turnos, meios de pagamento e categorias de estoque. Chame primeiro.",
+    inputSchema: { type: "object", properties: {} },
+    run: async (tx, _a, ctx) => {
+      const [today] = await tx`select (now() at time zone 'America/Sao_Paulo')::date::text as d`;
+      const operations = await tx`
+        select o.id, o.slug::text as slug, o.name, o.short_label,
+               coalesce((select jsonb_agg(jsonb_build_object('id', sh.id, 'name', sh.name) order by sh.sort_order)
+                           from public.operation_shifts sh
+                          where sh.operation_id = o.id and sh.is_active), '[]'::jsonb) as shifts
+          from public.operations o
+         where o.tenant_id = ${ctx.tenantId} and o.is_active
+         order by o.sort_order, o.name`;
+      const payment_methods = await tx`
+        select slug::text as slug, label from public.payment_methods
+         where tenant_id = ${ctx.tenantId} and is_active order by sort_order, label`;
+      const stock_categories = ctx.modules.includes("stock")
+        ? await tx`select id, name from public.stock_categories where tenant_id = ${ctx.tenantId} order by sort_order, name`
+        : [];
+      return { unit: ctx.tenantName, today: today.d, timezone: "America/Sao_Paulo", modules: ctx.modules, operations, payment_methods, stock_categories };
+    },
+  },
+
+  // ----- Estoque -----
+  {
+    name: "list_stock_items",
+    module: "stock",
+    description: "Lista insumos ativos do estoque com saldo, custo (última compra), mínimo e máximo.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        search: { type: "string", description: "Filtra por nome ou código (contém)" },
+        category_id: { type: "string" },
+        below_min: { type: "boolean", description: "Só itens com saldo abaixo do mínimo" },
+        limit: { type: "integer", default: 500 },
+      },
+    },
+    run: async (tx, a, ctx) => tx`
+      ${STOCK_SELECT(tx)}
+       where si.tenant_id = ${ctx.tenantId} and si.is_active
+         ${a.search ? tx`and (si.name ilike ${"%" + a.search + "%"} or si.code ilike ${"%" + a.search + "%"})` : tx``}
+         ${a.category_id ? tx`and si.category_id = ${a.category_id}` : tx``}
+         ${a.below_min ? tx`and si.current_qty < si.reorder_point` : tx``}
+       order by si.name
+       limit ${limitOf(a.limit, 500)}`,
+  },
+  {
+    name: "list_stock_movements",
+    module: "stock",
+    description: "Movimentações de estoque no período (datas no fuso de São Paulo). qty é com sinal: entrada positiva, saída negativa.",
+    inputSchema: {
+      type: "object",
+      required: ["from", "to"],
+      properties: {
+        ...dateRangeProps,
+        stock_item_id: { type: "string" },
+        kind: { type: "string", enum: MOVEMENT_KINDS },
+        limit: { type: "integer", default: 500 },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      const from = reqDate(a.from, "from"), to = reqDate(a.to, "to");
+      return tx`
+        select m.id, m.performed_at, m.kind::text as kind, m.qty::float8 as qty, m.unit_cost::float8 as unit_cost,
+               m.stock_item_id, si.name as item, si.unit, m.operation_id, o.slug::text as operation,
+               m.loss_reason::text as loss_reason, m.reference_type, m.notes
+          from public.stock_movements m
+          join public.stock_items si on si.id = m.stock_item_id
+          left join public.operations o on o.id = m.operation_id
+         where m.tenant_id = ${ctx.tenantId}
+           and m.performed_at >= ${spStart(tx, from)} and m.performed_at < ${spEnd(tx, to)}
+           ${a.stock_item_id ? tx`and m.stock_item_id = ${a.stock_item_id}` : tx``}
+           ${a.kind ? tx`and m.kind = ${a.kind}::app.stock_movement_kind` : tx``}
+         order by m.performed_at desc, m.id
+         limit ${limitOf(a.limit, 500)}`;
+    },
+  },
+  {
+    name: "create_stock_movement",
+    module: "stock",
+    description: "Registra uma movimentação de estoque; o saldo é atualizado automaticamente. Movimentos são imutáveis: para corrigir, lance o inverso. kind: in (entrada/compra; unit_cost atualiza o custo do insumo), out (saída), loss (desperdício, com loss_reason), expiration (vencimento), adjust (ajuste com sinal). Para in/out/loss/expiration informe qty positiva.",
+    inputSchema: {
+      type: "object",
+      required: ["stock_item_id", "kind", "qty"],
+      properties: {
+        stock_item_id: { type: "string" },
+        kind: { type: "string", enum: MOVEMENT_KINDS },
+        qty: { type: "number", description: "Quantidade na unidade do insumo. Só em adjust o sinal importa." },
+        unit_cost: { type: "number", description: "Custo unitário (entradas)" },
+        operation: { type: "string", description: "id ou slug da operação (marca) que consumiu" },
+        loss_reason: { type: "string", enum: WASTE_REASONS },
+        notes: { type: "string" },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      const kind = reqStr(a.kind, "kind");
+      if (!MOVEMENT_KINDS.includes(kind)) throw new ToolError(`kind inválido: ${kind}`);
+      const raw = num(a.qty, "qty");
+      const qty = kind === "adjust" ? raw : kind === "in" ? Math.abs(raw) : -Math.abs(raw);
+      if (qty === 0) throw new ToolError("qty não pode ser zero");
+      if (a.loss_reason != null && !WASTE_REASONS.includes(a.loss_reason)) throw new ToolError("loss_reason inválido");
+      const row: Record<string, unknown> = {
+        tenant_id: ctx.tenantId, stock_item_id: reqStr(a.stock_item_id, "stock_item_id"), kind, qty,
+        notes: a.notes || null, performed_by: ctx.botUserId,
+      };
+      if (a.unit_cost != null && num(a.unit_cost, "unit_cost") > 0) row.unit_cost = num(a.unit_cost, "unit_cost");
+      if (a.operation) row.operation_id = await resolveOperation(tx, ctx, a.operation);
+      if (a.loss_reason) row.loss_reason = a.loss_reason;
+      const [mov] = await tx`
+        insert into public.stock_movements ${tx(row)}
+        returning id, kind::text as kind, qty::float8 as qty, performed_at`;
+      const [item] = await tx`
+        select current_qty::float8 as current_qty, unit_cost::float8 as unit_cost
+          from public.stock_items where id = ${row.stock_item_id}`;
+      return { movement: mov, item_after: item };
+    },
+  },
+  {
+    name: "create_stock_item",
+    module: "stock",
+    description: "Cadastra um insumo com saldo zero. Para dar saldo inicial, use create_stock_movement kind=in em seguida.",
+    inputSchema: {
+      type: "object",
+      required: ["name", "unit"],
+      properties: {
+        name: { type: "string" },
+        unit: { type: "string", description: "Ex.: kg, g, l, ml, un" },
+        code: { type: "string" },
+        category_id: { type: "string" },
+        supplier_id: { type: "string" },
+        unit_cost: { type: "number" },
+        min_qty: { type: "number" },
+        max_qty: { type: "number" },
+        compose_cmv: { type: "boolean", default: true },
+        notes: { type: "string" },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      const row = {
+        tenant_id: ctx.tenantId, name: reqStr(a.name, "name"), unit: reqStr(a.unit, "unit"),
+        code: a.code || null, category_id: a.category_id || null, supplier_id: a.supplier_id || null,
+        unit_cost: a.unit_cost != null ? num(a.unit_cost, "unit_cost") : 0,
+        reorder_point: a.min_qty != null ? num(a.min_qty, "min_qty") : 0,
+        max_qty: a.max_qty != null ? num(a.max_qty, "max_qty") : null,
+        compose_cmv: a.compose_cmv !== false, notes: a.notes || null, current_qty: 0,
+      };
+      const [ins] = await tx`insert into public.stock_items ${tx(row)} returning id`;
+      const [item] = await tx`${STOCK_SELECT(tx)} where si.id = ${ins.id}`;
+      return item;
+    },
+  },
+  {
+    name: "update_stock_item",
+    module: "stock",
+    description: "Altera cadastro de um insumo (só os campos enviados). O saldo não muda aqui: use create_stock_movement.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string" },
+        name: { type: "string" }, unit: { type: "string" }, code: { type: "string" },
+        category_id: { type: "string" }, supplier_id: { type: "string" },
+        unit_cost: { type: "number" }, min_qty: { type: "number" }, max_qty: { type: "number" },
+        compose_cmv: { type: "boolean" }, notes: { type: "string" },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      const patch = pick(a, {
+        name: "name", unit: "unit", code: "code", category_id: "category_id", supplier_id: "supplier_id",
+        unit_cost: "unit_cost", min_qty: "reorder_point", max_qty: "max_qty", compose_cmv: "compose_cmv", notes: "notes",
+      }, {
+        unit_cost: (v) => num(v, "unit_cost"), min_qty: (v) => num(v, "min_qty"),
+        max_qty: (v) => (v == null ? null : num(v, "max_qty")),
+        category_id: (v) => v || null, supplier_id: (v) => v || null,
+      });
+      if (!Object.keys(patch).length) throw new ToolError("Nenhum campo para alterar");
+      const res = await tx`
+        update public.stock_items set ${tx(patch)}
+         where tenant_id = ${ctx.tenantId} and id = ${reqStr(a.id, "id")} and is_active
+        returning id`;
+      if (!res.length) throw new ToolError("Insumo não encontrado ou sem permissão");
+      const [item] = await tx`${STOCK_SELECT(tx)} where si.id = ${res[0].id}`;
+      return item;
+    },
+  },
+
+  // ----- Faturamento -----
+  {
+    name: "list_revenue_entries",
+    module: "revenue",
+    description: "Lançamentos de faturamento por dia/operação/turno, com breakdown por meio de pagamento e total.",
+    inputSchema: {
+      type: "object",
+      required: ["from", "to"],
+      properties: { ...dateRangeProps, operation: { type: "string", description: "id ou slug da operação" } },
+    },
+    run: async (tx, a, ctx) => {
+      const from = reqDate(a.from, "from"), to = reqDate(a.to, "to");
+      const opId = a.operation ? await resolveOperation(tx, ctx, a.operation) : null;
+      return tx`
+        ${REVENUE_SELECT(tx)}
+         where re.tenant_id = ${ctx.tenantId} and re.business_date between ${from}::date and ${to}::date
+           ${opId ? tx`and re.operation_id = ${opId}` : tx``}
+         order by re.business_date desc, o.name
+         limit ${MAX_ROWS}`;
+    },
+  },
+  {
+    name: "create_revenue_entry",
+    module: "revenue",
+    description: "Lança faturamento de um dia para uma operação (e turno, se houver). Valores por meio de pagamento em breakdown, ex.: {\"pix\": 120.5, \"credito\": 300}. Só pode haver um lançamento por dia+operação+origem+turno.",
+    inputSchema: {
+      type: "object",
+      required: ["operation", "date", "breakdown"],
+      properties: {
+        operation: { type: "string", description: "id ou slug da operação" },
+        date: { type: "string", description: "YYYY-MM-DD" },
+        breakdown: { type: "object", additionalProperties: { type: "number" } },
+        source: { type: "string", enum: REVENUE_SOURCES, default: "balcao" },
+        shift_id: { type: "string" },
+        orders_count: { type: "integer" },
+        status: { type: "string", enum: ["pending", "confirmed"], default: "pending" },
+        notes: { type: "string" },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      const operationId = await resolveOperation(tx, ctx, a.operation);
+      const date = reqDate(a.date, "date");
+      const source = a.source || "balcao";
+      if (!REVENUE_SOURCES.includes(source)) throw new ToolError(`source inválido: ${source}`);
+      const status = a.status || "pending";
+      const orders = a.orders_count != null ? Math.floor(num(a.orders_count, "orders_count")) : 0;
+      const [ins] = await tx`
+        insert into public.revenue_entries
+               (tenant_id, operation_id, business_date, source, shift_id, orders_count, status, notes)
+        values (${ctx.tenantId}, ${operationId}, ${date}::date, ${source}::app.revenue_source,
+                ${a.shift_id || null}, ${orders}, ${status}::app.revenue_status, ${a.notes || null})
+        returning id`;
+      await writeBreakdown(tx, ctx, ins.id, a.breakdown);
+      const [out] = await tx`${REVENUE_SELECT(tx)} where re.id = ${ins.id}`;
+      return out;
+    },
+  },
+  {
+    name: "update_revenue_entry",
+    module: "revenue",
+    description: "Altera um lançamento de faturamento (só os campos enviados). Se breakdown vier, substitui todos os valores por meio de pagamento.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string" },
+        operation: { type: "string" }, date: { type: "string" },
+        breakdown: { type: "object", additionalProperties: { type: "number" } },
+        source: { type: "string", enum: REVENUE_SOURCES }, shift_id: { type: ["string", "null"] },
+        orders_count: { type: "integer" }, status: { type: "string", enum: ["pending", "confirmed"] },
+        notes: { type: "string" },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      const id = reqStr(a.id, "id");
+      const found = await tx`select id from public.revenue_entries where tenant_id = ${ctx.tenantId} and id = ${id}`;
+      if (!found.length) throw new ToolError("Lançamento não encontrado");
+      const patch = pick(a, { date: "business_date", shift_id: "shift_id", orders_count: "orders_count", notes: "notes" }, {
+        date: (v) => reqDate(v, "date"), shift_id: (v) => v || null,
+        orders_count: (v) => Math.floor(num(v, "orders_count")),
+      });
+      if (a.operation !== undefined) patch.operation_id = await resolveOperation(tx, ctx, a.operation);
+      if (Object.keys(patch).length) await tx`update public.revenue_entries set ${tx(patch)} where id = ${id}`;
+      if (a.source !== undefined) {
+        if (!REVENUE_SOURCES.includes(a.source)) throw new ToolError(`source inválido: ${a.source}`);
+        await tx`update public.revenue_entries set source = ${a.source}::app.revenue_source where id = ${id}`;
+      }
+      if (a.status !== undefined) {
+        await tx`update public.revenue_entries set status = ${a.status}::app.revenue_status where id = ${id}`;
+      }
+      if (a.breakdown !== undefined) {
+        await tx`delete from public.revenue_payment_breakdown where revenue_entry_id = ${id}`;
+        await writeBreakdown(tx, ctx, id, a.breakdown);
+      }
+      const [out] = await tx`${REVENUE_SELECT(tx)} where re.id = ${id}`;
+      return out;
+    },
+  },
+  {
+    name: "delete_revenue_entry",
+    module: "revenue",
+    description: "Exclui um lançamento de faturamento (irreversível).",
+    inputSchema: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+    run: async (tx, a, ctx) => {
+      const res = await tx`delete from public.revenue_entries where tenant_id = ${ctx.tenantId} and id = ${reqStr(a.id, "id")} returning id`;
+      if (!res.length) throw new ToolError("Lançamento não encontrado ou sem permissão");
+      return { deleted: res[0].id };
+    },
+  },
+
+  // ----- Financeiro -----
+  {
+    name: "list_dre_subcategories",
+    module: "finance",
+    description: "Plano de contas da DRE (grupo > categoria > subcategoria). Subcategorias com autofeed são automáticas e não aceitam lançamento manual.",
+    inputSchema: { type: "object", properties: {} },
+    run: async (tx, _a, ctx) => tx`
+      select s.id, s.name, c.name as category, g.slug::text as group_slug, g.label as group_label, s.autofeed
+        from public.dre_subcategories s
+        join public.dre_categories c on c.id = s.category_id
+        left join public.dre_groups g on g.id = c.group_id
+       where s.tenant_id = ${ctx.tenantId}
+       order by g.sort_order nulls last, c.sort_order, s.sort_order, s.name`,
+  },
+  {
+    name: "list_finance_entries",
+    module: "finance",
+    description: "Lançamentos financeiros (despesas/receitas da DRE) no período, por data de competência (padrão) ou de pagamento.",
+    inputSchema: {
+      type: "object",
+      required: ["from", "to"],
+      properties: {
+        ...dateRangeProps,
+        date_field: { type: "string", enum: ["competence", "payment"], default: "competence" },
+        status: { type: "string", enum: FINANCE_STATUSES },
+        subcategory_id: { type: "string" },
+        limit: { type: "integer", default: 1000 },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      const from = reqDate(a.from, "from"), to = reqDate(a.to, "to");
+      const col = a.date_field === "payment" ? tx`fe.payment_date` : tx`fe.competence_date`;
+      return tx`
+        ${FINANCE_SELECT(tx)}
+         where fe.tenant_id = ${ctx.tenantId} and ${col} between ${from}::date and ${to}::date
+           ${a.status ? tx`and fe.status = ${a.status}` : tx``}
+           ${a.subcategory_id ? tx`and fe.subcategory_id = ${a.subcategory_id}` : tx``}
+         order by ${col} desc, fe.id
+         limit ${limitOf(a.limit, 1000)}`;
+    },
+  },
+  {
+    name: "create_finance_entry",
+    module: "finance",
+    description: "Cria um lançamento financeiro. value é sempre positivo (o sinal vem do grupo da DRE). competence_date define o mês da DRE.",
+    inputSchema: {
+      type: "object",
+      required: ["subcategory_id", "description", "value", "competence_date"],
+      properties: {
+        subcategory_id: { type: "string" },
+        description: { type: "string" },
+        value: { type: "number" },
+        competence_date: { type: "string", description: "YYYY-MM-DD" },
+        payment_date: { type: "string", description: "YYYY-MM-DD" },
+        status: { type: "string", enum: FINANCE_STATUSES, default: "pending" },
+        notes: { type: "string" },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      const subId = reqStr(a.subcategory_id, "subcategory_id");
+      await assertManualSubcategory(tx, ctx, subId);
+      const value = num(a.value, "value");
+      if (value <= 0) throw new ToolError("value deve ser positivo");
+      const status = a.status || "pending";
+      if (!FINANCE_STATUSES.includes(status)) throw new ToolError(`status inválido: ${status}`);
+      const row = {
+        tenant_id: ctx.tenantId, subcategory_id: subId, description: reqStr(a.description, "description"), value,
+        competence_date: reqDate(a.competence_date, "competence_date"),
+        payment_date: optDate(a.payment_date, "payment_date"), status, notes: a.notes || null,
+      };
+      const [ins] = await tx`insert into public.finance_entries ${tx(row)} returning id`;
+      const [out] = await tx`${FINANCE_SELECT(tx)} where fe.id = ${ins.id}`;
+      return out;
+    },
+  },
+  {
+    name: "update_finance_entry",
+    module: "finance",
+    description: "Altera um lançamento financeiro (só os campos enviados). payment_date null apaga a data de pagamento.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string" }, subcategory_id: { type: "string" }, description: { type: "string" },
+        value: { type: "number" }, competence_date: { type: "string" }, payment_date: { type: ["string", "null"] },
+        status: { type: "string", enum: FINANCE_STATUSES }, notes: { type: "string" },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      const id = reqStr(a.id, "id");
+      if (a.subcategory_id !== undefined) await assertManualSubcategory(tx, ctx, reqStr(a.subcategory_id, "subcategory_id"));
+      if (a.status !== undefined && !FINANCE_STATUSES.includes(a.status)) throw new ToolError(`status inválido: ${a.status}`);
+      const patch = pick(a, {
+        subcategory_id: "subcategory_id", description: "description", value: "value",
+        competence_date: "competence_date", payment_date: "payment_date", status: "status", notes: "notes",
+      }, {
+        value: (v) => { const n = num(v, "value"); if (n <= 0) throw new ToolError("value deve ser positivo"); return n; },
+        competence_date: (v) => reqDate(v, "competence_date"),
+        payment_date: (v) => optDate(v, "payment_date"),
+      });
+      if (!Object.keys(patch).length) throw new ToolError("Nenhum campo para alterar");
+      const res = await tx`
+        update public.finance_entries set ${tx(patch)}
+         where tenant_id = ${ctx.tenantId} and id = ${id} and auto_source is null
+        returning id`;
+      if (!res.length) throw new ToolError("Lançamento não encontrado, automático ou sem permissão");
+      const [out] = await tx`${FINANCE_SELECT(tx)} where fe.id = ${id}`;
+      return out;
+    },
+  },
+  {
+    name: "delete_finance_entry",
+    module: "finance",
+    description: "Exclui um lançamento financeiro manual (irreversível).",
+    inputSchema: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+    run: async (tx, a, ctx) => {
+      const res = await tx`
+        delete from public.finance_entries
+         where tenant_id = ${ctx.tenantId} and id = ${reqStr(a.id, "id")} and auto_source is null
+        returning id`;
+      if (!res.length) throw new ToolError("Lançamento não encontrado, automático ou sem permissão");
+      return { deleted: res[0].id };
+    },
+  },
+];
+
+const toolsFor = (ctx: Ctx) => TOOLS.filter((t) => t.module === null || ctx.modules.includes(t.module));
+
+// ---------- auth + execução ----------
+
+async function authenticate(req: Request): Promise<Ctx | null> {
+  const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!token.startsWith("ck_")) return null;
+  const hash = await sha256Hex(token);
+  const rows = await sql`
+    select k.id, k.tenant_id, k.bot_user_id, k.modules, t.name as tenant_name
+      from public.agent_api_keys k
+      join public.tenants t on t.id = k.tenant_id
+      join public.tenant_members tm on tm.tenant_id = k.tenant_id and tm.user_id = k.bot_user_id
+     where k.key_hash = ${hash} and k.revoked_at is null and t.status = 'active'`;
+  if (!rows.length) return null;
+  const k = rows[0];
+  sql`update public.agent_api_keys set last_used_at = now() where id = ${k.id}`.catch(() => {});
+  return { keyId: k.id, tenantId: k.tenant_id, tenantName: k.tenant_name, botUserId: k.bot_user_id, modules: k.modules || [] };
+}
+
+async function callTool(ctx: Ctx, name: string, args: any) {
+  const tool = toolsFor(ctx).find((t) => t.name === name);
+  if (!tool) return { content: [{ type: "text", text: `Ferramenta desconhecida ou não liberada para esta chave: ${name}` }], isError: true };
+  let ok = true, errMsg: string | null = null, result: unknown;
+  try {
+    result = await sql.begin(async (tx: Tx) => {
+      await tx`select set_config('request.jwt.claims', ${JSON.stringify({ sub: ctx.botUserId, role: "authenticated" })}, true)`;
+      await tx`set local role authenticated`;
+      return await tool.run(tx, args || {}, ctx);
+    });
+  } catch (e) {
+    ok = false;
+    errMsg = e instanceof Error ? e.message : String(e);
+  }
+  await sql`
+    insert into public.agent_audit_log (tenant_id, key_id, tool, args, ok, error)
+    values (${ctx.tenantId}, ${ctx.keyId}, ${name}, ${sql.json(args || {})}, ${ok}, ${errMsg})`.catch(() => {});
+  if (!ok) return { content: [{ type: "text", text: `Erro: ${errMsg}` }], isError: true };
+  return { content: [{ type: "text", text: JSON.stringify(result) }] };
+}
+
+const INSTRUCTIONS =
+  "Servidor do Cloud Kitchen (gestão de dark kitchen multi-marca). Cada chave opera uma unidade. " +
+  "Chame get_context primeiro para obter operações (marcas), turnos e meios de pagamento. " +
+  "Datas em YYYY-MM-DD no fuso America/Sao_Paulo; valores em BRL com ponto decimal. " +
+  "Ações de escrita são registradas em auditoria com a identidade do agente.";
+
+async function handleRpc(ctx: Ctx, msg: any, clientProtocol: string | null) {
+  const { id, method, params } = msg || {};
+  const reply = (result: unknown) => ({ jsonrpc: "2.0", id, result });
+  const fail = (code: number, message: string) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+  if (!msg || msg.jsonrpc !== "2.0" || typeof method !== "string") return fail(-32600, "Invalid Request");
+  if (id === undefined) return null; // notificação: sem resposta
+
+  switch (method) {
+    case "initialize": {
+      const asked = params?.protocolVersion || clientProtocol;
+      return reply({
+        protocolVersion: SUPPORTED_PROTOCOLS.includes(asked) ? asked : SUPPORTED_PROTOCOLS[0],
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "cloud-kitchen", version: "1.0.0" },
+        instructions: INSTRUCTIONS,
+      });
+    }
+    case "ping":
+      return reply({});
+    case "tools/list":
+      return reply({ tools: toolsFor(ctx).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+    case "tools/call":
+      if (!params?.name) return fail(-32602, "params.name obrigatório");
+      return reply(await callTool(ctx, params.name, params.arguments));
+    default:
+      return fail(-32601, `Method not found: ${method}`);
+  }
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  if (req.method !== "POST") {
+    return new Response("Method not allowed", { status: 405, headers: { ...corsHeaders, Allow: "POST" } });
+  }
+
+  const ctx = await authenticate(req);
+  if (!ctx) {
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Chave de API inválida ou revogada" } }), {
+      status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
+
+  let body: any;
+  try { body = await req.json(); } catch {
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }), {
+      status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
+
+  const proto = req.headers.get("mcp-protocol-version");
+  const batch = Array.isArray(body);
+  const results = (await Promise.all((batch ? body : [body]).map((m: any) => handleRpc(ctx, m, proto)))).filter(Boolean);
+  if (!results.length) return new Response(null, { status: 202, headers: corsHeaders });
+  return new Response(JSON.stringify(batch ? results : results[0]), {
+    status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+});
