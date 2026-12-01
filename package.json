@@ -9,7 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --test lib-cmv-weekly.test.js lib-supply-load.test.js"
+    "test": "node --test lib-cmv-weekly.test.js lib-supply-load.test.js lib-escala.test.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",

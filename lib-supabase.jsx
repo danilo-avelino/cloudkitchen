@@ -3392,6 +3392,114 @@ function useSession() {
 }
 
 // =====================================================================
+// Escala · colaboradores, exceções do dia e cobertura mínima (módulo 'staff')
+// A escala é derivada da regra no cliente (lib-escala.js); aqui só CRUD.
+// =====================================================================
+const _STAFF_FIELDS = "id, name, role_title, sector_id, phone, admission_date, dismissal_date, regime, fixed_day_off, second_day_off, sunday_off_every, sunday_off_anchor, shift_team, start_time, end_time, break_minutes, notes, active, created_at, updated_at";
+const _STAFF_WRITABLE = ["name", "role_title", "sector_id", "phone", "admission_date", "dismissal_date", "regime", "fixed_day_off", "second_day_off", "sunday_off_every", "sunday_off_anchor", "shift_team", "start_time", "end_time", "break_minutes", "notes", "active"];
+const _staffBody = (p) => {
+  const body = {};
+  for (const k of _STAFF_WRITABLE) if (p[k] !== undefined) body[k] = p[k] === "" ? null : p[k];
+  return body;
+};
+
+async function dbStaffList(tenantId) {
+  return dbOrMock(
+    (sb) => sb.from("staff_members").select(_STAFF_FIELDS)
+      .eq("tenant_id", tenantId).order("name", { ascending: true }),
+    null,
+  );
+}
+
+async function dbStaffInsert(tenantId, p) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const { data, error } = await _client.from("staff_members")
+    .insert({ tenant_id: tenantId, ..._staffBody(p) })
+    .select(_STAFF_FIELDS).single();
+  return { data, error };
+}
+
+async function dbStaffUpdate(id, p) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const body = _staffBody(p);
+  if (Object.keys(body).length === 0) return { data: null, error: new Error("nada a atualizar") };
+  const { data, error } = await _client.from("staff_members")
+    .update(body).eq("id", id).select(_STAFF_FIELDS).single();
+  return { data, error };
+}
+
+async function dbStaffDelete(id) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const { error } = await _client.from("staff_members").delete().eq("id", id);
+  return { error };
+}
+
+// Exceções do período [from, to]. Pagina com .range() — PostgREST corta em 1000.
+async function dbStaffListDays(tenantId, from, to) {
+  if (!isDbOnline() || !_client) return { data: [], error: null };
+  const PAGE = 1000;
+  const out = [];
+  for (let off = 0; ; off += PAGE) {
+    const { data, error } = await _client.from("staff_schedule_days")
+      .select("id, staff_id, day, status, note, updated_at")
+      .eq("tenant_id", tenantId).gte("day", from).lte("day", to)
+      .order("day", { ascending: true }).order("id", { ascending: true })
+      .range(off, off + PAGE - 1);
+    if (error) return { data: null, error };
+    out.push(...(data || []));
+    if (!data || data.length < PAGE) break;
+  }
+  return { data: out, error: null };
+}
+
+// Grava (ou remove, com status null) a exceção de um colaborador num dia.
+async function dbStaffSetDay(tenantId, staffId, day, status, note) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  if (!status) {
+    const { error } = await _client.from("staff_schedule_days").delete().eq("staff_id", staffId).eq("day", day);
+    return { error };
+  }
+  const { error } = await _client.from("staff_schedule_days")
+    .upsert({ tenant_id: tenantId, staff_id: staffId, day, status, note: note || null }, { onConflict: "staff_id,day" });
+  return { error };
+}
+
+// Setores da unidade (staff_sectors). min_by_weekday[0..6] = DOM..SÁB.
+const _STAFF_SECTOR_FIELDS = "id, name, position, min_by_weekday";
+
+async function dbStaffListSectors(tenantId) {
+  return dbOrMock(
+    (sb) => sb.from("staff_sectors").select(_STAFF_SECTOR_FIELDS)
+      .eq("tenant_id", tenantId).order("position", { ascending: true }).order("name", { ascending: true }),
+    null,
+  );
+}
+
+async function dbStaffInsertSector(tenantId, p) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const { data, error } = await _client.from("staff_sectors")
+    .insert({ tenant_id: tenantId, name: p.name, position: p.position ?? 0, min_by_weekday: p.min_by_weekday })
+    .select(_STAFF_SECTOR_FIELDS).single();
+  return { data, error };
+}
+
+async function dbStaffUpdateSector(id, p) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const body = {};
+  for (const k of ["name", "position", "min_by_weekday"]) if (p[k] !== undefined) body[k] = p[k];
+  const { data, error } = await _client.from("staff_sectors")
+    .update(body).eq("id", id).select(_STAFF_SECTOR_FIELDS).single();
+  return { data, error };
+}
+
+// Excluir não apaga colaboradores: o FK zera sector_id (ficam em "Sem setor").
+async function dbStaffDeleteSector(id) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const { error } = await _client.from("staff_sectors").delete().eq("id", id);
+  return { error };
+}
+
+// =====================================================================
 // CRM · Contatos / Funil (módulo 'crm')
 // =====================================================================
 const _CRM_CONTACT_FIELDS = "id, name, phone, email, company, notes, created_at, updated_at";
@@ -4618,6 +4726,9 @@ Object.assign(window, {
   dbCrmListContacts, dbCrmInsertContact, dbCrmUpdateContact, dbCrmDeleteContact,
   dbCrmGetOrCreateDefaultPipeline, dbCrmListDeals, dbCrmInsertDeal, dbCrmUpdateDeal, dbCrmDeleteDeal,
   dbCrmWhatsappStatus,
+  dbStaffList, dbStaffInsert, dbStaffUpdate, dbStaffDelete,
+  dbStaffListDays, dbStaffSetDay,
+  dbStaffListSectors, dbStaffInsertSector, dbStaffUpdateSector, dbStaffDeleteSector,
   dbListProductionOrders, dbInsertProductionOrder,
   dbIssueProductionOrder, dbCompleteProductionOrder, dbCancelProductionOrder, dbDeleteProductionOrder,
   dbSeparateProductionOrder, dbUnseparateProductionOrder, dbReplaceProductionOrderInputs,

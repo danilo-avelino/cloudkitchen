@@ -74,6 +74,7 @@ async function bootstrap() {
   await import("../page-delivery.jsx");
   await import("../page-cardapio.jsx");
   await import("../page-crm.jsx");
+  await import("../page-escala.jsx");
   await import("../page-requests.jsx");
   await import("../page-mobile-requests.jsx");
   await import("../page-purchases.jsx");
@@ -90,6 +91,7 @@ async function bootstrap() {
   await import("../page-mobile-delivery.jsx");
   await import("../page-mobile-cardapio.jsx");
   await import("../page-mobile-crm.jsx");
+  await import("../page-mobile-escala.jsx");
   await import("../page-mobile-supply.jsx");
   await import("../page-mobile-distribution.jsx");
   await import("../page-shopping.jsx");

@@ -4,7 +4,7 @@
 // Catálogo único de módulos do app — espelha src/App.jsx e page-settings.jsx
 // "saas" é exclusivo do superadmin (gestão multi-tenant da plataforma).
 // "transformed" deixou de ser módulo próprio em 2026-07-12 — virou abas do módulo Produção.
-const APP_MODULES = ["dashboard","requests","stock","production","supply","distribution","recipes","revenue","delivery","cardapio","crm","purchases","cmv","finance","dre","settings"];
+const APP_MODULES = ["dashboard","requests","stock","production","supply","distribution","recipes","revenue","delivery","cardapio","crm","staff","purchases","cmv","finance","dre","settings"];
 const SUPERADMIN_MODULES = ["saas"];
 
 // Preset padrão por role do banco quando o membro não tem `modules` customizado
@@ -166,6 +166,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     { id: "delivery",   label: "Logística",       icon: I.Clock },
     { id: "cardapio",   label: "Análise de Cardápio", icon: I.Recipe },
     { id: "crm",        label: "CRM",             icon: I.WhatsApp },
+    { id: "staff",      label: "Escala",          icon: I.User },
     { id: "purchases",  label: "Compras",         icon: I.ShoppingList },
     { id: "cmv",        label: "CMV & margem",    icon: I.CMV },
     { id: "finance",    label: "Financeiro",      icon: I.Finance, badge: (financeOverdue || financeSoon) || null, badgeTone: financeOverdue > 0 ? "crit" : "warn" },
@@ -324,6 +325,7 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
     delivery: "Logística",
     cardapio: "Análise de Cardápio",
     crm: "CRM",
+    staff: "Escala",
     requests: "Requisições",
     purchases: "Compras",
     cmv: "CMV & margem",

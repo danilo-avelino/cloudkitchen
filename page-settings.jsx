@@ -663,6 +663,7 @@ const USER_MODULES = [
   { id: "recipes",   label: "Fichas técnicas"  },
   { id: "revenue",   label: "Faturamento"      },
   { id: "crm",       label: "CRM"              },
+  { id: "staff",     label: "Escala"           },
   { id: "requests",  label: "Requisições"      },
   { id: "purchases", label: "Compras"          },
   { id: "cmv",       label: "CMV & margem"     },

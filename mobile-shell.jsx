@@ -6,7 +6,7 @@
 // permite lançar mobile PÁGINA POR PÁGINA sem quebrar o resto.
 
 // id → componente mobile dedicado (lidos lazy do window no render).
-const MOBILE_PAGE_IDS = ["dashboard", "stock", "purchases", "requests", "revenue", "cmv", "production", "finance", "recipes", "settings", "dre", "delivery", "cardapio", "crm", "supply", "distribution"];
+const MOBILE_PAGE_IDS = ["dashboard", "stock", "purchases", "requests", "revenue", "cmv", "production", "finance", "recipes", "settings", "dre", "delivery", "cardapio", "crm", "staff", "supply", "distribution"];
 
 // Config de navegação (espelha shell.jsx · label + ícone por módulo).
 const MNAV = [
@@ -20,6 +20,7 @@ const MNAV = [
   { id: "delivery",     label: "Logística",        icon: "Clock" },
   { id: "cardapio",     label: "Análise de Cardápio", icon: "Recipe" },
   { id: "crm",          label: "CRM",              icon: "WhatsApp" },
+  { id: "staff",        label: "Escala",           icon: "User" },
   { id: "requests",     label: "Requisições",      icon: "Request" },
   { id: "purchases",    label: "Compras",          icon: "ShoppingList" },
   { id: "cmv",          label: "CMV & margem",     icon: "CMV", short: "CMV" },
@@ -30,12 +31,12 @@ const MNAV = [
 const MNAV_BY_ID = Object.fromEntries(MNAV.map((n) => [n.id, n]));
 
 // Ordem de prioridade pra escolher os 4 atalhos da bottom nav.
-const MNAV_PRIORITY = ["dashboard", "requests", "stock", "purchases", "production", "revenue", "cmv", "finance", "dre", "recipes", "delivery", "supply", "distribution", "cardapio", "crm", "settings"];
+const MNAV_PRIORITY = ["dashboard", "requests", "stock", "purchases", "production", "revenue", "cmv", "finance", "dre", "recipes", "delivery", "supply", "distribution", "cardapio", "crm", "staff", "settings"];
 
 const M_TITLE = {
   dashboard: "Dashboard", stock: "Estoque", production: "Produção", supply: "Cadeia de suprimentos",
   distribution: "Central", recipes: "Fichas técnicas", revenue: "Faturamento",
-  delivery: "Logística", cardapio: "Cardápio", crm: "CRM", requests: "Requisições",
+  delivery: "Logística", cardapio: "Cardápio", crm: "CRM", staff: "Escala", requests: "Requisições",
   purchases: "Compras", cmv: "CMV & margem", finance: "Financeiro", dre: "DRE",
   settings: "Configurações", saas: "Gestão SaaS",
 };
@@ -254,14 +255,14 @@ function DesktopPageRender({ page, Comp, scope, setPage, user, onLogout }) {
 // Nome do componente mobile dedicado por página.
 function mobileCompName(page) {
   return { dashboard: "MobileDashboard", stock: "MobileStock", purchases: "MobilePurchases", requests: "MobileRequestsBoard", revenue: "MobileRevenue", cmv: "MobileCMV", production: "MobileProduction", finance: "MobileFinance", recipes: "MobileRecipes", settings: "MobileSettings",
-    dre: "MobileDre", delivery: "MobileDelivery", cardapio: "MobileCardapio", crm: "MobileCRM", supply: "MobileSupply", distribution: "MobileDistribution" }[page] || null;
+    dre: "MobileDre", delivery: "MobileDelivery", cardapio: "MobileCardapio", crm: "MobileCRM", staff: "MobileEscala", supply: "MobileSupply", distribution: "MobileDistribution" }[page] || null;
 }
 // Nome do componente desktop por página (globais).
 function desktopCompName(page) {
   return {
     dashboard: "Dashboard", stock: "Stock", production: "Production", supply: "Suprimentos",
     distribution: "CentralDistribuicao", recipes: "Recipes", revenue: "Revenue",
-    delivery: "DeliveryTimes", cardapio: "Cardapio", crm: "CRM", requests: "Requests",
+    delivery: "DeliveryTimes", cardapio: "Cardapio", crm: "CRM", staff: "Escala", requests: "Requests",
     purchases: "Purchases", cmv: "CMV", finance: "Finance", dre: "Dre",
     settings: "Settings", saas: "SuperAdmin",
   }[page] || null;
