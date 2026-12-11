@@ -24,6 +24,10 @@ function MobileDre() {
   const [revenueEntries, setRevenueEntries] = useState([]);
   const [stockSnapshot, setStockSnapshot] = useState({ initial: 0, final: 0 });
   const [closedPeriods, setClosedPeriods] = useState([]);
+  const [checklist, setChecklist] = useState([]);
+  const [yearData, setYearData] = useState({});
+  const [yearLoading, setYearLoading] = useState(false);
+  const [impF, setImpF] = useState("all");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -39,13 +43,14 @@ function MobileDre() {
         const [yy, mm] = period.split("-").map(Number);
         const rangeStart = `${period}-01`;
         const rangeEnd = `${period}-${String(new Date(yy, mm, 0).getDate()).padStart(2, "0")}`;
-        const [catsRes, subsRes, entRes, snapRes, revRes, closedRes] = await Promise.all([
+        const [catsRes, subsRes, entRes, snapRes, revRes, closedRes, checkRes] = await Promise.all([
           dbListDreCategories?.(tid) || { data: null },
           dbListDreSubcategories?.(tid) || { data: null },
           dbListFinanceEntries?.(tid, period) || { data: null },
           dbGetStockValueSnapshots?.(tid, period) || { data: null },
           dbListRevenueEntries?.(tid, rangeStart, rangeEnd) || { data: null },
           dbListClosedPeriods?.(tid) || { data: null },
+          dbListClosingChecklist?.(tid, period) || { data: null },
         ]);
         if (cancelled) return;
         if (catsRes.data) { setCategories(catsRes.data); setSource("db"); }
@@ -54,6 +59,7 @@ function MobileDre() {
         if (snapRes.data) setStockSnapshot(snapRes.data);
         if (revRes.data) setRevenueEntries(revRes.data);
         if (closedRes.data) setClosedPeriods(closedRes.data);
+        if (checkRes.data) setChecklist(checkRes.data);
       } finally { if (!cancelled) setPageLoading(false); }
     })();
     return () => { cancelled = true; };
@@ -66,6 +72,32 @@ function MobileDre() {
   }, [inPeriod, categories, subcategories, period, stockSnapshot, revenueEntries, source]);
 
   const isClosed = closedPeriods.some((c) => c.period === period);
+
+  // Comparativo anual · só carrega ao abrir a aba Fechamento (12 meses em paralelo).
+  const year = period.slice(0, 4);
+  useEffect(() => {
+    if (tab !== "fechamento" || source !== "db" || !tenantId || typeof window.loadYearSummaries !== "function") return;
+    let cancelled = false;
+    setYearLoading(true);
+    window.loadYearSummaries({ year, tenantId, categories, subcategories, source })
+      .then((d) => { if (!cancelled) setYearData(d || {}); })
+      .catch(() => { if (!cancelled) setYearData({}); })
+      .finally(() => { if (!cancelled) setYearLoading(false); });
+    return () => { cancelled = true; };
+  }, [tab, year, tenantId, categories, subcategories, source]);
+
+  // Mesma regra do desktop: item do checklist está resolvido se há lançamento ligado a ele no mês.
+  const checklistForPeriod = useMemo(() => checklist
+    .filter((c) => !c.startPeriod || c.startPeriod <= period)
+    .map((c) => {
+      const linked = inPeriod.filter((e) => e.checklistItemId === c.id);
+      if (linked.length) return { ...c, status: "filled", actual: linked.reduce((a, e) => a + (Number(e.value) || 0), 0) };
+      return c.status === "filled" ? { ...c, status: c.expected > 0 ? "estimated" : "pending", actual: null } : c;
+    }), [checklist, inPeriod, period]);
+  const closing = window.dreClosingData
+    ? window.dreClosingData({ checklistForPeriod, closedPeriods, yearData, year, period })
+    : { imp: [], months: [], kpis: [], done: 0, total: 0 };
+  const pendImp = closing.total - closing.done;
 
   const doClose = async () => {
     if (busy) return; setBusy(true);
@@ -95,7 +127,7 @@ function MobileDre() {
 
   return (
     <MobilePage>
-      <SegTabs value={tab} onChange={setTab} options={[{ id: "dre", label: "DRE" }, { id: "fechamento", label: "Fechamento" }]} />
+      <CkChips value={tab} onChange={setTab} tabs={[{ id: "dre", label: "DRE" }, { id: "fechamento", label: isClosed ? "Fechamento · fechado" : "Fechamento" }]} />
       <div style={{ padding: "10px 14px 6px" }}>
         <select value={period} onChange={(e) => setPeriod(e.target.value)} style={{ ...mInput, height: 40 }}>
           {_drPeriodOptions().map((p) => <option key={p} value={p}>{_drPeriodLabel(p)}{closedPeriods.some((c) => c.period === p) ? " · fechado" : ""}</option>)}
@@ -105,7 +137,11 @@ function MobileDre() {
       {tab === "dre" ? (
         <MobileScroll style={{ padding: "0 14px 16px" }}>
           {/* P&L */}
-          <div style={{ borderRadius: 12, background: "var(--bg-1)", border: "1px solid var(--line)", overflow: "hidden", marginBottom: 14 }}>
+          <div style={{ borderRadius: 14, background: "var(--bg-1)", border: "1px solid var(--line)", overflow: "hidden", marginBottom: 14 }}>
+            <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-soft)" }}>
+              <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>DRE · {_drPeriodLabel(period)}</h2>
+              <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Competência · {inPeriod.length} lançamentos</span>
+            </div>
             <_PLine label="Receita bruta" value={summary?.receita} base={rev} strong />
             <_PLine label="(−) Deduções" value={-(summary?.deducoes || 0)} base={rev} dim />
             <_PLine label="= Receita líquida" value={summary?.receitaLiq} base={rev} accent />
@@ -134,34 +170,45 @@ function MobileDre() {
           </div>
         </MobileScroll>
       ) : (
-        <MobileScroll style={{ padding: "12px 14px" }}>
-          <div style={{ padding: "14px", borderRadius: 12, background: isClosed ? "var(--ok-soft)" : "var(--bg-2)", border: `1px solid ${isClosed ? "var(--ok-line)" : "var(--line)"}`, marginBottom: 14 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-              <I.Lock size={15} style={{ color: isClosed ? "var(--ok)" : "var(--fg-3)" }} />
-              <span style={{ fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>{_drPeriodLabel(period)}</span>
-              <MBadge tone={isClosed ? "ok" : "warn"}>{isClosed ? "Fechado" : "Aberto"}</MBadge>
-            </div>
-            <div style={{ fontSize: 12, color: "var(--fg-3)", marginBottom: 12 }}>
-              {isClosed ? "Lançamentos deste mês estão travados." : "Feche o mês quando a DRE estiver conferida."}
-            </div>
+        <>
+          <MobileScroll style={{ paddingBottom: 16 }}>
+            <CkMKpis items={closing.kpis} />
+            <CkMTitle>Impeditivos de {_drPeriodLabel(period).split("/")[0].toLowerCase()}</CkMTitle>
+            <CkChips value={impF} onChange={setImpF} tabs={[
+              { id: "all", label: "Todos", count: closing.imp.length },
+              { id: "open", label: "Pendentes", count: pendImp },
+              { id: "ok", label: "Resolvidos", count: closing.done },
+            ]} />
+            <CkMList
+              empty={closing.imp.length ? "Nada encontrado." : "Nenhum impeditivo marcado no checklist do Financeiro."}
+              rows={closing.imp.filter((r) => impF === "all" || r.f === impF).map((r) => ({
+                key: r.id, title: r.label, sub: r.sub,
+                bg: r.late ? "var(--crit-soft)" : undefined,
+                valueSub: <CkPill tone={r.f === "ok" ? "ok" : "crit"}>{r.f === "ok" ? "Resolvido" : "Impeditivo"}</CkPill>,
+                actions: r.f === "open" ? [{ label: "Resolver", onClick: () => { window.location.hash = "#/financeiro"; } }] : [],
+              }))}
+            />
+            <CkMTitle>Comparativo anual · {year}</CkMTitle>
+            <CkMList
+              empty={yearLoading ? "Carregando dados do ano…" : "Nenhum mês com dados neste ano."}
+              rows={yearLoading ? [] : closing.months.map((m) => ({
+                key: m.period, title: m.name,
+                bg: m.period === period ? "var(--accent-soft)" : undefined,
+                sub: m.receita > 0
+                  ? `${_drBRL(m.receita)} · CMV ${_drPct(m.cogs, m.receita)} · margem ${_drPct(m.lucroLiq, m.receita)}`
+                  : "sem receita lançada",
+                value: <span style={{ color: m.lucroLiq < 0 ? "var(--crit)" : m.closed ? "var(--fg-0)" : "var(--fg-3)" }}>{_drBRL(m.lucroLiq)}</span>,
+                valueSub: <CkPill tone={m.closed ? "ok" : "warn"}>{m.closed ? "Fechado" : "Aberto"}</CkPill>,
+                onClick: () => setPeriod(m.period),
+              }))}
+            />
+          </MobileScroll>
+          <MobileBottomBar>
             {isClosed
-              ? <button onClick={doReopen} disabled={busy} style={{ width: "100%", height: 50, borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--warn-line)", color: "var(--warn)", fontSize: 14, fontWeight: 600 }}>{busy ? "…" : "Reabrir mês"}</button>
-              : <MPrimaryButton onClick={doClose} loading={busy}><I.Lock size={15} />Fechar mês</MPrimaryButton>}
-          </div>
-
-          <MSectionLabel>Meses fechados</MSectionLabel>
-          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
-            {closedPeriods.length === 0 ? (
-              <div style={{ fontSize: 13, color: "var(--fg-3)", padding: "8px 0" }}>Nenhum mês fechado ainda.</div>
-            ) : closedPeriods.slice().sort((a, b) => b.period.localeCompare(a.period)).map((c) => (
-              <div key={c.period} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 12px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)" }}>
-                <I.Lock size={13} style={{ color: "var(--ok)" }} />
-                <span style={{ flex: 1, fontSize: 13.5, color: "var(--fg-0)" }}>{_drPeriodLabel(c.period)}</span>
-                <span style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)" }}>{c.closed_at ? new Date(c.closed_at).toLocaleDateString("pt-BR") : ""}</span>
-              </div>
-            ))}
-          </div>
-        </MobileScroll>
+              ? <button onClick={doReopen} disabled={busy} style={{ width: "100%", height: 50, borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--warn-line)", color: "var(--warn)", fontSize: 14, fontWeight: 600 }}>{busy ? "Carregando…" : `Reabrir ${_drPeriodLabel(period).split("/")[0].toLowerCase()}`}</button>
+              : <MPrimaryButton onClick={doClose} loading={busy} disabled={pendImp > 0}><I.Lock size={15} />{pendImp > 0 ? `Resolva ${pendImp} impeditivo(s) para fechar` : `Fechar ${_drPeriodLabel(period).split("/")[0].toLowerCase()}`}</MPrimaryButton>}
+          </MobileBottomBar>
+        </>
       )}
     </MobilePage>
   );
@@ -171,19 +218,19 @@ function _PLine({ label, value, base, strong, dim, accent, result }) {
   const v = Number(value) || 0;
   const color = result ? (v >= 0 ? "var(--ok)" : "var(--crit)") : accent ? "var(--fg-0)" : dim ? "var(--fg-2)" : "var(--fg-0)";
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 14px", borderBottom: "1px solid var(--line-soft)", background: result ? "var(--bg-2)" : "transparent" }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 16px", borderBottom: "1px solid var(--line-soft)", background: result ? "var(--accent-soft)" : accent ? "var(--bg-2)" : "transparent" }}>
       <span style={{ flex: 1, minWidth: 0, fontSize: result || accent ? 13.5 : 13, color: dim ? "var(--fg-3)" : "var(--fg-1)", fontWeight: result || accent || strong ? 600 : 400 }}>{label}</span>
-      <span style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-4)", width: 46, textAlign: "right" }}>{base > 0 ? _drPct(v, base) : ""}</span>
-      <span style={{ fontFamily: "var(--mono)", fontSize: result ? 15 : 13.5, fontWeight: result || accent || strong ? 700 : 500, color, width: 108, textAlign: "right" }}>{_drBRL(v)}</span>
+      <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)", width: 46, textAlign: "right" }}>{base > 0 ? _drPct(v, base) : ""}</span>
+      <span className="tnum" style={{ fontSize: result ? 15 : 13.5, fontWeight: result || accent || strong ? 600 : 500, color, width: 108, textAlign: "right" }}>{_drBRL(v)}</span>
     </div>
   );
 }
 
 function _DrTile({ label, value }) {
   return (
-    <div style={{ padding: "10px 8px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)", textAlign: "center", minWidth: 0 }}>
-      <div style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--fg-3)", textTransform: "uppercase" }}>{label}</div>
-      <div style={{ fontSize: 13, fontWeight: 700, marginTop: 3, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div>
+    <div style={{ padding: "10px 10px", borderRadius: 12, background: "var(--bg-1)", border: "1px solid var(--line)", minWidth: 0 }}>
+      <div style={{ fontSize: 12, color: "var(--fg-3)" }}>{label}</div>
+      <div className="tnum" style={{ fontSize: 14, fontWeight: 600, marginTop: 2, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div>
     </div>
   );
 }

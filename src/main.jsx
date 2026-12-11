@@ -56,6 +56,7 @@ async function bootstrap() {
   await import("../widgets.jsx");
   await import("../mobile-ui.jsx");
   await import("../lib-supabase.jsx");
+  await import("../stock-alerts.jsx");
   await import("../tweaks-panel.jsx");
   await import("../shell.jsx");
   await import("../mobile-shell.jsx");

@@ -1202,6 +1202,143 @@ async function dbRemoveFavoriteItem(tenantId, stockItemId) {
 }
 
 // =====================================================================
+// ALERTAS DO ESTOQUE · eventos (zerou / abaixo do mín / negativo)
+// Gravados pelo gatilho tg_stock_movements_zalert (migration
+// 20261206120000_stock_alert_events). Leitura é por usuário:
+// stock_alert_user_state.read_until ("marcar todos") + stock_alert_reads.
+// =====================================================================
+async function _dbCurrentUserId() {
+  const { data } = await _client.auth.getUser();
+  return data?.user?.id || null;
+}
+
+async function dbListStockAlerts(tenantId, { days = 30 } = {}) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const since = new Date(Date.now() - days * 864e5).toISOString();
+  const PAGE = 1000;
+  const rows = [];
+  for (let offset = 0; offset < 10000; offset += PAGE) {
+    const { data, error } = await _client
+      .from("stock_alert_events")
+      .select(`
+        id, stock_item_id, kind, qty_before, qty_after, min_qty,
+        movement_kind, reference_type, reference_id, notes, performed_by,
+        occurred_at, resolved_at, resolved_qty, resolved_notes, created_at,
+        item:stock_items(id, name, unit, is_active),
+        operation:operations(id, name, short_label, color)
+      `)
+      .eq("tenant_id", tenantId)
+      .gte("occurred_at", since)
+      .order("occurred_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(offset, offset + PAGE - 1);
+    if (error) return { data: null, error };
+    rows.push(...(data || []));
+    if (!data || data.length < PAGE) break;
+  }
+  const userId = await _dbCurrentUserId();
+  const [stateRes, readsRes] = await Promise.all([
+    _client.from("stock_alert_user_state").select("read_until")
+      .eq("tenant_id", tenantId).eq("user_id", userId).maybeSingle(),
+    _client.from("stock_alert_reads").select("event_id")
+      .eq("tenant_id", tenantId).eq("user_id", userId).gte("read_at", since),
+  ]);
+  const events = rows
+    .filter((r) => r.item && r.item.is_active !== false)
+    .map((r) => ({
+      id: r.id,
+      itemId: r.stock_item_id,
+      itemName: r.item?.name || "—",
+      unit: r.item?.unit || "",
+      kind: r.kind,
+      qtyBefore: Number(r.qty_before) || 0,
+      qtyAfter: Number(r.qty_after) || 0,
+      minQty: r.min_qty != null ? Number(r.min_qty) : null,
+      movementKind: r.movement_kind || null,
+      referenceType: r.reference_type || null,
+      referenceId: r.reference_id || null,
+      notes: r.notes || null,
+      performedBy: r.performed_by || null,
+      operationName: r.operation?.name || null,
+      operationColor: r.operation?.color || null,
+      occurredAt: r.occurred_at,
+      createdAt: r.created_at,
+      resolvedAt: r.resolved_at || null,
+      resolvedQty: r.resolved_qty != null ? Number(r.resolved_qty) : null,
+      resolvedNotes: r.resolved_notes || null,
+    }));
+  return {
+    data: {
+      events,
+      readUntil: stateRes.data?.read_until || null,
+      readIds: new Set((readsRes.data || []).map((r) => r.event_id)),
+    },
+    error: null,
+  };
+}
+
+async function dbMarkStockAlertsRead(tenantId, eventIds) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const userId = await _dbCurrentUserId();
+  if (!userId) return { error: new Error("Sessão inválida") };
+  const ids = (eventIds || []).filter(Boolean);
+  if (ids.length === 0) return { error: null };
+  const { error } = await _client.from("stock_alert_reads").upsert(
+    ids.map((id) => ({ event_id: id, user_id: userId, tenant_id: tenantId })),
+    { onConflict: "event_id,user_id", ignoreDuplicates: true },
+  );
+  return { error: error || null };
+}
+
+// "Marcar todos como lidos": move o marco de leitura para agora.
+async function dbMarkAllStockAlertsRead(tenantId) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const userId = await _dbCurrentUserId();
+  if (!userId) return { data: null, error: new Error("Sessão inválida") };
+  const now = new Date().toISOString();
+  const { error } = await _client.from("stock_alert_user_state").upsert(
+    { tenant_id: tenantId, user_id: userId, read_until: now, updated_at: now },
+    { onConflict: "tenant_id,user_id" },
+  );
+  return { data: error ? null : now, error: error || null };
+}
+
+const STOCK_ALERT_DEFAULTS = { notifyLow: true, notifyZero: true, notifyNeg: true, idleDays: 30 };
+
+async function dbGetStockAlertSettings(tenantId) {
+  if (!isDbOnline() || !_client) return { data: { ...STOCK_ALERT_DEFAULTS }, error: null };
+  const { data, error } = await _client.from("stock_alert_settings")
+    .select("notify_low, notify_zero, notify_neg, idle_days")
+    .eq("tenant_id", tenantId).maybeSingle();
+  if (error) return { data: { ...STOCK_ALERT_DEFAULTS }, error };
+  if (!data) return { data: { ...STOCK_ALERT_DEFAULTS }, error: null };
+  return {
+    data: {
+      notifyLow: data.notify_low !== false,
+      notifyZero: data.notify_zero !== false,
+      notifyNeg: data.notify_neg !== false,
+      idleDays: Number(data.idle_days) || 30,
+    },
+    error: null,
+  };
+}
+
+async function dbSaveStockAlertSettings(tenantId, settings) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const userId = await _dbCurrentUserId();
+  const { error } = await _client.from("stock_alert_settings").upsert({
+    tenant_id: tenantId,
+    notify_low: settings.notifyLow !== false,
+    notify_zero: settings.notifyZero !== false,
+    notify_neg: settings.notifyNeg !== false,
+    idle_days: Number(settings.idleDays) || 30,
+    updated_at: new Date().toISOString(),
+    updated_by: userId,
+  }, { onConflict: "tenant_id" });
+  return { error: error || null };
+}
+
+// =====================================================================
 // PURCHASE ORDERS · pedidos / listas de compras
 // =====================================================================
 function mapPurchaseOrderFromDb(row) {
@@ -1906,6 +2043,20 @@ async function dbListInventories(tenantId) {
     .order("started_at", { ascending: false });
   if (error) return { data: null, source: "mock", error };
   return { data: (data || []).map(mapInventoryFromDb), source: "db", error: null };
+}
+
+// Só a data e a precisão do último inventário finalizado (card "Estoque hoje").
+async function dbLastInventory(tenantId) {
+  if (!isDbOnline() || !_client) return { data: null, error: null };
+  const { data, error } = await _client.from("inventory_sessions")
+    .select("finished_at, score")
+    .eq("tenant_id", tenantId)
+    .not("finished_at", "is", null)
+    .order("finished_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error || !data) return { data: null, error: error || null };
+  return { data: { at: data.finished_at, score: data.score != null ? Number(data.score) : null }, error: null };
 }
 
 async function dbInsertInventory(tenantId, draft) {
@@ -4733,6 +4884,8 @@ Object.assign(window, {
   dbListKitchenRequests, dbInsertKitchenRequest, dbUpdateKitchenRequestStatus, dbDeleteKitchenRequest,
   dbReplaceKitchenRequestItems,
   dbListFavoriteItems, dbAddFavoriteItem, dbRemoveFavoriteItem,
+  dbListStockAlerts, dbMarkStockAlertsRead, dbMarkAllStockAlertsRead,
+  dbGetStockAlertSettings, dbSaveStockAlertSettings,
   dbListPurchaseOrders, dbInsertPurchaseOrder, dbDeletePurchaseOrder,
   dbUpdatePurchaseOrderItem, dbDeletePurchaseOrderItem,
   dbListGoodsReceipts, dbInsertGoodsReceipt,
@@ -4741,7 +4894,7 @@ Object.assign(window, {
   dbListPreparations, dbInsertPreparation, dbUpdatePreparation, dbDeletePreparation, dbRecomputeAllCosts,
   dbInsertPreparationItem, dbUpdatePreparationItem, dbDeletePreparationItem,
   dbInsertTechSheetItem, dbUpdateTechSheetItem, dbDeleteTechSheetItem,
-  dbListInventories, dbInsertInventory, dbUpdateInventory, dbDeleteInventory,
+  dbListInventories, dbLastInventory, dbInsertInventory, dbUpdateInventory, dbDeleteInventory,
   dbListMembers, dbInviteMember, dbUpdateMember, dbUpdateMemberRole, dbUpdateMemberProfile, dbRemoveMember,
   dbListAgentKeys, dbCreateAgentKey, dbRevokeAgentKey,
   dbAgilizoneListAccounts, dbAgilizoneSaveAccount, dbAgilizoneToggleAccount, dbAgilizoneDiscoverBrands, dbAgilizoneSaveBrandMap,

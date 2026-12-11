@@ -3,7 +3,6 @@
 function Stock({ scope }) {
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false };
   const [view, setView] = useState("items"); // items | inventory | suppliers
-  const [filter, setFilter] = useState("all"); // all | ok | warn | crit
   const [cats, setCats] = useState([]);   // categorias selecionadas (vazio = todas)
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(null);
@@ -25,7 +24,8 @@ function Stock({ scope }) {
   const [categoryPendingDelete, setCategoryPendingDelete] = useState(null);
   const [deletingCategory, setDeletingCategory] = useState(false);
   // KPIs operacionais (mês atual) — para estoquistas que não acessam o dashboard
-  const [movements, setMovements] = useState([]);     // stock_movements MTD
+  const [movements, setMovements] = useState([]);     // stock_movements dos últimos 30 dias
+  const [movesReady, setMovesReady] = useState(false); // false = consumo ainda desconhecido
   // Drill-down dos KPIs de entrada/saída — clona o modal do dashboard
   const [flowDetail, setFlowDetail] = useState(null); // null | "in" | "out"
   // Drill-down do KPI "Valor em estoque" (mesmo modal do dashboard)
@@ -34,6 +34,19 @@ function Stock({ scope }) {
   // Fail-soft: sem a tabela, a estrela e os quadros de favoritos não aparecem.
   const [favs, setFavs] = useState(() => new Set());
   const [favAvailable, setFavAvailable] = useState(false);
+  // Redesign 2026-12 · lista por situação + central de alertas
+  const [listSeg, setListSeg] = useState("all");   // all | repor | info | idle | fav | hidden
+  const [legend, setLegend] = useState(null);      // null | ok | info | warn | zero | none | idle (legenda do "Estoque hoje")
+  const [sort, setSort] = useState("prio");        // prio (situação + cobertura) | name | value
+  const [evTab, setEvTab] = useState("open");      // abertos | resolvidos | todos
+  const [showRules, setShowRules] = useState(false);
+  const [showRepo, setShowRepo] = useState(false);
+  const [adjustItem, setAdjustItem] = useState(null);
+  const [entryItemId, setEntryItemId] = useState(null);
+  const [archiveItem, setArchiveItem] = useState(null);
+  const [archiving, setArchiving] = useState(false);
+  const [lastInventory, setLastInventory] = useState(null); // { at, score }
+  const alerts = window.useStockAlerts ? window.useStockAlerts() : null;
 
   // Carrega tenant + items + categorias do DB quando online
   useEffect(() => {
@@ -88,10 +101,13 @@ function Stock({ scope }) {
     let cancelled = false;
     let reloadTimer = null;
     const load = async () => {
-      const mtdFirst = new Date(); mtdFirst.setDate(1); mtdFirst.setHours(0, 0, 0, 0);
-      const movRes = await dbListStockMovements(tenantId, mtdFirst.toISOString(), new Date().toISOString(), { limit: 5000 });
+      // Últimos 30 dias: alimenta o "Movimento · 30 dias" e o consumo médio de
+      // cada insumo (cobertura em dias e "Parado" = zerado sem saída na janela).
+      const from30 = new Date(Date.now() - 30 * 864e5);
+      const movRes = await dbListStockMovements(tenantId, from30.toISOString(), null, { limit: 15000 });
       if (cancelled) return;
       setMovements(movRes.data || []);
+      setMovesReady(true);
     };
     const scheduleReload = () => {
       if (reloadTimer) clearTimeout(reloadTimer);
@@ -108,6 +124,31 @@ function Stock({ scope }) {
       unsubs.forEach((u) => { try { u(); } catch {} });
     };
   }, [dbStatus.state, dbStatus.isOnline, tenantId]);
+
+  // Último inventário finalizado (card "Estoque hoje"). Fail-soft.
+  useEffect(() => {
+    if (!tenantId || typeof dbLastInventory !== "function") return;
+    let cancelled = false;
+    dbLastInventory(tenantId).then(({ data }) => { if (!cancelled) setLastInventory(data || null); });
+    return () => { cancelled = true; };
+  }, [tenantId, view]);
+
+  // Abrir um insumo vindo do sino (stock-alerts.jsx · skOpenStockItem).
+  useEffect(() => {
+    if (pageLoading) return;
+    const tryOpen = (id) => {
+      if (!id) return;
+      const it = items.find((x) => x.id === id);
+      if (!it) return;
+      window.__skOpenStockItem = null;
+      setView("items");
+      setSelected(it);
+    };
+    tryOpen(window.__skOpenStockItem);
+    const onEv = (e) => tryOpen(e.detail);
+    window.addEventListener("sk:open-stock-item", onEv);
+    return () => window.removeEventListener("sk:open-stock-item", onEv);
+  }, [items, pageLoading]);
 
   const handleCreateItem = async (draft) => {
     if (source === "db" && tenantId) {
@@ -315,10 +356,6 @@ function Stock({ scope }) {
     !it.cost || Number(it.cost) <= 0
   ).length, [items]);
 
-  // Pendências de lançamento — insumos com saldo negativo (saída sem entrada).
-  // Mesma regra do modal de alerta; respeita categorias com alertas desligados.
-  const pendingCount = useMemo(() => pendingEntryItems(items).length, [items]);
-
   // Lista principal separa itens por flag da categoria:
   //   visibleItems · entram nas abas Todos/Em estoque/Baixo/Ruptura e nos
   //                  contadores · "o que preciso acompanhar"
@@ -334,31 +371,50 @@ function Stock({ scope }) {
     [items]
   );
 
-  // Ordem fixa por urgência: ruptura → baixo → ok. Empate: nome alfabético.
-  const STATUS_ORDER = { crit: 0, warn: 1, ok: 2 };
+  // Situação de cada insumo (saldo × mín/máx × consumo dos últimos 30 dias).
+  // "Parado" = zerado/negativo sem nenhuma saída na janela: não gera alerta.
+  const activity = useMemo(() => (movesReady ? skStockActivity(movements) : null), [movements, movesReady]);
+  const rowsVisible = useMemo(() => visibleItems.map((it) => skStockDecorate(it, activity)), [visibleItems, activity]);
+  const rowsHidden  = useMemo(() => hiddenItems.map((it) => skStockDecorate(it, activity)), [hiddenItems, activity]);
+  const health = useMemo(() => {
+    const c = { ok: 0, info: 0, warn: 0, zero: 0, none: 0, idle: 0 };
+    for (const r of rowsVisible) c[r.st === "crit" || r.st === "neg" ? "zero" : r.st] += 1;
+    return c;
+  }, [rowsVisible]);
+  const isRepor = (r) => r.st === "crit" || r.st === "warn";
+  const SEG_FIL = {
+    all: () => true, repor: isRepor, info: (r) => r.st === "info", idle: (r) => r.st === "idle",
+    fav: (r) => favs.has(r.id), hidden: () => true,
+  };
+  const LEG_FIL = {
+    ok: (r) => r.st === "ok", info: (r) => r.st === "info", warn: (r) => r.st === "warn",
+    zero: (r) => r.st === "crit" || r.st === "neg", none: (r) => r.st === "none", idle: (r) => r.st === "idle",
+  };
   const filtered = useMemo(() => {
     const q = search.trim();
-    // Filtro "hidden" troca a fonte; nesse modo ignora status e mostra todos
-    // os itens das categorias silenciadas — o ponto é justamente revisá-los.
-    const source = filter === "hidden" ? hiddenItems : visibleItems;
-    return source
-      .filter((i) => {
-        if (filter !== "all" && filter !== "hidden" && i.status !== filter) return false;
-        if (cats.length > 0 && !cats.includes(i.cat)) return false;
-        if (scope !== "all" && i.alloc[scope] === 0) return false;
-        if (q && !window.fuzzyMatch(i.name, q) && !window.fuzzyMatch(i.id, q)) return false;
-        return true;
-      })
-      .sort((a, b) => {
-        const sa = STATUS_ORDER[a.status] ?? 9;
-        const sb = STATUS_ORDER[b.status] ?? 9;
-        if (sa !== sb) return sa - sb;
-        return a.name.localeCompare(b.name, "pt-BR");
-      });
-  }, [visibleItems, hiddenItems, filter, cats, search, scope]);
+    // "Ocultos" troca a fonte: itens de categorias com alertas desligados.
+    const base = listSeg === "hidden" ? rowsHidden : rowsVisible;
+    const out = base.filter((r) => {
+      if (!(SEG_FIL[listSeg] || SEG_FIL.all)(r)) return false;
+      if (legend && listSeg !== "hidden" && !LEG_FIL[legend](r)) return false;
+      if (cats.length > 0 && !cats.includes(r.cat)) return false;
+      if (scope !== "all" && r.alloc[scope] === 0) return false;
+      if (q && !window.fuzzyMatch(r.name, q) && !window.fuzzyMatch(r.supplier || "", q) && !window.fuzzyMatch(r.id, q)) return false;
+      return true;
+    });
+    if (sort === "name") out.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+    else if (sort === "value") out.sort((a, b) => b.value - a.value);
+    else out.sort((a, b) => (a.meta.r - b.meta.r) || (a.days - b.days) || a.name.localeCompare(b.name, "pt-BR"));
+    return out;
+  }, [rowsVisible, rowsHidden, listSeg, legend, cats, search, scope, sort, favs]);
 
-  // Favoritos sobem pra quadros no topo da lista — só os que passam nos filtros.
-  const favItems = useMemo(() => filtered.filter((i) => favs.has(i.id)), [filtered, favs]);
+  // Favoritos ficam em cartões acima da lista, independentes dos filtros.
+  const favItems = useMemo(() => rowsVisible.filter((r) => favs.has(r.id)), [rowsVisible, favs]);
+  const repoRows = useMemo(() => rowsVisible.filter((r) => r.repoQty > 0), [rowsVisible]);
+  const selectedRow = selected
+    ? (rowsVisible.find((r) => r.id === selected.id) || rowsHidden.find((r) => r.id === selected.id) || skStockDecorate(selected, activity))
+    : null;
+  const updatedAt = useMemo(() => new Date(), [items]);
 
   // Update otimista com rollback (mesmo padrão das requisições mobile).
   const toggleFav = async (id) => {
@@ -371,12 +427,6 @@ function Stock({ scope }) {
       setFavs((cur) => { const n = new Set(cur); wasFav ? n.add(id) : n.delete(id); return n; });
       window.showToast(`Erro ao salvar favorito: ${error.message}`, { tone: "crit", ttl: 4000 });
     }
-  };
-
-  const totals = {
-    ok:   visibleItems.filter((i) => i.status === "ok").length,
-    warn: visibleItems.filter((i) => i.status === "warn").length,
-    crit: visibleItems.filter((i) => i.status === "crit").length,
   };
 
   // Valor em estoque trata saldo negativo como zero — qty<0 vem de
@@ -444,34 +494,6 @@ function Stock({ scope }) {
       return;
     }
     window.showToast(`${linesIn.length} entrada(s) registrada(s) · ${note}`, { tone: "ok" });
-  };
-
-  // Liga/desliga "Compor CMV" — itens com false são excluídos do cálculo de CMV
-  // (ex.: embalagens que estão estocadas mas não fazem parte do custo de venda).
-  const toggleComposeCmv = async (id) => {
-    const item = items.find((it) => it.id === id);
-    if (!item) return;
-    const nowOn = !(item.composeCmv ?? true);
-    // Update otimista
-    setItems((prev) => prev.map((it) => it.id === id ? { ...it, composeCmv: nowOn } : it));
-
-    if (source === "db") {
-      const { error } = await dbUpdateStockItem(id, { composeCmv: nowOn });
-      if (error) {
-        // Rollback
-        setItems((prev) => prev.map((it) => it.id === id ? { ...it, composeCmv: !nowOn } : it));
-        window.showToast(`Erro ao atualizar: ${error.message}`, { tone: "crit", ttl: 4500 });
-        return;
-      }
-    } else {
-      // Mock-only · mutar MOCK pra refletir no CMV sibling
-      const mockItem = MOCK.STOCK_ITEMS.find((it) => it.id === id);
-      if (mockItem) mockItem.composeCmv = nowOn;
-    }
-    window.showToast(
-      nowOn ? `${item.name} agora compõe o CMV` : `${item.name} excluído do CMV`,
-      { tone: nowOn ? "ok" : "warn", ttl: 3500 },
-    );
   };
 
   const handleDeleteItem = async (id) => {
@@ -579,81 +601,130 @@ function Stock({ scope }) {
   // KPIs operacionais do topo · espelham as 4 caixas do dashboard
   // (estoquistas não acessam o dashboard principal, então mostramos aqui).
   const stockFlows = useMemo(() => {
-    let entradas = 0, saidas = 0;
+    let entradas = 0, saidas = 0, perdas = 0;
     for (const mv of (movements || [])) {
       const value = Math.abs(mv.delta || 0) * (mv.unitCost || 0);
       if (mv.kind === "in")  entradas += value;
-      else if (mv.kind === "out" || mv.kind === "loss" || mv.kind === "expiration") saidas += value;
+      else if (mv.kind === "out" || mv.kind === "loss" || mv.kind === "expiration") {
+        saidas += value;
+        if (mv.kind !== "out") perdas += value;
+      }
       else if (mv.kind === "adjust") {
         // adjust preserva sinal: sobra (delta>0) entra como entrada, falta (delta<0) como saída
         if ((mv.delta || 0) > 0) entradas += value;
         else if ((mv.delta || 0) < 0) saidas += value;
       }
     }
-    return { entradas, saidas };
+    return { entradas, saidas, perdas };
   }, [movements]);
-  const stockAlerts = useMemo(() => {
-    let ruptura = 0, baixo = 0, acimaMax = 0;
-    for (const i of items) {
-      // Categoria pode desligar alertas pra esses itens (ex.: descartáveis sem giro)
-      if (i.catAlertsEnabled === false) continue;
-      const qty = Number(i.qty) || 0;
-      const reorder = Number(i.reorder) || 0;
-      const max = Number(i.max) || 0;
-      if (qty <= 0) ruptura += 1;
-      else if (reorder > 0 && qty < reorder) baixo += 1;
-      if (max > 0 && qty > max) acimaMax += 1;
+
+  // Abre um alerta: marca como lido e mostra o insumo.
+  const openAlert = (ev) => {
+    alerts?.markRead([ev.id]);
+    const it = items.find((x) => x.id === ev.itemId);
+    if (it) setSelected(it);
+  };
+
+  // Ajuste de saldo pelo painel do insumo: grava um movimento 'adjust' com a
+  // diferença (movimentos são imutáveis; corrigir = lançar o inverso).
+  const handleAdjust = async (item, countedQty, reason) => {
+    const delta = countedQty - (Number(item.qty) || 0);
+    if (Math.abs(delta) < 1e-9) { setAdjustItem(null); return; }
+    if (source !== "db" || !tenantId) {
+      window.showToast("Conecte ao Supabase para ajustar o saldo", { tone: "warn" });
+      return;
     }
-    return { total: ruptura + baixo + acimaMax, ruptura, baixo, acimaMax };
-  }, [items]);
+    const { error } = await dbApplyStockMovement(
+      tenantId, item.id, delta, "adjust",
+      `Ajuste manual${reason ? ": " + reason : ""}`,
+      undefined, { referenceType: "manual" },
+    );
+    if (error) {
+      window.showToast(`Erro ao ajustar: ${error.message}`, { tone: "crit", ttl: 4500 });
+      return;
+    }
+    const { data } = await dbListStockItems(tenantId);
+    if (data) setItems(data);
+    setAdjustItem(null);
+    window.showToast(`Saldo de ${item.name} ajustado`, { tone: "ok" });
+  };
+
+  // "Arquivar" o insumo parado = mesmo soft delete do Excluir (is_active=false).
+  const performArchive = async () => {
+    if (!archiveItem || archiving) return;
+    setArchiving(true);
+    try {
+      const { error } = await dbDeleteStockItem(archiveItem.id);
+      if (error) {
+        window.showToast(`Erro ao arquivar: ${error.message}`, { tone: "crit", ttl: 4500 });
+        return;
+      }
+      setItems((prev) => prev.filter((it) => it.id !== archiveItem.id));
+      setSelected(null);
+      window.showToast(`"${archiveItem.name}" arquivado`, { tone: "ok" });
+      setArchiveItem(null);
+    } finally {
+      setArchiving(false);
+    }
+  };
 
   if (pageLoading) return <PageLoading label="Carregando estoque…" variant="table" />;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      {/* Alerta de pendências de lançamento (saldo negativo) — abre ao entrar */}
-      <PendingEntryAlert stockItems={source === "db" ? items : []} />
-
-      {/* KPIs operacionais · espelham o dashboard p/ estoquistas */}
-      <div style={{ padding: "16px 28px 4px", display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
-        <FlowKpi label="Entradas de estoque" value={stockFlows.entradas} tone="in"  onClick={() => setFlowDetail("in")} />
-        <FlowKpi label="Saídas de estoque"   value={stockFlows.saidas}   tone="out" onClick={() => setFlowDetail("out")} />
-        <FlowKpi label="Valor em estoque"    value={totalValue} onClick={() => setShowStockValueModal(true)} />
-        <ModuleKpi
-          label="Alertas de estoque"
-          value={stockAlerts.total}
-          sub={`${stockAlerts.ruptura} ruptura · ${stockAlerts.baixo} baixo · ${stockAlerts.acimaMax} acima do máx`}
-          tone={stockAlerts.ruptura > 0 ? "crit" : stockAlerts.total > 0 ? "warn" : "ok"}
-          onClick={() => { setView("items"); setFilter("crit"); }}
-          icon={<I.AlertTriangle size={11} />}
-        />
+      <div style={{ padding: "28px 32px 0" }}>
+        <header style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: 16 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+            <span className="h-eyebrow">
+              {rowsVisible.length} {rowsVisible.length === 1 ? "insumo" : "insumos"} · atualizado às {String(updatedAt.getHours()).padStart(2, "0")}:{String(updatedAt.getMinutes()).padStart(2, "0")}
+            </span>
+            <h1 className="h-title" style={{ margin: 0 }}>Estoque</h1>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <button className="btn" onClick={() => setShowAssistant(true)}
+                    title={assistantPendingCount > 0
+                      ? `${assistantPendingCount} ${assistantPendingCount === 1 ? "item pendente" : "itens pendentes"} de configuração`
+                      : "Todos os itens estão configurados"}>
+              Assistente de estoque
+              <span className="tnum" style={{
+                display: "inline-flex", alignItems: "center", justifyContent: "center",
+                minWidth: 20, height: 18, padding: "0 6px", borderRadius: 999, fontSize: 12, fontWeight: 600,
+                background: assistantPendingCount > 0 ? "var(--warn-soft)" : "var(--bg-3)",
+                color: assistantPendingCount > 0 ? "var(--warn)" : "var(--fg-3)",
+              }}>{assistantPendingCount}</span>
+            </button>
+            <button className="btn" onClick={() => setShowHistory(true)}>
+              <I.Clock size={14} />Histórico
+            </button>
+            <button className="btn" onClick={() => setShowCreate(true)}>
+              <I.Plus size={14} />Novo insumo
+            </button>
+            <button className="btn" data-variant="primary" onClick={() => { setEntryItemId(null); setShowEntry(true); }}>
+              <I.Plus size={14} />Registrar entrada
+            </button>
+          </div>
+        </header>
       </div>
 
-      {/* Sub-tabs Insumos | Inventário | Fornecedores | Categorias | Desperdícios */}
-      <div style={{ display: "flex", padding: "14px 28px 0", gap: 0, borderBottom: "1px solid var(--line)" }}>
-        <StockSubTab active={view === "items"}     onClick={() => setView("items")}    >Insumos</StockSubTab>
-        <StockSubTab active={view === "inventory"} onClick={() => setView("inventory")}>Inventário</StockSubTab>
-        <StockSubTab active={view === "suppliers"} onClick={() => setView("suppliers")}>Fornecedores</StockSubTab>
+      {/* Sub-tabs Insumos | Inventário | Desperdícios | Fornecedores | Categorias */}
+      <nav aria-label="Seções do estoque" style={{ display: "flex", flexWrap: "wrap", gap: 22, padding: "14px 32px 0", borderBottom: "1px solid var(--line)" }}>
+        <StockSubTab active={view === "items"}      onClick={() => setView("items")}     >Insumos</StockSubTab>
+        <StockSubTab active={view === "inventory"}  onClick={() => setView("inventory")} >Inventário</StockSubTab>
+        <StockSubTab active={view === "wastes"}     onClick={() => setView("wastes")}    >Desperdícios</StockSubTab>
+        <StockSubTab active={view === "suppliers"}  onClick={() => setView("suppliers")} >Fornecedores</StockSubTab>
         <StockSubTab active={view === "categories"} onClick={() => setView("categories")}>Categorias</StockSubTab>
-        <StockSubTab active={view === "wastes"}    onClick={() => setView("wastes")}    tone="crit">Desperdícios</StockSubTab>
-        <StockSubTab active={view === "pending"}   onClick={() => setView("pending")}   tone="crit">
-          Pendências de lançamento
-          {pendingCount > 0 && (
-            <span className="badge" data-tone="crit" style={{ marginLeft: 6 }}>{pendingCount}</span>
-          )}
-        </StockSubTab>
-      </div>
+      </nav>
 
       {view === "inventory" ? (
         <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
           <Inventory />
         </div>
       ) : view === "suppliers" ? (
-        <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "20px 28px 32px" }}>
+        <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "20px 32px 32px" }}>
           <SuppliersView />
         </div>
       ) : view === "categories" ? (
-        <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "20px 28px 32px" }}>
+        <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "20px 32px 32px" }}>
           <CategoriesView
             categories={allCats}
             dbCategories={dbCategories}
@@ -667,7 +738,7 @@ function Stock({ scope }) {
           />
         </div>
       ) : view === "wastes" ? (
-        <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "20px 28px 32px" }}>
+        <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "20px 32px 32px" }}>
           <WastesView
             tenantId={tenantId}
             items={items}
@@ -679,181 +750,134 @@ function Stock({ scope }) {
             }}
           />
         </div>
-      ) : view === "pending" ? (
-        <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "20px 28px 32px" }}>
-          <PendingEntriesView items={items} onRegisterEntry={() => setShowEntry(true)} />
+      ) : (
+      <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+        {/* Linha 1 · alertas datados + retrato do estoque */}
+        <div style={{ padding: "20px 32px 0", display: "grid", gridTemplateColumns: "minmax(0, 1.6fr) minmax(0, 1fr)", gap: 16, alignItems: "stretch" }}>
+          <StockAlertsCard
+            alerts={alerts}
+            evTab={evTab}
+            setEvTab={setEvTab}
+            onOpen={openAlert}
+            onRules={() => setShowRules(true)}
+          />
+          <StockTodayCard
+            totalValue={totalValue}
+            count={rowsVisible.length}
+            health={health}
+            legend={legend}
+            onLegend={(k) => {
+              setLegend((cur) => (cur === k ? null : k));
+              setListSeg("all");
+              document.getElementById("sk-stock-list")?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }}
+            flows={stockFlows}
+            onFlow={(dir) => setFlowDetail(dir)}
+            onValue={() => setShowStockValueModal(true)}
+            lastInventory={lastInventory}
+            onInventory={() => setView("inventory")}
+          />
         </div>
-      ) : (<>
-      {/* Header + filtros · uma linha só */}
-      <div style={{ padding: "16px 28px 14px", display: "flex", alignItems: "center", gap: 12, borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}>
-        <h1 className="h-title" style={{ margin: 0 }}>Estoque</h1>
-        <Tabs value={filter} onChange={setFilter} options={[
-          { id: "all",    label: "Todos",      count: visibleItems.length },
-          { id: "ok",     label: "Em estoque", count: totals.ok,    tone: "ok" },
-          { id: "warn",   label: "Baixo",      count: totals.warn,  tone: "warn" },
-          { id: "crit",   label: "Ruptura",    count: totals.crit,  tone: "crit" },
-          // "Ocultos" só aparece quando há algo pra mostrar — filtrar uma aba vazia
-          // confunde, e a aba também não precisa ocupar espaço quando todas as
-          // categorias têm alertas ligados.
-          ...(hiddenItems.length > 0
-            ? [{ id: "hidden", label: "Ocultos", count: hiddenItems.length, tone: "muted" }]
-            : []),
-        ]} />
-        <span style={{ flex: 1 }} />
-        <StockSearchInput value={search} onChange={setSearch} />
-        <CategoryFilter allCats={allCats} selected={cats} onChange={setCats} />
-        <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn" data-size="sm" onClick={() => setShowAssistant(true)}
-                  title={assistantPendingCount > 0
-                    ? `${assistantPendingCount} ${assistantPendingCount === 1 ? "item pendente" : "itens pendentes"} de configuração`
-                    : "Todos os itens estão configurados"}
-                  style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            ✨ Assistente de estoque
-            <span style={{
-              display: "inline-flex", alignItems: "center", justifyContent: "center",
-              minWidth: 18, height: 16, padding: "0 5px",
-              borderRadius: 99, fontFamily: "var(--mono)", fontSize: 10, fontWeight: 500,
-              letterSpacing: "0.02em",
-              background: assistantPendingCount > 0 ? "var(--warn)" : "var(--bg-3)",
-              color: assistantPendingCount > 0 ? "var(--accent-fg)" : "var(--fg-3)",
-              border: `1px solid ${assistantPendingCount > 0 ? "var(--warn)" : "var(--line)"}`,
-            }}>
-              {assistantPendingCount}
-            </span>
-          </button>
-          <button className="btn" data-size="sm" onClick={() => setShowHistory(true)}>Histórico</button>
-          <button className="btn" data-size="sm" onClick={() => setShowEntry(true)}>
-            <I.Plus size={13} />Entrada manual
-          </button>
-          <button className="btn" data-variant="primary" data-size="sm" onClick={() => setShowCreate(true)}>
-            <I.Plus size={13} />Novo insumo
-          </button>
-        </div>
-      </div>
 
-      {/* Resumo do filtro ativo · só aparece quando há algo filtrado */}
-      {(search.trim() || cats.length > 0) && (
-        <div style={{
-          padding: "8px 28px", display: "flex", alignItems: "center", gap: 10,
-          borderBottom: "1px solid var(--line-soft)", background: "var(--bg-2)",
-          fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)", letterSpacing: "0.02em",
-        }}>
-          <span style={{ color: "var(--fg-3)" }}>
-            {filtered.length} {filtered.length === 1 ? "resultado" : "resultados"}
-          </span>
-          {search.trim() && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              · busca "<span style={{ color: "var(--fg-0)" }}>{search}</span>"
-            </span>
-          )}
-          {cats.length > 0 && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              · {cats.length} {cats.length === 1 ? "categoria" : "categorias"}: <span style={{ color: "var(--fg-0)" }}>{cats.join(", ")}</span>
-            </span>
-          )}
-          <span style={{ flex: 1 }} />
-          <button className="btn" data-variant="ghost" data-size="sm"
-                  onClick={() => { setSearch(""); setCats([]); }}>
-            Limpar filtros
-          </button>
-        </div>
+        {/* Favoritos */}
+        {favItems.length > 0 && (
+          <div style={{ padding: "20px 32px 0" }}>
+            <div style={{ marginBottom: 10, display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: "var(--fg-2)" }}>
+              <I.Star size={13} fill="currentColor" style={{ color: "#e3b341" }} />
+              Favoritos <span className="tnum" style={{ color: "var(--fg-3)", fontWeight: 500 }}>{favItems.length}</span>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 10 }}>
+              {favItems.map((r) => (
+                <StockFavCard key={r.id} it={r} onClick={() => setSelected(r)} />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Lista */}
+        <section id="sk-stock-list" aria-label="Insumos" style={{ position: "relative", margin: "16px 32px 32px", background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: "var(--r-card)", overflow: "hidden", scrollMarginTop: 12 }}>
+          <div style={{ padding: "12px 16px", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", borderBottom: "1px solid var(--line)" }}>
+            <SkSegLazy value={listSeg} onChange={(v) => { setListSeg(v); if (v === "hidden") setLegend(null); }} label="Filtro" options={[
+              { id: "all",   label: "Todos",        count: rowsVisible.length },
+              { id: "repor", label: "Repor",        count: rowsVisible.filter(isRepor).length },
+              { id: "info",  label: "Acima do máx", count: health.info },
+              { id: "idle",  label: "Parados",      count: health.idle },
+              ...(favAvailable ? [{ id: "fav", label: "Favoritos", count: favItems.length }] : []),
+              // "Ocultos" só aparece quando há categorias com alertas desligados.
+              ...(rowsHidden.length > 0 ? [{ id: "hidden", label: "Ocultos", count: rowsHidden.length }] : []),
+            ]} />
+            {legend && listSeg !== "hidden" && (
+              <button type="button" onClick={() => setLegend(null)} aria-label={`Remover filtro ${SK_LEGEND_LABEL[legend]}`} style={{
+                display: "inline-flex", alignItems: "center", gap: 6, height: 30, padding: "0 8px 0 12px", borderRadius: 999,
+                background: "var(--accent-soft)", border: "1px solid var(--accent-line)", color: "var(--accent-bright)",
+                fontFamily: "var(--sans)", fontSize: 12.5, fontWeight: 600, cursor: "pointer",
+              }}>
+                {SK_LEGEND_LABEL[legend]}<I.X size={12} />
+              </button>
+            )}
+            <span style={{ flex: 1 }} />
+            <StockSearchInput value={search} onChange={setSearch} />
+            <CategoryFilter allCats={allCats} selected={cats} onChange={setCats} />
+            <button className="btn" onClick={() => setShowRepo(true)}>
+              <I.ShoppingList size={13} />Lista de reposição
+            </button>
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", minWidth: 1000, borderCollapse: "collapse", fontSize: 13 }}>
+              <thead>
+                <tr style={{ background: "var(--bg-2)", color: "var(--fg-3)", fontSize: 12, textAlign: "left" }}>
+                  <th style={{ padding: "0 16px", fontWeight: 500 }}><SkSortTh id="name" sort={sort} setSort={setSort}>Insumo</SkSortTh></th>
+                  <th style={{ padding: "0 12px", fontWeight: 500 }}>Saldo</th>
+                  <th style={{ padding: "0 12px", fontWeight: 500 }}>Nível</th>
+                  <th style={{ padding: "0 12px", fontWeight: 500 }}><SkSortTh id="prio" sort={sort} setSort={setSort}>Cobertura</SkSortTh></th>
+                  <th style={{ padding: "0 12px", fontWeight: 500 }}>Última compra</th>
+                  <th style={{ padding: "0 12px", fontWeight: 500, textAlign: "right" }}><SkSortTh id="value" sort={sort} setSort={setSort}>Valor</SkSortTh></th>
+                  <th style={{ width: 40 }}><span style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}>Abrir</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((r) => (
+                  <StockListRow key={r.id} r={r} fav={favs.has(r.id)} selected={selected?.id === r.id} onClick={() => setSelected(r)} />
+                ))}
+              </tbody>
+            </table>
+            {filtered.length === 0 && (
+              <p style={{ margin: 0, padding: "36px 16px", textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>
+                Nenhum insumo com esse filtro.
+              </p>
+            )}
+          </div>
+          <div className="tnum" style={{ padding: "10px 16px", borderTop: "1px solid var(--line)", fontSize: 12, color: "var(--fg-3)" }}>
+            Mostrando {filtered.length} de {listSeg === "hidden" ? rowsHidden.length : rowsVisible.length} insumos · ordenado por {sort === "name" ? "nome" : sort === "value" ? "valor em estoque" : "situação e cobertura"}
+          </div>
+        </section>
+      </div>
       )}
 
-      <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr", overflow: "hidden" }}>
-        <div style={{ overflow: "auto" }}>
-          {favItems.length > 0 && (
-            <div style={{ padding: "14px 28px 16px", borderBottom: "1px solid var(--line)" }}>
-              <div className="h-eyebrow" style={{ marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
-                <I.Star size={11} fill="currentColor" style={{ color: "#e3b341" }} />
-                Favoritos · {favItems.length}
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 10 }}>
-                {favItems.map((it) => (
-                  <StockFavCard key={it.id} it={it} onClick={() => setSelected(it)} />
-                ))}
-              </div>
-            </div>
-          )}
-          <table className="table" data-density="compact">
-            <thead>
-              <tr>
-                <th>Insumo</th>
-                <th>Categoria</th>
-                <th>Fornecedor</th>
-                <th>Status</th>
-                <th className="num">Qtd</th>
-                <th className="num">Última compra</th>
-                <th className="num">Valor total</th>
-                <th className="num">Mín / Máx</th>
-                <th>Validade</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((it) => {
-                const tone = it.status === "ok" ? "ok" : it.status === "warn" ? "warn" : "crit";
-                const lbl = it.status === "ok" ? "OK" : it.status === "warn" ? "BAIXO" : "RUPTURA";
-                const isSelected = selected?.id === it.id;
-                return (
-                  <tr key={it.id} onClick={() => setSelected(it)} style={{ cursor: "pointer", background: isSelected ? "var(--bg-hover)" : null }}>
-                    <td className="row-strong">
-                      {it.name}
-                      {favs.has(it.id) && (
-                        <I.Star size={11} fill="currentColor" style={{ color: "#e3b341", marginLeft: 6, verticalAlign: "-1px" }} />
-                      )}
-                      {it.managedByCentralId && (
-                        <I.Truck size={11} style={{ color: "var(--info)", marginLeft: 6, verticalAlign: "-1px" }}
-                                 title="Item da cadeia de suprimentos · mín/máx geridos pela central" />
-                      )}
-                    </td>
-                    <td className="dim">{it.cat}</td>
-                    <td className="dim" style={{ fontSize: 11.5 }}>
-                      {it.supplier || <span style={{ color: "var(--fg-4)" }}>—</span>}
-                    </td>
-                    <td><span className="badge" data-tone={tone}>{lbl}</span></td>
-                    <td className="num" style={{ color: it.qty === 0 ? "var(--crit)" : null }}>{it.qty} {it.unit}</td>
-                    <td className="num">R$ {it.cost.toFixed(2)}</td>
-                    <td className="num">R$ {(Math.max(0, it.qty) * it.cost).toFixed(2)}</td>
-                    <td className="num" style={{ color: "var(--fg-2)" }}>
-                      {it.reorder} <span style={{ color: "var(--fg-4)" }}>/</span> {it.max ?? "—"} {it.unit}
-                    </td>
-                    <td className="dim" style={{ fontFamily: "var(--mono)", fontSize: 11 }}>{it.exp}</td>
-                    <td onClick={(e) => e.stopPropagation()} style={{ width: 1, whiteSpace: "nowrap" }}>
-                      <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-                        <ComposeCmvToggle on={it.composeCmv ?? true} onToggle={() => toggleComposeCmv(it.id)} />
-                        <button className="btn" data-variant="ghost" data-size="sm"
-                                onClick={() => setEditingItem(it)}
-                                title="Editar dados do insumo">
-                          <I.Edit size={11} />Editar
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-
-        {selected && (
-          <AllocationPanel
-            item={selected}
-            onClose={() => setSelected(null)}
-            isFav={favAvailable ? favs.has(selected.id) : null}
-            onToggleFav={() => toggleFav(selected.id)}
-            onItemPatched={(p) => {
-              setItems((prev) => prev.map((x) => x.id === selected.id ? { ...x, ...p } : x));
-              setSelected((s) => s && { ...s, ...p });
-            }}
-          />
-        )}
-      </div>
-      </>)}
+      {selectedRow && (
+        <AllocationPanel
+          item={selectedRow}
+          onClose={() => setSelected(null)}
+          isFav={favAvailable ? favs.has(selectedRow.id) : null}
+          onToggleFav={() => toggleFav(selectedRow.id)}
+          openEvent={alerts?.openByItem?.[selectedRow.id] || null}
+          onEdit={() => setEditingItem(items.find((x) => x.id === selectedRow.id) || selectedRow)}
+          onAdjust={() => setAdjustItem(selectedRow)}
+          onEntry={() => { setEntryItemId(selectedRow.id); setShowEntry(true); }}
+          onRepo={() => { setSelected(null); setShowRepo(true); }}
+          onArchive={() => setArchiveItem(selectedRow)}
+          suspendEsc={!!(editingItem || adjustItem || showEntry || archiveItem || showRepo)}
+          onItemPatched={(p) => {
+            setItems((prev) => prev.map((x) => x.id === selectedRow.id ? { ...x, ...p } : x));
+            setSelected((s) => s && { ...s, ...p });
+          }}
+        />
+      )}
 
       {flowDetail && window.StockFlowDetailModal && (
         <window.StockFlowDetailModal
           direction={flowDetail}
-          periodLabel="Mês atual"
+          periodLabel="Últimos 30 dias"
           movements={movements}
           onClose={() => setFlowDetail(null)}
         />
@@ -866,7 +890,7 @@ function Stock({ scope }) {
         />
       )}
 
-      {showEntry  && <StockEntryModal items={items} onClose={() => setShowEntry(false)} onSave={handleEntry} />}
+      {showEntry  && <StockEntryModal items={items} initialItemId={entryItemId} onClose={() => setShowEntry(false)} onSave={handleEntry} />}
       {showHistory && <StockHistoryModal onClose={() => setShowHistory(false)} />}
       {showCreate && <NewStockItemModal items={items} categories={allCats} suppliers={suppliers} onCreateCategory={createCategory} onClose={() => setShowCreate(false)} onSave={handleCreateItem} />}
       {showAssistant && (
@@ -906,6 +930,26 @@ function Stock({ scope }) {
         busy={deletingCategory}
         onCancel={() => { if (!deletingCategory) setCategoryPendingDelete(null); }}
         onConfirm={performDeleteCategory}
+      />
+
+      {showRules && window.StockAlertRulesModal && (
+        <window.StockAlertRulesModal idleCount={health.idle} onClose={() => setShowRules(false)} />
+      )}
+      {showRepo && <StockRepoModal rows={repoRows} onClose={() => setShowRepo(false)} />}
+      {adjustItem && (
+        <StockAdjustModal item={adjustItem} onClose={() => setAdjustItem(null)}
+                          onSave={(qty, reason) => handleAdjust(adjustItem, qty, reason)} />
+      )}
+      <ConfirmDialog
+        open={!!archiveItem}
+        tone="danger"
+        title={archiveItem ? `Arquivar ${archiveItem.name}?` : "Arquivar insumo?"}
+        message="Some da lista e dos alertas. O histórico fica guardado."
+        confirmLabel={archiving ? "Carregando…" : "Arquivar"}
+        cancelLabel="Manter"
+        busy={archiving}
+        onCancel={() => { if (!archiving) setArchiveItem(null); }}
+        onConfirm={performArchive}
       />
     </div>
   );
@@ -1123,7 +1167,7 @@ function NewStockItemModal({ items, initial, categories, suppliers = [], onClose
             </select>
           </FormRow>
           <FormRow label="Custo unit. (R$)">
-            <input className="input mono" inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0,00" />
+            <input className="input tnum" inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0,00" />
           </FormRow>
         </div>
 
@@ -1133,7 +1177,7 @@ function NewStockItemModal({ items, initial, categories, suppliers = [], onClose
         {unit === "un" && (
           <FormRow label="Peso por unidade (g)"
                    hint="Quanto pesa 1 unidade. Usado pela Produção para calcular desperdício e aproveitamento.">
-            <input className="input mono" inputMode="decimal" value={weightG}
+            <input className="input tnum" inputMode="decimal" value={weightG}
                    onChange={(e) => setWeightG(e.target.value)} placeholder="ex.: 3000 para 3 kg" />
           </FormRow>
         )}
@@ -1141,26 +1185,26 @@ function NewStockItemModal({ items, initial, categories, suppliers = [], onClose
         <div style={{ display: "grid", gridTemplateColumns: isEdit ? "minmax(0,1fr) minmax(0,1fr)" : "minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)", gap: 12 }}>
           <FormRow label={`Estoque mínimo (${unit})`}
                    hint={centralManaged ? "Gerido pela central da rede." : "Aciona compra quando atingir."}>
-            <input className="input mono" inputMode="decimal" value={min} onChange={(e) => setMin(e.target.value)} placeholder="0"
+            <input className="input tnum" inputMode="decimal" value={min} onChange={(e) => setMin(e.target.value)} placeholder="0"
                    disabled={centralManaged}
                    style={errs.min ? { borderColor: "var(--crit)" } : null} />
           </FormRow>
           <FormRow label={`Estoque máximo (${unit})`}
                    hint={centralManaged ? "Gerido pela central da rede." : "Quantidade alvo após compra."}>
-            <input className="input mono" inputMode="decimal" value={max} onChange={(e) => setMax(e.target.value)} placeholder="0"
+            <input className="input tnum" inputMode="decimal" value={max} onChange={(e) => setMax(e.target.value)} placeholder="0"
                    disabled={centralManaged}
                    style={errs.max ? { borderColor: "var(--crit)" } : null} />
           </FormRow>
           {!isEdit && (
             <FormRow label={`Quantidade inicial (${unit})`}>
-              <input className="input mono" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} placeholder="0" />
+              <input className="input tnum" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} placeholder="0" />
             </FormRow>
           )}
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 12 }}>
           <FormRow label="Validade (opcional)" hint="Formato livre · ex.: 12/05 ou 06/2027">
-            <input className="input mono" value={exp} onChange={(e) => setExp(e.target.value)} placeholder="—" />
+            <input className="input tnum" value={exp} onChange={(e) => setExp(e.target.value)} placeholder="—" />
           </FormRow>
           <FormRow label="Fornecedor (opcional)" hint={suppliers.length === 0 ? "Cadastre em Estoque › Fornecedores" : "Selecione um fornecedor"}>
             <select className="select" value={supplierId} onChange={(e) => setSupplierId(e.target.value)} disabled={suppliers.length === 0}>
@@ -1175,7 +1219,7 @@ function NewStockItemModal({ items, initial, categories, suppliers = [], onClose
         {errorMessages.length > 0 && (
           <div style={{
             padding: "8px 12px", background: "var(--crit-soft)",
-            border: "1px solid var(--crit-line)", borderRadius: 4,
+            border: "1px solid var(--crit-line)", borderRadius: 8,
             fontSize: 11.5, color: "var(--crit)",
           }}>
             <strong>Não pode salvar:</strong>
@@ -1195,7 +1239,7 @@ function NewStockItemModal({ items, initial, categories, suppliers = [], onClose
           <input type="checkbox" checked={composeCmv} onChange={(e) => setComposeCmv(e.target.checked)} />
           <div style={{ flex: 1, fontSize: 12 }}>
             <strong style={{ color: "var(--fg-0)" }}>Compõe CMV</strong>
-            <div style={{ color: "var(--fg-3)", fontSize: 10.5, marginTop: 2 }}>
+            <div style={{ color: "var(--fg-3)", fontSize: 12, marginTop: 2 }}>
               Quando desligado, esse insumo é ignorado nos cálculos de CMV (descartáveis, embalagens, limpeza, etc).
             </div>
           </div>
@@ -1212,7 +1256,7 @@ function NewStockItemModal({ items, initial, categories, suppliers = [], onClose
   );
 }
 
-function StockEntryModal({ items, onClose, onSave }) {
+function StockEntryModal({ items, onClose, onSave, initialItemId = null }) {
   // Picker vem do page-requests.jsx via window — lazy lookup pra evitar
   // ReferenceError cross-file quando esbuild trata cada .jsx como módulo strict.
   const StockItemPicker = window.StockItemPicker;
@@ -1221,11 +1265,13 @@ function StockEntryModal({ items, onClose, onSave }) {
     [items],
   );
 
-  const [lines, setLines] = useState([{ stock_item_id: "", qty: "", total: "" }]);
+  // initialItemId: aberto a partir do detalhe do insumo · já vem selecionado.
+  const [lines, setLines] = useState([{ stock_item_id: initialItemId || "", qty: "", total: "" }]);
   const [note,  setNote]  = useState("");
   const [openSignals, setOpenSignals] = useState({});
-  // Abre o picker da primeira linha automaticamente quando o modal monta.
-  useEffect(() => { setOpenSignals({ 0: 1 }); }, []);
+  // Abre o picker da primeira linha automaticamente quando o modal monta
+  // (só quando não veio insumo pré-selecionado).
+  useEffect(() => { if (!initialItemId) setOpenSignals({ 0: 1 }); }, []);
 
   // Parser BR-safe: aceita "8,50", "1.234,56", "8.5" sem virar NaN.
   // Parse "68,31"/"68.31"/"1.234,56"/"1,234.56" — o último `.` ou `,` é o decimal.
@@ -1304,7 +1350,7 @@ function StockEntryModal({ items, onClose, onSave }) {
            width={760}
       footer={
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 12 }}>
-          <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" }}>
+          <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--fg-3)" }}>
             {validLines.length} {validLines.length === 1 ? "item" : "itens"} · total R$ {total.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </span>
           <div style={{ display: "flex", gap: 8 }}>
@@ -1323,8 +1369,7 @@ function StockEntryModal({ items, onClose, onSave }) {
           gridTemplateColumns: "1fr 90px 110px 100px 32px",
           gap: 10, alignItems: "center",
           padding: "0 4px",
-          fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)",
-          letterSpacing: "0.08em", textTransform: "uppercase",
+          fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)",
         }}>
           <span>Insumo</span>
           <span style={{ textAlign: "right" }}>Qtd</span>
@@ -1361,24 +1406,24 @@ function StockEntryModal({ items, onClose, onSave }) {
                   )}
                 </select>
               )}
-              <input className="input mono" inputMode="decimal"
+              <input className="input tnum" inputMode="decimal"
                      value={ln.qty} placeholder="0"
                      onChange={(e) => setLine(i, "qty", e.target.value)}
                      style={{ textAlign: "right" }}
                      disabled={!item} />
-              <input className="input mono" inputMode="decimal"
+              <input className="input tnum" inputMode="decimal"
                      value={ln.total} placeholder="0,00"
                      onChange={(e) => setLine(i, "total", e.target.value)}
                      onKeyDown={(e) => onTotalKeyDown(e, i)}
                      style={{ textAlign: "right" }}
                      disabled={!item}
                      title="Custo total da linha (NF) · unitário é calculado" />
-              <div className="mono"
+              <div className="tnum"
                    title="Calculado automaticamente: Total ÷ Qtd"
                    style={{
                      textAlign: "right", padding: "6px 10px",
                      background: "var(--bg-2)", border: "1px solid var(--line)",
-                     borderRadius: 4, fontSize: 11.5,
+                     borderRadius: 8, fontSize: 12.5,
                      color: calcUnit > 0 ? "var(--fg-2)" : "var(--fg-3)",
                    }}>
                 {calcUnit > 0
@@ -1610,7 +1655,7 @@ function StockHistoryModal({ onClose }) {
       <div style={{
         display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
         padding: "8px 10px", background: "var(--bg-2)",
-        border: "1px solid var(--line)", borderRadius: 4, marginBottom: 14,
+        border: "1px solid var(--line)", borderRadius: 8, marginBottom: 14,
       }}>
         <Tabs value={period} onChange={setPeriod} options={[
           { id: "today",     label: "Hoje" },
@@ -1619,7 +1664,7 @@ function StockHistoryModal({ onClose }) {
           { id: "30d",       label: "30 dias" },
         ]} />
         <span style={{ flex: 1 }} />
-        <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)", display: "flex", gap: 12 }}>
+        <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--fg-2)", display: "flex", gap: 12 }}>
           <span><span style={{ color: "var(--ok)" }}>{summary.in}</span> entradas</span>
           <span><span style={{ color: "var(--fg-0)" }}>{summary.out}</span> saídas</span>
           <span><span style={{ color: "var(--crit)" }}>{summary.loss}</span> perdas</span>
@@ -1629,7 +1674,7 @@ function StockHistoryModal({ onClose }) {
       {error && (
         <div style={{
           padding: "10px 12px", marginBottom: 12,
-          background: "var(--crit-soft)", border: "1px solid var(--crit)", borderRadius: 4,
+          background: "var(--crit-soft)", border: "1px solid var(--crit)", borderRadius: 8,
           fontSize: 12, color: "var(--crit)",
         }}>
           Erro ao carregar do Supabase: {error}
@@ -1663,13 +1708,13 @@ function StockHistoryModal({ onClose }) {
               </tr>
             ) : filtered.map((m) => (
               <tr key={m.id ?? `${m.at}-${m.item}-${m.delta}`}>
-                <td className="mono dim" style={{ fontSize: 11 }}>{fmtAt(m.at)}</td>
+                <td className="tnum dim" style={{ fontSize: 12 }}>{fmtAt(m.at)}</td>
                 <td className="row-strong">{m.item}</td>
                 <td><span className="badge" data-tone={kindTone(m.kind)}>{kindLabel(m.kind)}</span></td>
                 <td className="num" style={{ color: m.delta > 0 ? "var(--ok)" : (m.kind === "loss" || m.kind === "expiration") ? "var(--crit)" : "var(--fg-1)" }}>
                   {m.delta > 0 ? "+" : ""}{m.delta} {m.unit}
                 </td>
-                <td className="dim mono" style={{ fontSize: 10.5 }}>
+                <td className="dim tnum" style={{ fontSize: 12 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                     {m.operationName || (m.op && m.op !== "—" ? m.op : null)}
                     <MovementOriginBadge mv={m} />
@@ -1687,34 +1732,37 @@ function StockHistoryModal({ onClose }) {
 }
 
 function Tabs({ value, onChange, options }) {
+  // Controle segmentado · ativo em tinta cheia (mesmo padrão do Dashboard)
   return (
-    <div style={{ display: "flex", gap: 0, padding: 2, background: "var(--bg-2)", borderRadius: 4, border: "1px solid var(--line)" }}>
+    <div role="tablist" style={{ display: "flex", gap: 2, padding: 3, background: "var(--bg-1)", borderRadius: 11, border: "1px solid var(--line)" }}>
       {options.map((o) => {
         const active = o.id === value;
+        const toneColor = o.tone === "ok" ? "var(--ok)" : o.tone === "warn" ? "var(--warn)" : o.tone === "crit" ? "var(--crit)" : null;
         return (
           <button
             key={o.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            className={active ? undefined : "sk-dash-tab"}
             onClick={() => onChange(o.id)}
             style={{
               display: "flex", alignItems: "center", gap: 6,
-              padding: "5px 12px",
-              background: active ? "var(--bg-3)" : "transparent",
+              height: 30, padding: "0 12px",
+              background: active ? "var(--fg-0)" : "transparent",
               border: "none",
-              borderRadius: 2,
-              fontSize: 12, color: active ? "var(--fg-0)" : "var(--fg-2)",
-              fontFamily: "var(--sans)",
-              fontWeight: active ? 500 : 400,
-              letterSpacing: "-0.005em",
+              borderRadius: 8,
+              fontSize: 13, fontWeight: 500, fontFamily: "var(--sans)",
+              color: active ? "var(--bg-1)" : "var(--fg-2)",
+              cursor: "pointer", whiteSpace: "nowrap",
             }}
           >
             {o.label}
             {(o.count !== undefined && o.count !== null) && (
-              <span style={{
-                fontFamily: "var(--mono)", fontSize: 10,
-                padding: "0 5px",
-                background: active ? "var(--bg-1)" : "transparent",
-                color: o.tone === "ok" ? "var(--ok)" : o.tone === "warn" ? "var(--warn)" : o.tone === "crit" ? "var(--crit)" : "var(--fg-3)",
-                borderRadius: 2,
+              <span className="tnum" style={{
+                fontSize: 12, fontWeight: 600,
+                color: active ? "var(--bg-1)" : (toneColor || "var(--fg-3)"),
+                opacity: active ? 0.75 : 1,
               }}>{o.count}</span>
             )}
           </button>
@@ -1755,7 +1803,7 @@ function PriceHistory({ itemId, unit }) {
   };
   const pctTxt = (p) => `${p > 0 ? "▲" : p < 0 ? "▼" : ""} ${Math.abs(p).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
   const pctColor = (p) => p > 0 ? "var(--crit)" : p < 0 ? "var(--ok)" : "var(--fg-2)";
-  const label = { fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" };
+  const label = { fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" };
 
   if (rows == null) return <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Carregando…</div>;
   if (rows.length === 0) return <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Sem entradas com custo registradas nos últimos 12 meses.</div>;
@@ -1791,22 +1839,22 @@ function PriceHistory({ itemId, unit }) {
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
         <div>
           <div style={label}>Último</div>
-          <div className="mono" style={{ fontSize: 15, fontWeight: 500, color: "var(--fg-0)" }}>{brl(last)}</div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>/{unit}</div>
+          <div className="tnum" style={{ fontSize: 15, fontWeight: 500, color: "var(--fg-0)" }}>{brl(last)}</div>
+          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" }}>/{unit}</div>
         </div>
         <div>
           <div style={label}>Variação 12m</div>
-          <div className="mono" style={{ fontSize: 15, fontWeight: 500, color: rows.length > 1 ? pctColor(change) : "var(--fg-3)" }}>
+          <div className="tnum" style={{ fontSize: 15, fontWeight: 500, color: rows.length > 1 ? pctColor(change) : "var(--fg-3)" }}>
             {rows.length > 1 ? pctTxt(change) : "—"}
           </div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>desde {fmtD(rows[0].at)}</div>
+          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" }}>desde {fmtD(rows[0].at)}</div>
         </div>
         <div>
           <div style={label}>Mín – Máx</div>
-          <div className="mono" style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-0)", lineHeight: "20px" }}>
+          <div className="tnum" style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-0)", lineHeight: "20px" }}>
             {brl(minP)}
           </div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>até {brl(maxP)}</div>
+          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" }}>até {brl(maxP)}</div>
         </div>
       </div>
 
@@ -1824,19 +1872,19 @@ function PriceHistory({ itemId, unit }) {
               <circle key={i} cx={p[0]} cy={p[1]} r={i === hover ? 4.5 : 3}
                       fill="var(--accent-bright)" stroke="var(--bg-1)" strokeWidth={2} />
             ))}
-            <text x={PL} y={H - 4} fontSize={9} fill="var(--fg-3)" fontFamily="var(--mono)">{fmtD(rows[0].at)}</text>
-            <text x={W - PR} y={H - 4} fontSize={9} fill="var(--fg-3)" fontFamily="var(--mono)" textAnchor="end">{fmtD(rows[rows.length - 1].at)}</text>
+            <text x={PL} y={H - 4} fontSize={10.5} fill="var(--fg-3)">{fmtD(rows[0].at)}</text>
+            <text x={W - PR} y={H - 4} fontSize={10.5} fill="var(--fg-3)" textAnchor="end">{fmtD(rows[rows.length - 1].at)}</text>
           </svg>
           {h && (
             <div style={{
               position: "absolute", top: 0, pointerEvents: "none",
               left: `${(pts[hover][0] / W) * 100}%`,
               transform: `translateX(${pts[hover][0] > W / 2 ? "calc(-100% - 8px)" : "8px"})`,
-              background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 4,
+              background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 8,
               padding: "5px 8px", fontSize: 11, whiteSpace: "nowrap", color: "var(--fg-1)",
             }}>
-              <div className="mono" style={{ color: "var(--fg-0)", fontWeight: 500 }}>{brl(h.unitCost)}/{unit}</div>
-              <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>
+              <div className="tnum" style={{ color: "var(--fg-0)", fontWeight: 500 }}>{brl(h.unitCost)}/{unit}</div>
+              <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" }}>
                 {fmtD(h.at)} · {h.qty.toLocaleString("pt-BR", { maximumFractionDigits: 3 })} {unit}
               </div>
             </div>
@@ -1851,12 +1899,12 @@ function PriceHistory({ itemId, unit }) {
           const d = prev ? ((r.unitCost - prev) / prev) * 100 : null;
           return (
             <div key={r.id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="mono" style={{ color: "var(--fg-3)", fontSize: 10.5, width: 52 }}>{fmtD(r.at)}</span>
+              <span className="tnum" style={{ color: "var(--fg-3)", fontSize: 12, width: 52 }}>{fmtD(r.at)}</span>
               <span style={{ flex: 1, minWidth: 0, color: "var(--fg-2)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={r.notes || ""}>
                 {(r.notes || "Entrada").replace(/^(Recebimento\s+|receipt:)/, "")}
               </span>
-              <span className="mono" style={{ color: "var(--fg-0)" }}>{brl(r.unitCost)}</span>
-              <span className="mono" style={{ fontSize: 10.5, width: 56, textAlign: "right", color: d == null || Math.abs(d) < 0.05 ? "var(--fg-3)" : pctColor(d) }}>
+              <span className="tnum" style={{ color: "var(--fg-0)" }}>{brl(r.unitCost)}</span>
+              <span className="tnum" style={{ fontSize: 12, width: 56, textAlign: "right", color: d == null || Math.abs(d) < 0.05 ? "var(--fg-3)" : pctColor(d) }}>
                 {d == null || Math.abs(d) < 0.05 ? "—" : pctTxt(d)}
               </span>
             </div>
@@ -1890,38 +1938,32 @@ function StockFavButton({ isFav, onToggle }) {
   );
 }
 
-// Quadro de insumo favorito · nome, saldo e a barra mín/máx do detalhe.
+// Quadro de insumo favorito · nome + situação, saldo e cobertura, barra de nível
+// (faixas de mín/máx) e o valor em estoque. Aceita linha já decorada
+// (skStockDecorate) ou item cru (decora sem consumo).
 function StockFavCard({ it, onClick }) {
-  const tone = it.status === "ok" ? "ok" : it.status === "warn" ? "warn" : "crit";
-  const lbl = it.status === "ok" ? "OK" : it.status === "warn" ? "BAIXO" : "RUPTURA";
+  const r = it.st ? it : skStockDecorate(it, null);
   return (
-    <div onClick={onClick} style={{
-      cursor: "pointer", padding: "12px 14px 4px", borderRadius: 6,
-      background: "var(--bg-1)", border: "1px solid var(--line)",
+    <button type="button" onClick={onClick} className="sk-st-card" style={{
+      display: "flex", flexDirection: "column", gap: 8, width: "100%", padding: "14px 16px",
+      background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 12,
+      fontFamily: "var(--sans)", textAlign: "left", cursor: "pointer", minWidth: 0,
     }}>
-      <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
-        <span style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 500, color: "var(--fg-0)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-              title={it.name}>{it.name}</span>
-        <span className="badge" data-tone={tone}>{lbl}</span>
-      </div>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 6, marginTop: 6 }}>
-        <span className="mono" style={{ fontSize: 22, fontWeight: 500, color: it.qty <= 0 ? "var(--crit)" : "var(--fg-0)", letterSpacing: "-0.02em" }}>{it.qty}</span>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)" }}>{it.unit}</span>
-        <span style={{ flex: 1 }} />
-        <span className="mono" style={{ fontSize: 11.5, color: "var(--fg-2)" }}>R$ {(Math.max(0, it.qty) * it.cost).toFixed(2)}</span>
-      </div>
-      {it.max
-        ? <StockScaleBar qty={it.qty} reorder={it.reorder} max={it.max} unit={it.unit} />
-        : (
-          <div style={{ padding: "12px 0 10px" }}>
-            <div className="bar">
-              <i style={{ width: `${Math.min(100, (it.qty / Math.max(it.reorder * 2, 1)) * 100)}%`, background: tone === "ok" ? "var(--accent-bright)" : tone === "warn" ? "var(--warn)" : "var(--crit)" }} />
-            </div>
-            <div style={{ marginTop: 6, fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)" }}>sem máximo definido</div>
-          </div>
-        )
-      }
-    </div>
+      <span style={{ display: "flex", alignItems: "center", gap: 8, width: "100%" }}>
+        <span title={r.name} style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</span>
+        <SkPill meta={r.meta} h={20} />
+      </span>
+      <span style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+        <span className="tnum" style={{ fontSize: 22, fontWeight: 600, letterSpacing: "-0.02em", color: r.qty <= 0 && r.st !== "idle" ? "var(--crit)" : "var(--fg-0)" }}>{skNum(r.qty)}</span>
+        <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>{r.unit}</span>
+        {r.daily > 0 && r.qty > 0 && <span className="tnum" style={{ marginLeft: "auto", fontSize: 12, color: r.covFg }}>cobre {r.cov}</span>}
+      </span>
+      <SkLevelBar r={r} width="100%" />
+      <span className="tnum" style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12, color: "var(--fg-3)" }}>
+        <span>{r.hasMm ? `${r.min ? `mín ${skNum(r.min)}` : "sem mín"} · ${r.maxQ != null ? `máx ${skNum(r.maxQ)}` : "sem máx"} ${r.unit}` : "Mín/máx não definido"}</span>
+        <span style={{ color: "var(--fg-2)" }}>{skBRL(r.value)}</span>
+      </span>
+    </button>
   );
 }
 
@@ -1999,10 +2041,10 @@ function AutoMinMaxSelector({ item, daily, mobile = false, onSaved }) {
     <>
       <div style={{ marginTop: 10 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
-          <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+          <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" }}>
             Cálculo automático de min/máx
           </span>
-          {savingAutoMin && <span style={{ fontSize: 10, color: "var(--fg-3)" }}>salvando…</span>}
+          {savingAutoMin && <span style={{ fontSize: 11.5, color: "var(--fg-3)" }}>salvando…</span>}
         </div>
         <div style={{ display: "grid", gridTemplateColumns: mobile ? "1fr 1fr" : "repeat(4, 1fr)", gap: 6 }}>
           {[
@@ -2023,7 +2065,7 @@ function AutoMinMaxSelector({ item, daily, mobile = false, onSaved }) {
                       }}
                       style={{
                         display: "flex", flexDirection: "column", gap: 2,
-                        padding: mobile ? "10px 6px" : "8px 6px", borderRadius: 4, textAlign: "center",
+                        padding: mobile ? "10px 6px" : "8px 6px", borderRadius: 8, textAlign: "center",
                         background: on ? "var(--ok-soft)" : "var(--bg-2)",
                         border: `1px solid ${on ? "var(--ok-line)" : "var(--line)"}`,
                         color: on ? "var(--fg-0)" : "var(--fg-2)",
@@ -2033,7 +2075,7 @@ function AutoMinMaxSelector({ item, daily, mobile = false, onSaved }) {
                       }}>
                 <span style={{ fontSize: mobile ? 12.5 : 11.5, fontWeight: on ? 600 : 400 }}>{opt.label}</span>
                 {opt.mode !== "off" && (
-                  <span className="mono" style={{ fontSize: 9.5, color: on ? "var(--ok)" : "var(--fg-3)" }}>
+                  <span className="tnum" style={{ fontSize: 11.5, color: on ? "var(--ok)" : "var(--fg-3)" }}>
                     {opt.min != null ? `${opt.min} / ${opt.max}` : "—"}
                   </span>
                 )}
@@ -2045,7 +2087,7 @@ function AutoMinMaxSelector({ item, daily, mobile = false, onSaved }) {
       {editingCustom && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
           <span style={{ fontSize: 11.5, color: "var(--fg-2)" }}>Dias de cobertura</span>
-          <input className="input mono" type="number" inputMode="numeric" min="1" max="365" step="1"
+          <input className="input tnum" type="number" inputMode="numeric" min="1" max="365" step="1"
                  value={daysDraft} autoFocus
                  onChange={(e) => setDaysDraft(e.target.value)}
                  onKeyDown={(e) => { if (e.key === "Enter" && daysValid) changeAutoMinMode("custom", daysN); }}
@@ -2062,7 +2104,7 @@ function AutoMinMaxSelector({ item, daily, mobile = false, onSaved }) {
         </div>
       )}
       {shownMode !== "off" && (
-        <div style={{ fontSize: 10.5, color: "var(--fg-3)", marginTop: 6, lineHeight: 1.4 }}>
+        <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 6, lineHeight: 1.4 }}>
           {shownMode === "monthly"
             ? "Reposição mensal · mín = consumo de 7 dias · máx = 5 semanas de estoque. Recalculado a cada movimentação."
             : shownMode === "custom"
@@ -2074,17 +2116,23 @@ function AutoMinMaxSelector({ item, daily, mobile = false, onSaved }) {
   );
 }
 
-function AllocationPanel({ item, onClose, isFav = null, onToggleFav, onItemPatched }) {
+// Corpo do detalhe do insumo · saldo, situação, avisos, consumo, operações,
+// auto mín/máx, preço e últimas movimentações. Usado na gaveta do desktop
+// (AllocationPanel) e na tela cheia do celular (MobileStock lê via window).
+// setShowHistory ausente (celular) esconde o "Ver histórico".
+function StockItemDetailBody({ item, isFav = null, onToggleFav, onItemPatched, openEvent = null,
+                               onEdit, onEntry, onRepo, onArchive, showHistory = false, setShowHistory = null, mobile = false }) {
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false };
   const [movements, setMovements] = useState(null);
   const [movements30, setMovements30] = useState(null); // saídas dos últimos 30d (p/ consumo por operação)
   const [sharedSplits30, setSharedSplits30] = useState({}); // { [requestId]: [{op, pct}] } das requisições compartilhadas
   const [transferDests30, setTransferDests30] = useState({}); // { [transferId]: {name, tenantId} } das saídas p/ a rede
   const [consumption7d, setConsumption7d] = useState(null);
-  const [showHistory, setShowHistory] = useState(false); // modal "Ver histórico" do item
+  const [applying, setApplying] = useState(false); // sugestão de mín/máx
   // Item do catálogo de abastecimento de uma central: mín/máx/auto são dela
   // (o banco recusa a alteração local — aqui só desabilitamos e explicamos).
   const managedByCentral = !!item.managedByCentralId;
+  const r = item.st ? item : skStockDecorate(item, null);
 
   useEffect(() => {
     if (!dbStatus.isOnline || !item.id) { setMovements([]); setMovements30([]); setSharedSplits30({}); setTransferDests30({}); setConsumption7d({ qty: 0, daily: 0, window: 30, hasData: false }); return; }
@@ -2160,269 +2208,328 @@ function AllocationPanel({ item, onClose, isFav = null, onToggleFav, onItemPatch
     return "Movimentação";
   };
 
-  // Esc fecha — exceto com o histórico aberto por cima (ele trata o próprio Esc).
+  // Consumo diário dos últimos 30 dias (barras).
+  const dailyBars = useMemo(() => {
+    if (!movements30) return null;
+    const days = [];
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    for (let i = 29; i >= 0; i--) {
+      const d = new Date(today); d.setDate(d.getDate() - i);
+      days.push({ key: `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`, d, qty: 0 });
+    }
+    const idx = Object.fromEntries(days.map((x, i) => [x.key, i]));
+    for (const m of movements30) {
+      const d = new Date(m.at);
+      const i = idx[`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`];
+      if (i != null) days[i].qty += Math.abs(Number(m.delta) || 0);
+    }
+    return days;
+  }, [movements30]);
+
+  // Sugestão de mín/máx (insumo sem mín/máx definido): mesma fórmula do modo
+  // semanal do auto mín/máx · mín = 7 dias de consumo · máx = mín + 30%.
+  const sugMin = r.daily > 0 ? Math.ceil(r.daily * 7) : 0;
+  const sugMax = sugMin > 0 ? Math.ceil(sugMin * 1.3) : 0;
+  const applySuggestion = async () => {
+    if (applying || sugMin <= 0) return;
+    setApplying(true);
+    try {
+      const { error } = await dbUpdateStockItem(item.id, { reorder: sugMin, max: sugMax });
+      if (error) { window.showToast(`Erro ao salvar: ${error.message || error}`, { tone: "crit", ttl: 4000 }); return; }
+      onItemPatched && onItemPatched({ reorder: sugMin, max: sugMax });
+      window.showToast(`Mín ${skNum(sugMin)} · máx ${skNum(sugMax)} ${item.unit} aplicados`, { tone: "ok" });
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const ev = openEvent && window.skAlertDescribe ? window.skAlertDescribe(openEvent) : null;
+  const callout = r.st === "crit" ? { tone: "crit", text: "Zerado. Requisições com este insumo travam na entrega até a próxima entrada.", cta: "Ver reposição", onClick: onRepo }
+    : r.st === "neg" ? { tone: "crit", text: "Saiu mais do que entrou. Falta lançar a nota de compra para o saldo voltar ao real.", cta: "Lançar nota", onClick: onEntry }
+    : r.st === "none" ? (managedByCentral
+        ? { tone: "info", text: "Sem mín/máx. Neste item, quem define é a central." }
+        : sugMin > 0
+        ? { tone: "info", text: `Sem mín/máx, por isso não avisa quando acabar. Pelo consumo, sugerimos mín ${skNum(sugMin)} e máx ${skNum(sugMax)} ${item.unit}.`, cta: applying ? "Carregando…" : "Aplicar", onClick: applySuggestion, busy: applying }
+        : { tone: "info", text: "Sem mín/máx, por isso não avisa quando acabar. Defina em Editar.", cta: "Editar", onClick: onEdit })
+    : r.st === "idle" ? { tone: "neutral", text: "Sem consumo há 30 dias, por isso não gera alerta. Se saiu do cardápio, arquive para limpar a lista.", cta: "Arquivar", onClick: onArchive }
+    : null;
+  const CT = { crit: ["var(--crit-soft)", "var(--crit)"], info: ["var(--info-soft)", "var(--info)"], neutral: ["var(--bg-2)", "var(--fg-2)"] };
+  const d = skCostDelta(r);
+  const secTitle = { margin: "0 0 10px", fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)", letterSpacing: "-0.005em" };
+  const sec = { padding: mobile ? "16px" : "16px 22px", borderTop: "1px solid var(--line)" };
+  const maxBar = dailyBars ? Math.max(...dailyBars.map((x) => x.qty), 0) : 0;
+  const total30 = dailyBars ? dailyBars.reduce((t, x) => t + x.qty, 0) : 0;
+
+  return (
+    <>
+        <div style={{ padding: mobile ? "16px" : "0 22px 16px" }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+            <span className="tnum" style={{ fontSize: 34, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.1, color: r.qty <= 0 && r.st !== "idle" ? "var(--crit)" : "var(--fg-0)" }}>{skNum(r.qty)}</span>
+            <span style={{ fontSize: 14, color: "var(--fg-3)" }}>{item.unit}</span>
+            <span style={{ alignSelf: "center", marginLeft: 4 }}><SkPill meta={r.meta} /></span>
+            {mobile && isFav !== null && <span style={{ alignSelf: "center", marginLeft: "auto" }}><StockFavButton isFav={isFav} onToggle={onToggleFav} /></span>}
+          </div>
+          <div className="tnum" style={{ marginTop: 4, fontSize: 13, color: "var(--fg-2)" }}>
+            {skBRL(r.value)} em estoque · {skBRL(item.cost)}/{item.unit}
+          </div>
+          {ev && (
+            <div style={{ marginTop: 8, display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: ev.kindFg }}>
+              <SkBellIcon />
+              <span>{ev.kindLabel.charAt(0).toUpperCase() + ev.kindLabel.slice(1)} {ev.when}{ev.cause ? ` · ${ev.cause}` : ""}</span>
+            </div>
+          )}
+          {r.hasMm && (
+            <div style={{ marginTop: 16 }}>
+              <SkLevelBar r={r} width="100%" height={10} labels />
+            </div>
+          )}
+          {managedByCentral && (
+            <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--info)", background: "var(--info-soft)", borderRadius: 10, padding: "8px 12px" }}>
+              <I.Truck size={12} />
+              Item da cadeia de suprimentos — mín/máx geridos pela central.
+            </div>
+          )}
+          {callout && (
+            <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 12, padding: "10px 12px", borderRadius: 10, background: CT[callout.tone][0], fontSize: 12.5, lineHeight: 1.45, color: "var(--fg-1)" }}>
+              <span style={{ flex: 1 }}>{callout.text}</span>
+              {callout.cta && (
+                <button type="button" className="btn" data-size="sm" onClick={callout.onClick} disabled={!!callout.busy}
+                        style={{ flex: "none", color: CT[callout.tone][1] }}>{callout.cta}</button>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div style={{ ...sec, display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Cobertura</div>
+            <div className="tnum" style={{ marginTop: 2, fontSize: 15, fontWeight: 600, color: r.covFg }}>{r.cov}</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Consumo médio</div>
+            <div className="tnum" style={{ marginTop: 2, fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>{r.daily > 0 ? `${skNum(r.daily)} ${item.unit}/dia` : "—"}</div>
+            {r.daily > 0 && <div className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{skNum(r.daily * 7)} por semana</div>}
+          </div>
+          <div>
+            <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Última compra</div>
+            <div className="tnum" style={{ marginTop: 2, fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>{skBRL(item.cost)}</div>
+            {d.txt && <div className="tnum" style={{ fontSize: 12, color: d.fg }}>{d.txt}</div>}
+          </div>
+        </div>
+
+        <div style={sec}>
+          <div style={{ ...secTitle, display: "flex", justifyContent: "space-between", gap: 8 }}>
+            <span>Consumo · 30 dias</span>
+            {dailyBars && total30 > 0 && <span className="tnum" style={{ fontSize: 12, fontWeight: 400, color: "var(--fg-3)" }}>{skNum(total30)} {item.unit} · {skBRL(total30 * item.cost)}</span>}
+          </div>
+          {dailyBars == null ? (
+            <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Carregando…</div>
+          ) : total30 <= 0 ? (
+            <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Sem saídas registradas nos últimos 30 dias.</div>
+          ) : (
+            <>
+              <div role="img" aria-label={`Consumo diário dos últimos 30 dias, total ${skNum(total30)} ${item.unit}`} style={{ display: "flex", alignItems: "flex-end", gap: 2, height: 84 }}>
+                {dailyBars.map((x) => (
+                  <span key={x.key} className="sk-st-bar" title={`${fmtDate(x.d)} · ${skNum(x.qty)} ${item.unit}`} style={{
+                    flex: 1, minWidth: 0, borderRadius: "3px 3px 0 0",
+                    height: x.qty > 0 ? `${Math.max(4, (x.qty / maxBar) * 100)}%` : 2,
+                    background: x.qty > 0 ? "var(--accent-bright)" : "var(--bg-3)",
+                  }} />
+                ))}
+              </div>
+              <div className="tnum" style={{ marginTop: 6, display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "var(--fg-3)" }}>
+                <span>{fmtDate(dailyBars[0].d)}</span><span>hoje</span>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div style={sec}>
+          <div style={secTitle}>Por operação · 30 dias</div>
+          {movements30 == null ? (
+            <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Carregando…</div>
+          ) : (() => {
+            // Agrupa saídas dos últimos 30d por operação com dados reais. Saídas de
+            // requisição compartilhada não pertencem a nenhuma operação — vão para uma
+            // linha própria, com o rateio das operações listado como legenda.
+            const byOp = new Map();
+            const sharedByOp = new Map(); // qty rateada por operação, só p/ a legenda
+            for (const m of movements30) {
+              const qty = Math.abs(Number(m.delta) || 0);
+              const splits = (m.referenceType === "kitchen_request" && m.referenceId)
+                ? sharedSplits30[m.referenceId]
+                : null;
+              // Saída de produção/rede não tem operation_id: sem isto tudo caía em
+              // "Sem operação" e o insumo parecia ter sumido. Agrupa pelo destino.
+              const origin = movementOrigin(m);
+              // Transferência da rede: uma linha por unidade de destino ("Loja 1",
+              // "Loja 2"), não um "Rede" somando todas — o que interessa é para
+              // onde o insumo foi.
+              const dest = m.referenceType === "supply_transfer" ? transferDests30[m.referenceId] : null;
+              const key   = splits ? "__shared__"
+                          : dest ? `__dest_${dest.tenantId || dest.name}`
+                          : (m.operationId || (origin ? `__ref_${m.referenceType}` : "__none__"));
+              const label = splits ? "Compartilhado"
+                          : dest ? dest.name
+                          : (m.operationName || (m.op && m.op !== "—" ? m.op : (origin ? origin.label : "Sem operação")));
+              const color = splits ? "var(--fg-2)"
+                          : (m.operationColor || (origin ? "var(--info)" : "var(--fg-3)"));
+              if (!byOp.has(key)) byOp.set(key, { key, label, color, qty: 0 });
+              byOp.get(key).qty += qty;
+              if (splits) {
+                for (const s of splits) {
+                  const op = window.MOCK?.opById?.(s.op);
+                  const name = op?.name || "—";
+                  sharedByOp.set(name, (sharedByOp.get(name) || 0) + qty * ((Number(s.pct) || 0) / 100));
+                }
+              }
+            }
+            // Legenda: "Nippon 70% · Loja Terra 30%" ponderado pela qty de cada saída.
+            const sharedTotal = Array.from(sharedByOp.values()).reduce((s, v) => s + v, 0);
+            const sharedLegend = sharedTotal > 0
+              ? Array.from(sharedByOp.entries())
+                  .sort((a, b) => b[1] - a[1])
+                  .map(([name, v]) => `${name} ${Math.round((v / sharedTotal) * 100)}%`)
+                  .join(" · ")
+              : null;
+            const entries = Array.from(byOp.values()).filter((e) => e.qty > 0).sort((a, b) => b.qty - a.qty);
+            const totalQty = entries.reduce((s, e) => s + e.qty, 0);
+            if (entries.length === 0) {
+              return <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Sem saídas registradas nos últimos 30 dias.</div>;
+            }
+            return (
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                {entries.map((e) => {
+                  const pct = totalQty > 0 ? (e.qty / totalQty) * 100 : 0;
+                  return (
+                    <div key={e.key}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 5 }}>
+                        <span style={{ width: 8, height: 8, borderRadius: "50%", background: e.color }} />
+                        <span style={{ fontSize: 13, color: "var(--fg-0)" }}>{e.label}</span>
+                        <span style={{ flex: 1 }} />
+                        <span className="tnum" style={{ fontSize: 12, color: "var(--fg-2)" }}>{skNum(e.qty)} {item.unit}</span>
+                        <span className="tnum" style={{ fontSize: 12, color: "var(--fg-0)", width: 44, textAlign: "right" }}>{pct.toFixed(1)}%</span>
+                      </div>
+                      <div className="bar" style={{ height: 6 }}>
+                        <i style={{ width: `${pct}%`, background: e.color }} />
+                      </div>
+                      {e.key === "__shared__" && sharedLegend && (
+                        <div style={{ marginTop: 5, fontSize: 12, color: "var(--fg-3)", paddingLeft: 14 }}>{sharedLegend}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+        </div>
+
+        <div style={sec}>
+          <div style={secTitle}>Mín e máx automáticos</div>
+          {consumption7d == null ? (
+            <span style={{ fontSize: 12, color: "var(--fg-3)" }}>Carregando…</span>
+          ) : consumption7d.hasData ? (
+            <AutoMinMaxSelector item={item} daily={consumption7d.daily} mobile={mobile} onSaved={onItemPatched} />
+          ) : (
+            <span style={{ fontSize: 12, color: "var(--fg-3)" }}>Precisa de saídas nos últimos 30 dias para calcular.</span>
+          )}
+        </div>
+
+        <div style={sec}>
+          <div style={secTitle}>Preço de compra · 12 meses</div>
+          <PriceHistory itemId={item.id} unit={item.unit} />
+        </div>
+
+        <div style={sec}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+            <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)", letterSpacing: "-0.005em" }}>Últimas movimentações</span>
+            {setShowHistory && (
+              <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setShowHistory(true)} title="Ver todas as movimentações deste item">
+                <I.Clock size={12} />Ver histórico
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {movements == null ? (
+              <span style={{ color: "var(--fg-3)", fontSize: 12 }}>Carregando…</span>
+            ) : movements.length === 0 ? (
+              <span style={{ color: "var(--fg-3)", fontSize: 12 }}>Sem movimentações registradas.</span>
+            ) : movements.map((m, i) => {
+              const isIn = m.kind === "in";
+              return (
+                <div key={m.id || i} style={{ display: "grid", gridTemplateColumns: "44px 84px 1fr", gap: 8, alignItems: "center" }}>
+                  <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{fmtDate(m.at)}</span>
+                  <span className="tnum" style={{ fontSize: 12.5, color: isIn ? "var(--ok)" : "var(--fg-1)", fontWeight: 500 }}>{fmtDelta(m)} {item.unit}</span>
+                  <span style={{ color: "var(--fg-2)", fontSize: 12.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{fmtRef(m)}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+    {showHistory && setShowHistory && (
+      <ItemHistoryModal item={item} onClose={() => setShowHistory(false)} />
+    )}
+    </>
+  );
+}
+
+// Detalhe do insumo · gaveta à direita (460px). A lista continua clicável por
+// trás (clicar em outra linha troca o insumo). Fecha no X ou Esc — Esc fica
+// suspenso enquanto um modal aberto por cima (editar, ajustar, entrada) trata
+// o próprio Esc. Sem portal: fica na mesma camada dos modais da página (z 200),
+// que assim cobrem a gaveta quando abertos a partir dela.
+function AllocationPanel({ item, onClose, isFav = null, onToggleFav, onItemPatched, openEvent = null,
+                           onEdit, onAdjust, onEntry, onRepo, onArchive, suspendEsc = false }) {
+  const [showHistory, setShowHistory] = useState(false); // modal "Ver histórico" do item
+  useEffect(() => { setShowHistory(false); }, [item.id]);
+
+  // Esc fecha — exceto com o histórico ou outro modal aberto por cima.
   useEffect(() => {
-    if (showHistory) return;
+    if (showHistory || suspendEsc) return;
     const onKey = (e) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, showHistory]);
+  }, [onClose, showHistory, suspendEsc]);
 
-  // Modal grande no centro da tela; sem fechar por clique no fundo (só X ou Esc).
-  return ReactDOM.createPortal(
-    <div style={{
-      position: "fixed", inset: 0, zIndex: 200,
-      background: "rgba(7,8,10,0.6)",
-      display: "grid", placeItems: "center", padding: 20,
+  return (
+    <aside role="dialog" aria-label={`Detalhe de ${item.name}`} style={{
+      position: "fixed", top: 0, right: 0, bottom: 0, zIndex: 180,
+      width: 460, maxWidth: "100vw", background: "var(--bg-1)", borderLeft: "1px solid var(--line)",
+      display: "flex", flexDirection: "column",
+      boxShadow: "-24px 0 60px -28px rgba(22,24,27,0.35)",
       animation: "fadeUp 160ms ease both",
     }}>
-    <div style={{
-      width: 1080, maxWidth: "calc(100vw - 32px)", maxHeight: "92vh",
-      background: "var(--bg-1)", border: "1px solid var(--line-strong)",
-      borderRadius: 6, display: "flex", flexDirection: "column",
-      boxShadow: "0 24px 60px -12px rgba(0,0,0,0.6)",
-    }}>
-      <div style={{ padding: "16px 22px 14px", borderBottom: "1px solid var(--line)" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <span className="mono" style={{ fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.06em" }}>{item.id}</span>
-          <button className="btn" data-variant="ghost" data-size="sm" onClick={onClose} title="Fechar"><I.X size={13} /></button>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "8px 0 4px" }}>
-          <h2 style={{ margin: 0, fontSize: 18, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.015em" }}>{item.name}</h2>
-          {isFav !== null && <StockFavButton isFav={isFav} onToggle={onToggleFav} />}
-        </div>
-        <div style={{ fontSize: 12, color: "var(--fg-2)" }}>
-          {item.cat} · mín {item.reorder} {item.unit} · máx {item.max ?? "—"} {item.unit}
-        </div>
-        {managedByCentral && (
-          <div style={{
-            marginTop: 8, display: "flex", alignItems: "center", gap: 6,
-            fontSize: 11, color: "var(--info)", background: "var(--info-soft)",
-            border: "1px solid var(--info-line)", borderRadius: 4, padding: "6px 9px",
-          }}>
-            <I.Truck size={12} />
-            Item da cadeia de suprimentos — mín/máx geridos pela central.
+      <header style={{ padding: "18px 22px 14px", display: "flex", alignItems: "flex-start", gap: 10 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: "var(--fg-0)", letterSpacing: "-0.02em" }}>{item.name}</h2>
+            {isFav !== null && <StockFavButton isFav={isFav} onToggle={onToggleFav} />}
           </div>
-        )}
-      </div>
-
-      <div style={{ flex: 1, overflow: "auto", display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)" }}>
-      <div style={{ display: "flex", flexDirection: "column" }}>
-      <div style={{ padding: "16px 18px", borderBottom: "1px solid var(--line-soft)" }}>
-        <div className="h-eyebrow" style={{ marginBottom: 10 }}>Estoque atual</div>
-        <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-          <span className="mono" style={{ fontSize: 28, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.02em" }}>{item.qty}</span>
-          <span style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--fg-2)" }}>{item.unit}</span>
-          <span style={{ flex: 1 }} />
-          <span className="mono" style={{ fontSize: 13, color: "var(--fg-0)" }}>R$ {(item.qty * item.cost).toFixed(2)}</span>
+          <div style={{ marginTop: 2, fontSize: 12.5, color: "var(--fg-3)" }}>{item.cat}{item.supplier ? ` · ${item.supplier}` : ""}</div>
         </div>
-        {/* Barra com marcadores de mínimo e máximo (com folga p/ qty acima do máx) */}
-        {item.max
-          ? <StockScaleBar qty={item.qty} reorder={item.reorder} max={item.max} unit={item.unit} />
-          : (
-            <div className="bar" style={{ marginTop: 12 }}>
-              <i style={{ width: `${Math.min(100, (item.qty / Math.max(item.reorder * 2, 1)) * 100)}%`, background: item.status === "ok" ? "var(--accent-bright)" : item.status === "warn" ? "var(--warn)" : "var(--crit)" }} />
-            </div>
-          )
-        }
+        <button type="button" className="btn" data-variant="ghost" data-size="sm" onClick={onClose} title="Fechar" aria-label="Fechar"><I.X size={15} /></button>
+      </header>
+
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        <StockItemDetailBody item={item} openEvent={openEvent} onItemPatched={onItemPatched}
+                             onEdit={onEdit} onEntry={onEntry} onRepo={onRepo} onArchive={onArchive}
+                             showHistory={showHistory} setShowHistory={setShowHistory} />
       </div>
 
-      {/* Consumo dos últimos 30 dias + média semanal — dados reais de stock_movements */}
-      <div style={{ padding: "16px 18px", borderBottom: "1px solid var(--line-soft)" }}>
-        <div className="h-eyebrow" style={{ marginBottom: 10 }}>
-          Consumo · {consumption7d == null ? "carregando…" : `últimos ${consumption7d.window} dias`}
-        </div>
-        {consumption7d == null ? (
-          <div style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" }}>Carregando…</div>
-        ) : (
-          <>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-              <div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
-                  {consumption7d.window} dias
-                </div>
-                <div className="mono" style={{ fontSize: 22, fontWeight: 500, color: consumption7d.hasData ? "var(--fg-0)" : "var(--fg-3)", letterSpacing: "-0.018em" }}>
-                  {consumption7d.qty.toLocaleString("pt-BR", { minimumFractionDigits: 0, maximumFractionDigits: 3 })} {item.unit}
-                </div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>
-                  R$ {(consumption7d.qty * item.cost).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </div>
-              </div>
-              <div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>Média semanal</div>
-                <div className="mono" style={{ fontSize: 22, fontWeight: 500, color: consumption7d.hasData ? "var(--accent-bright)" : "var(--fg-3)", letterSpacing: "-0.018em" }}>
-                  {(consumption7d.daily * 7).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} {item.unit}
-                </div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>
-                  média/dia × 7
-                </div>
-              </div>
-            </div>
-            {consumption7d.hasData && item.qty > 0 && (
-              <div style={{ marginTop: 10, fontSize: 11, color: "var(--fg-2)" }}>
-                Cobertura estimada: <span className="mono" style={{ color: "var(--fg-0)" }}>
-                  {consumption7d.daily > 0 ? Math.round(Math.max(0, item.qty) / consumption7d.daily) : "∞"} dias
-                </span> com saldo atual.
-              </div>
-            )}
-            {!consumption7d.hasData && (
-              <div style={{ marginTop: 8, fontSize: 11, color: "var(--fg-3)" }}>
-                Sem saídas registradas nos últimos {consumption7d.window} dias.
-              </div>
-            )}
-          </>
-        )}
-      </div>
+      <footer style={{ padding: "12px 22px", borderTop: "1px solid var(--line)", display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
+        <button type="button" className="btn" onClick={onAdjust}>Ajustar saldo</button>
+        <button type="button" className="btn" onClick={onEdit}><I.Edit size={13} />Editar</button>
+        <button type="button" className="btn" data-variant="primary" onClick={onEntry}><I.Plus size={13} />Registrar entrada</button>
+      </footer>
+    </aside>
+  );
+}
 
-      <div style={{ padding: "16px 18px" }}>
-        <div className="h-eyebrow" style={{ marginBottom: 12 }}>Consumo por operação · 30 dias</div>
-        {movements30 == null ? (
-          <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Carregando…</div>
-        ) : (() => {
-          // Agrupa saídas dos últimos 30d por operação com dados reais. Saídas de
-          // requisição compartilhada não pertencem a nenhuma operação — vão para uma
-          // linha própria, com o rateio das operações listado como legenda.
-          const byOp = new Map();
-          const sharedByOp = new Map(); // qty rateada por operação, só p/ a legenda
-          for (const m of movements30) {
-            const qty = Math.abs(Number(m.delta) || 0);
-            const splits = (m.referenceType === "kitchen_request" && m.referenceId)
-              ? sharedSplits30[m.referenceId]
-              : null;
-            // Saída de produção/rede não tem operation_id: sem isto tudo caía em
-            // "Sem operação" e o insumo parecia ter sumido. Agrupa pelo destino.
-            const origin = movementOrigin(m);
-            // Transferência da rede: uma linha por unidade de destino ("Loja 1",
-            // "Loja 2"), não um "Rede" somando todas — o que interessa é para
-            // onde o insumo foi.
-            const dest = m.referenceType === "supply_transfer" ? transferDests30[m.referenceId] : null;
-            const key   = splits ? "__shared__"
-                        : dest ? `__dest_${dest.tenantId || dest.name}`
-                        : (m.operationId || (origin ? `__ref_${m.referenceType}` : "__none__"));
-            const label = splits ? "Compartilhado"
-                        : dest ? dest.name
-                        : (m.operationName || (m.op && m.op !== "—" ? m.op : (origin ? origin.label : "Sem operação")));
-            const color = splits ? "var(--fg-2)"
-                        : (m.operationColor || (origin ? "var(--info)" : "var(--fg-3)"));
-            if (!byOp.has(key)) byOp.set(key, { key, label, color, qty: 0 });
-            byOp.get(key).qty += qty;
-            if (splits) {
-              for (const s of splits) {
-                const op = window.MOCK?.opById?.(s.op);
-                const name = op?.name || "—";
-                sharedByOp.set(name, (sharedByOp.get(name) || 0) + qty * ((Number(s.pct) || 0) / 100));
-              }
-            }
-          }
-          // Legenda: "Nippon 70% · Loja Terra 30%" ponderado pela qty de cada saída.
-          const sharedTotal = Array.from(sharedByOp.values()).reduce((s, v) => s + v, 0);
-          const sharedLegend = sharedTotal > 0
-            ? Array.from(sharedByOp.entries())
-                .sort((a, b) => b[1] - a[1])
-                .map(([name, v]) => `${name} ${Math.round((v / sharedTotal) * 100)}%`)
-                .join(" · ")
-            : null;
-          const entries = Array.from(byOp.values()).filter((e) => e.qty > 0).sort((a, b) => b.qty - a.qty);
-          const totalQty = entries.reduce((s, e) => s + e.qty, 0);
-          if (entries.length === 0) {
-            return <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Sem saídas registradas nos últimos 30 dias.</div>;
-          }
-          return (
-            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              {entries.map((e) => {
-                const pct = totalQty > 0 ? (e.qty / totalQty) * 100 : 0;
-                return (
-                  <div key={e.key}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-                      <span style={{ width: 6, height: 6, borderRadius: 50, background: e.color }} />
-                      <span style={{ fontSize: 12, color: "var(--fg-0)" }}>{e.label}</span>
-                      <span style={{ flex: 1 }} />
-                      <span className="mono" style={{ fontSize: 11, color: "var(--fg-2)" }}>
-                        {e.qty.toLocaleString("pt-BR", { minimumFractionDigits: 0, maximumFractionDigits: 3 })} {item.unit}
-                      </span>
-                      <span className="mono" style={{ fontSize: 11, color: "var(--fg-0)", width: 44, textAlign: "right" }}>{pct.toFixed(1)}%</span>
-                    </div>
-                    <div className="bar" style={{ height: 3 }}>
-                      <i style={{ width: `${pct}%`, background: e.color }} />
-                    </div>
-                    {e.key === "__shared__" && sharedLegend && (
-                      <div style={{ marginTop: 5, fontSize: 10.5, color: "var(--fg-3)", paddingLeft: 14 }}>
-                        {sharedLegend}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          );
-        })()}
-      </div>
-
-      <div style={{ padding: "14px 18px", borderTop: "1px solid var(--line-soft)" }}>
-        <div className="h-eyebrow" style={{ marginBottom: 8 }}>Consumo recente</div>
-        {consumption7d == null ? (
-          <span style={{ fontSize: 11, color: "var(--fg-3)" }}>Carregando…</span>
-        ) : consumption7d.hasData ? (
-          <>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "var(--fg-1)" }}>
-              <span>Janela: <strong>{consumption7d.window}d</strong></span>
-              <span>Total: <strong className="mono">{consumption7d.qty.toFixed(2)} {item.unit}</strong></span>
-              <span>Média/dia: <strong className="mono">{consumption7d.daily.toFixed(2)} {item.unit}</strong></span>
-            </div>
-            <AutoMinMaxSelector item={item} daily={consumption7d.daily} onSaved={onItemPatched} />
-          </>
-        ) : (
-          <span style={{ fontSize: 11, color: "var(--fg-3)" }}>
-            Sem movimentações de saída registradas nos últimos 30 dias.
-          </span>
-        )}
-      </div>
-      </div>
-
-      <div style={{ display: "flex", flexDirection: "column", borderLeft: "1px solid var(--line)" }}>
-      <div style={{ padding: "16px 18px" }}>
-        <div className="h-eyebrow" style={{ marginBottom: 12 }}>Histórico de preço · 12 meses</div>
-        <PriceHistory itemId={item.id} unit={item.unit} />
-      </div>
-
-      <div style={{ padding: "16px 18px", borderTop: "1px solid var(--line-soft)" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-          <span className="h-eyebrow">Movimentações recentes</span>
-          <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setShowHistory(true)}
-                  title="Ver todas as movimentações deste item">
-            <I.Clock size={12} />Ver histórico
-          </button>
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 11.5 }}>
-          {movements == null ? (
-            <span style={{ color: "var(--fg-3)", fontSize: 11 }}>Carregando…</span>
-          ) : movements.length === 0 ? (
-            <span style={{ color: "var(--fg-3)", fontSize: 11 }}>Sem movimentações registradas.</span>
-          ) : movements.map((m, i) => {
-            const isIn = m.kind === "in";
-            return (
-              <div key={m.id || i} style={{ display: "grid", gridTemplateColumns: "44px 70px 1fr", gap: 8, alignItems: "center" }}>
-                <span className="mono" style={{ fontSize: 10, color: "var(--fg-3)" }}>{fmtDate(m.at)}</span>
-                <span className="mono" style={{ fontSize: 11, color: isIn ? "var(--ok)" : "var(--fg-1)", fontWeight: 500 }}>
-                  {fmtDelta(m)} {item.unit}
-                </span>
-                <span style={{ color: "var(--fg-2)", fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {fmtRef(m)}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-      </div>
-      </div>
-
-      {showHistory && (
-        <ItemHistoryModal item={item} onClose={() => setShowHistory(false)} />
-      )}
-    </div>
-    </div>,
-    document.body,
+function SkBellIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true" style={{ flex: "none", fill: "none", stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round", strokeLinejoin: "round" }}>
+      <path d="M6 8 a6 6 0 0 1 12 0 c0 7 3 9 3 9 H3 s3 -2 3 -9 M10.3 21 a1.94 1.94 0 0 0 3.4 0" />
+    </svg>
   );
 }
 
@@ -2531,7 +2638,7 @@ function ItemHistoryModal({ item, onClose }) {
       <div style={{
         display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
         padding: "8px 10px", background: "var(--bg-2)",
-        border: "1px solid var(--line)", borderRadius: 4, marginBottom: 12,
+        border: "1px solid var(--line)", borderRadius: 8, marginBottom: 12,
       }}>
         <Tabs value={period} onChange={setPeriod} options={[
           { id: "today",     label: "Hoje" },
@@ -2542,7 +2649,7 @@ function ItemHistoryModal({ item, onClose }) {
           { id: "custom",    label: "Personalizado" },
         ]} />
         <span style={{ flex: 1 }} />
-        <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)", display: "flex", gap: 12 }}>
+        <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--fg-2)", display: "flex", gap: 12 }}>
           <span><span style={{ color: "var(--ok)" }}>{summary.in}</span> entradas</span>
           <span><span style={{ color: "var(--fg-0)" }}>{summary.out}</span> saídas</span>
           <span><span style={{ color: "var(--crit)" }}>{summary.loss}</span> perdas</span>
@@ -2566,7 +2673,7 @@ function ItemHistoryModal({ item, onClose }) {
       {error && (
         <div style={{
           padding: "10px 12px", marginBottom: 12,
-          background: "var(--crit-soft)", border: "1px solid var(--crit)", borderRadius: 4,
+          background: "var(--crit-soft)", border: "1px solid var(--crit)", borderRadius: 8,
           fontSize: 12, color: "var(--crit)",
         }}>
           Erro ao carregar do Supabase: {error}
@@ -2595,7 +2702,7 @@ function ItemHistoryModal({ item, onClose }) {
               const isIn = m.kind === "in";
               return (
                 <tr key={m.id ?? `${m.at}-${m.delta}`}>
-                  <td className="mono" style={{ fontSize: 11, whiteSpace: "nowrap" }}>{fmtAt(m.at)}</td>
+                  <td className="tnum" style={{ fontSize: 12, whiteSpace: "nowrap" }}>{fmtAt(m.at)}</td>
                   <td><span className="badge" data-tone={kindTone(m.kind)}>{kindLabel(m.kind)}</span></td>
                   <td className="num" style={{ color: isIn ? "var(--ok)" : "var(--fg-0)", whiteSpace: "nowrap" }}>
                     {isIn ? "+" : "−"}{Math.abs(Number(m.delta) || 0).toLocaleString("pt-BR", { maximumFractionDigits: 3 })} {item.unit}
@@ -2658,8 +2765,8 @@ function StockScaleBar({ qty, reorder, max, unit }) {
     return {
       position: "absolute", top: TRACK_H + TICK_OVERFLOW + 4,
       left: `${pct}%`, transform: `translateX(${tx})`,
-      fontFamily: "var(--mono)", fontSize: 9.5,
-      color: color || "var(--fg-2)", letterSpacing: "0.04em",
+      fontVariantNumeric: "tabular-nums", fontSize: 11.5,
+      color: color || "var(--fg-2)", 
       whiteSpace: "nowrap",
     };
   };
@@ -2700,16 +2807,16 @@ function StockScaleBar({ qty, reorder, max, unit }) {
       {/* Âncora 0 (esquerda) */}
       <span style={{
         position: "absolute", top: TRACK_H + TICK_OVERFLOW + 4, left: 0,
-        fontFamily: "var(--mono)", fontSize: 9.5,
-        color: "var(--fg-3)", letterSpacing: "0.04em",
+        fontVariantNumeric: "tabular-nums", fontSize: 11.5,
+        color: "var(--fg-3)",
       }}>0</span>
 
       {/* Quando há excedente, mostra "+X acima" no canto direito */}
       {overMax && (
         <span style={{
           position: "absolute", top: TRACK_H + TICK_OVERFLOW + 4, right: 0,
-          fontFamily: "var(--mono)", fontSize: 9.5,
-          color: "var(--info)", letterSpacing: "0.04em", fontWeight: 500,
+          fontVariantNumeric: "tabular-nums", fontSize: 11.5,
+          color: "var(--info)", fontWeight: 500,
         }}>+{Number((qty - max).toFixed(2))} acima</span>
       )}
     </div>
@@ -2777,7 +2884,7 @@ function CategoryFilter({ allCats, selected, onChange }) {
         <div style={{
           position: "absolute", top: "calc(100% + 4px)", right: 0,
           background: "var(--bg-2)", border: "1px solid var(--line-strong)",
-          borderRadius: 4, padding: 6, zIndex: 50,
+          borderRadius: 8, padding: 6, zIndex: 50,
           minWidth: 240, maxHeight: 320, overflow: "auto",
           boxShadow: "0 8px 24px -8px rgba(0,0,0,0.5)",
         }}>
@@ -2786,7 +2893,7 @@ function CategoryFilter({ allCats, selected, onChange }) {
             padding: "4px 6px 8px",
             borderBottom: "1px solid var(--line-soft)", marginBottom: 6,
           }}>
-            <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", flex: 1 }}>
+            <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", flex: 1 }}>
               Categorias · {selected.length}/{allCats.length}
             </span>
             <button className="btn" data-variant="ghost" data-size="sm" onClick={() => onChange([])}>
@@ -2802,13 +2909,13 @@ function CategoryFilter({ allCats, selected, onChange }) {
               <button key={c} type="button" onClick={() => toggle(c)} style={{
                 display: "flex", alignItems: "center", gap: 8,
                 width: "100%", textAlign: "left",
-                padding: "6px 8px", borderRadius: 3, border: "none",
+                padding: "6px 8px", borderRadius: 6, border: "none",
                 background: on ? "var(--accent-soft)" : "transparent",
                 color: on ? "var(--fg-0)" : "var(--fg-1)",
                 fontSize: 12, cursor: "pointer",
               }}>
                 <span style={{
-                  width: 14, height: 14, borderRadius: 3, flexShrink: 0,
+                  width: 14, height: 14, borderRadius: 6, flexShrink: 0,
                   background: on ? "var(--accent-bright)" : "transparent",
                   border: `1px solid ${on ? "var(--accent-bright)" : "var(--line-strong)"}`,
                   display: "grid", placeItems: "center",
@@ -2825,110 +2932,459 @@ function CategoryFilter({ allCats, selected, onChange }) {
   );
 }
 
-// Toggle "Compor CMV" — botão pílula com bolinha verde/cinza.
-// ON = item entra no cálculo de CMV (default).
-// OFF = item é estocado mas não compõe o CMV (ex.: embalagens, descartáveis).
-function ComposeCmvToggle({ on, onToggle }) {
-  return (
-    <button type="button" onClick={onToggle}
-      title={on
-        ? "Compõe CMV · clique para excluir"
-        : "Excluído do CMV · clique para incluir"}
-      style={{
-        display: "inline-flex", alignItems: "center", gap: 6,
-        padding: "3px 8px", borderRadius: 99,
-        border: `1px solid ${on ? "var(--accent-line)" : "var(--line)"}`,
-        background: on ? "var(--accent-soft)" : "var(--bg-2)",
-        color: on ? "var(--accent-bright)" : "var(--fg-3)",
-        fontFamily: "var(--mono)", fontSize: 10, letterSpacing: "0.04em",
-        textTransform: "uppercase", fontWeight: 500,
-        cursor: "pointer",
-        textDecoration: on ? "none" : "line-through",
-      }}>
-      <span style={{
-        width: 6, height: 6, borderRadius: 50,
-        background: on ? "var(--accent-bright)" : "var(--fg-3)",
-      }} />
-      CMV
-    </button>
-  );
-}
-
-// ============= Pendências de lançamento (sub-aba do Estoque) =============
-// Lista viva (log) dos insumos com saldo negativo: saída lançada sem a entrada
-// correspondente. Some sozinho quando a entrada é registrada. Itens em categoria
-// com alertas desligados são omitidos (mesma regra do modal de alerta).
-function PendingEntriesView({ items, onRegisterEntry }) {
-  const pend = useMemo(() => pendingEntryItems(items), [items]);
-
-  if (pend.length === 0) {
-    return (
-      <div style={{ textAlign: "center", padding: "60px 20px", color: "var(--fg-3)" }}>
-        <div style={{ fontSize: 26, marginBottom: 10, color: "var(--ok)" }}>✓</div>
-        <div style={{ fontSize: 14, color: "var(--fg-1)", marginBottom: 4 }}>Nenhuma pendência de lançamento</div>
-        <div style={{ fontSize: 12 }}>Todas as saídas têm a entrada correspondente — nenhum insumo com saldo negativo.</div>
-      </div>
-    );
-  }
-
-  return (
-    <div>
-      <div style={{ display: "flex", alignItems: "flex-start", gap: 12, marginBottom: 16, flexWrap: "wrap" }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: 15 }}>Pendências de lançamento</h2>
-          <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--fg-3)", maxWidth: 640, lineHeight: 1.5 }}>
-            Insumos com <strong style={{ color: "var(--crit)" }}>saldo negativo</strong>: houve saída (requisição/baixa) sem a
-            entrada correspondente. Quase sempre o produto entrou no estoque físico sem a nota lançada — registre a entrada para acertar o saldo.
-          </p>
-        </div>
-        <span style={{ flex: 1 }} />
-        <button className="btn" data-variant="primary" data-size="sm" onClick={onRegisterEntry}>
-          <I.Plus size={13} />Registrar entrada
-        </button>
-      </div>
-
-      <table className="table" data-density="compact">
-        <thead>
-          <tr>
-            <th>Insumo</th>
-            <th>Categoria</th>
-            <th>Fornecedor</th>
-            <th className="num">Saldo</th>
-            <th className="num">Última compra</th>
-          </tr>
-        </thead>
-        <tbody>
-          {pend.map((it) => (
-            <tr key={it.id}>
-              <td className="row-strong">{it.name}</td>
-              <td className="dim">{it.cat}</td>
-              <td className="dim" style={{ fontSize: 11.5 }}>{it.supplier || <span style={{ color: "var(--fg-4)" }}>—</span>}</td>
-              <td className="num" style={{ color: "var(--crit)", fontWeight: 600 }}>{it.qty} {it.unit}</td>
-              <td className="num">R$ {it.cost.toFixed(2)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
 // Sub-tab das vistas do Estoque (Insumos / Inventário / etc).
 // `tone="crit"` mantém a cor padrão do texto mas pinta o underline em vermelho
 // — sinaliza Desperdícios como área operacional de atenção sem destoar do menu.
 function StockSubTab({ active, onClick, tone, children }) {
   const isCrit = tone === "crit";
   return (
-    <button onClick={onClick} style={{
-      background: "transparent", border: "none",
-      padding: "10px 14px", fontSize: 12.5,
+    <button type="button" onClick={onClick} style={{
+      background: "transparent", border: "none", fontFamily: "inherit",
+      padding: "10px 0 12px", fontSize: 13.5,
       color: active ? "var(--fg-0)" : "var(--fg-2)",
-      fontWeight: active ? 500 : 400,
+      fontWeight: active ? 600 : 500,
       letterSpacing: "-0.005em",
       borderBottom: `2px solid ${active ? (isCrit ? "var(--crit)" : "var(--accent-bright)") : "transparent"}`,
       marginBottom: -1, display: "inline-flex", alignItems: "center",
       cursor: "pointer",
     }}>{children}</button>
+  );
+}
+
+// ============= Redesign 2026-12 · situação, cartões, lista e modais =============
+// Usados no desktop (Stock) e no celular (MobileStock lê via window).
+
+// Formatadores do stock-alerts.jsx (outro módulo) · leitura lazy do window.
+const skNum = (v, d) => window.skNum(v, d);
+const skBRL = (v) => window.skBRL(v);
+
+// Situação do insumo · ordem (r) = prioridade na lista.
+const SK_ST = {
+  crit: { l: "Zerado",           fg: "var(--crit)", bg: "var(--crit-soft)", fill: "var(--crit)",          r: 0 },
+  neg:  { l: "Saldo negativo",   fg: "var(--crit)", bg: "var(--crit-soft)", fill: "var(--crit)",          r: 1 },
+  warn: { l: "Abaixo do mínimo", fg: "var(--warn)", bg: "var(--warn-soft)", fill: "var(--warn)",          r: 2 },
+  none: { l: "Sem mín/máx",      fg: "var(--fg-3)", bg: "var(--bg-3)",      fill: "var(--fg-4)",          r: 3 },
+  info: { l: "Acima do máximo",  fg: "var(--info)", bg: "var(--info-soft)", fill: "var(--info)",          r: 4 },
+  ok:   { l: "Em dia",           fg: "var(--ok)",   bg: "var(--ok-soft)",   fill: "var(--accent-bright)", r: 5 },
+  idle: { l: "Parado",           fg: "var(--fg-3)", bg: "var(--bg-3)",      fill: "var(--fg-4)",          r: 6 },
+};
+const SK_LEGEND_LABEL = { ok: "Em dia", info: "Acima do máximo", warn: "Abaixo do mínimo", zero: "Zerado ou negativo", none: "Sem mín/máx", idle: "Parado" };
+
+// Consumo e compras por insumo a partir das movimentações (janela de 30 dias).
+function skStockActivity(movements) {
+  const act = {};
+  for (const m of movements || []) {
+    if (!m.itemId) continue;
+    const a = act[m.itemId] || (act[m.itemId] = { out30: 0, costs: [] });
+    if (m.kind === "out") a.out30 += Math.abs(Number(m.delta) || 0);
+    else if (m.kind === "in" && m.unitCost > 0 && m.delta > 0) a.costs.push({ at: m.at, cost: m.unitCost });
+  }
+  for (const a of Object.values(act)) {
+    a.costs.sort((x, y) => (x.at < y.at ? 1 : -1));
+    a.prevCost = a.costs.length > 1 ? a.costs[1].cost : null;
+  }
+  return act;
+}
+
+function skStockDecorate(it, act) {
+  const a = act ? act[it.id] : null;
+  const qty = Number(it.qty) || 0;
+  const min = Number(it.reorder) || 0;
+  const max = it.max != null && Number(it.max) > 0 ? Number(it.max) : null;
+  const hasMm = min > 0 || max != null;
+  const daily = a ? a.out30 / 30 : 0;
+  // act null = consumo ainda não carregado: não marca como parado.
+  const known = act != null;
+  const idle = known && qty <= 0 && !(daily > 0);
+  const st = idle ? "idle"
+    : qty < 0 ? "neg"
+    : qty === 0 ? "crit"
+    : !hasMm ? "none"
+    : (min > 0 && qty < min) ? "warn"
+    : (max != null && qty > max) ? "info"
+    : "ok";
+  const days = qty > 0 ? (daily > 0 ? qty / daily : Infinity) : 0;
+  const rd = Math.round(days);
+  const cov = st === "idle" ? "Parado"
+    : qty <= 0 ? "Sem saldo"
+    : !known ? "—"
+    : daily <= 0 ? "Sem consumo"
+    : days < 1 ? "menos de 1 dia"
+    : `~${rd} ${rd === 1 ? "dia" : "dias"}`;
+  const covFg = st === "idle" ? "var(--fg-3)"
+    : qty <= 0 ? "var(--crit)"
+    : daily > 0 && days < 2 ? "var(--warn)"
+    : daily <= 0 ? "var(--fg-3)" : "var(--fg-0)";
+  const covSub = !known ? ""
+    : st === "idle" ? "sem saída em 30 dias"
+    : daily > 0 ? `${skNum(daily)} ${it.unit}/dia` : "sem saída em 30 dias";
+  const prevCost = a?.prevCost ?? null;
+  const delta = prevCost ? ((Number(it.cost) - prevCost) / prevCost) * 100 : null;
+  const target = max != null ? max : min;
+  const repoQty = (st === "crit" || st === "warn") && target > 0 ? Math.max(0, target - Math.max(0, qty)) : 0;
+  return {
+    ...it, st, meta: SK_ST[st], daily, days, cov, covFg, covSub, prevCost, delta, hasMm,
+    min: min > 0 ? min : null, maxQ: max,
+    value: Math.max(0, qty) * (Number(it.cost) || 0), repoQty,
+  };
+}
+
+// Variação do custo vs a compra anterior (texto + cor).
+function skCostDelta(r) {
+  if (r.delta == null) return { txt: "", fg: "var(--fg-3)" };
+  if (Math.abs(r.delta) < 0.05) return { txt: "sem variação", fg: "var(--fg-3)" };
+  const s = `${r.delta > 0 ? "+" : "−"}${Math.abs(r.delta).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}% vs anterior`;
+  return { txt: s, fg: r.delta > 0 ? "var(--warn)" : "var(--ok)" };
+}
+
+// Barra de nível: faixa abaixo do mín (âmbar claro), acima do máx (azul claro),
+// marcadores de mín e máx e o saldo preenchido na cor da situação.
+function SkLevelBar({ r, width = 150, height = 8, labels = false }) {
+  const min = r.min, max = r.maxQ;
+  const qty = Math.max(0, Number(r.qty) || 0);
+  const scale = max != null ? Math.max(max * 1.2, qty) : Math.max((min || 1) * 2, qty, 1);
+  const pct = (v) => `${Math.max(0, Math.min(100, (v / scale) * 100)).toFixed(1)}%`;
+  const aria = `Saldo ${skNum(qty)} ${r.unit}${min ? `, mínimo ${skNum(min)}` : ""}${max != null ? `, máximo ${skNum(max)}` : ""}`;
+  return (
+    <div role="img" aria-label={aria} style={{ position: "relative", width, paddingBottom: labels ? 22 : 0, paddingTop: labels ? 4 : 0 }}>
+      <div style={{ position: "relative", height, borderRadius: height / 2, background: "var(--bg-3)", overflow: "hidden" }}>
+        {min ? <span style={{ position: "absolute", top: 0, bottom: 0, left: 0, width: pct(min), background: "var(--warn-soft)" }} /> : null}
+        {max != null && <span style={{ position: "absolute", top: 0, bottom: 0, left: pct(max), right: 0, background: "var(--info-soft)" }} />}
+        <span style={{ position: "absolute", top: 0, bottom: 0, left: 0, width: pct(qty), background: r.meta.fill, borderRadius: height / 2 }} />
+        {!labels && min ? <span style={{ position: "absolute", top: 0, bottom: 0, left: pct(min), width: 2, background: "var(--fg-3)" }} /> : null}
+        {!labels && max != null && <span style={{ position: "absolute", top: 0, bottom: 0, left: pct(max), width: 2, background: "var(--fg-3)" }} />}
+      </div>
+      {labels && (
+        <>
+          {min ? <span style={{ position: "absolute", top: 0, height: height + 8, left: pct(min), transform: "translateX(-50%)", width: 2, borderRadius: 1, background: "var(--fg-2)" }} /> : null}
+          {max != null && <span style={{ position: "absolute", top: 0, height: height + 8, left: pct(max), transform: "translateX(-50%)", width: 2, borderRadius: 1, background: "var(--fg-2)" }} />}
+          <span className="tnum" style={{ position: "absolute", top: height + 10, left: 0, fontSize: 11.5, color: "var(--fg-3)" }}>0</span>
+          {min ? <span className="tnum" style={{ position: "absolute", top: height + 10, left: pct(min), transform: "translateX(-50%)", fontSize: 11.5, color: "var(--fg-2)", whiteSpace: "nowrap" }}>mín {skNum(min)}</span> : null}
+          {max != null && <span className="tnum" style={{ position: "absolute", top: height + 10, left: pct(max), transform: "translateX(-50%)", fontSize: 11.5, color: "var(--fg-2)", whiteSpace: "nowrap" }}>máx {skNum(max)}</span>}
+        </>
+      )}
+    </div>
+  );
+}
+
+function SkPill({ meta, h = 22 }) {
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", height: h, padding: "0 9px", borderRadius: 999, fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", background: meta.bg, color: meta.fg }}>{meta.l}</span>
+  );
+}
+
+// Segmentado do stock-alerts.jsx (lido lazy do window).
+function SkSegLazy(props) {
+  const Seg = window.SkSeg;
+  return Seg ? <Seg {...props} /> : null;
+}
+
+function SkSortTh({ id, sort, setSort, children }) {
+  const on = sort === id;
+  return (
+    <button type="button" className="sk-st-th" onClick={() => setSort(id)} style={{
+      display: "inline-flex", alignItems: "center", gap: 4, height: 36, border: 0, background: "none", padding: 0,
+      fontFamily: "var(--sans)", fontSize: 12, fontWeight: on ? 600 : 500, color: on ? "var(--fg-0)" : "var(--fg-3)", cursor: "pointer",
+    }}>
+      {children}{on && <I.Chevron size={10} />}
+    </button>
+  );
+}
+
+// Card "Alertas do estoque" · feed datado com abertos/resolvidos/todos.
+function StockAlertsCard({ alerts, evTab, setEvTab, onOpen, onRules }) {
+  const Feed = window.StockAlertFeed;
+  const MarkAll = window.SkMarkAllButton;
+  const events = alerts?.events || [];
+  const t = window.skAlertTabs ? window.skAlertTabs(events, evTab, setEvTab, "sm") : { list: events, seg: null };
+  return (
+    <section aria-labelledby="sk-h-alertas" style={{ background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: "var(--r-card)", overflow: "hidden", display: "flex", flexDirection: "column", minWidth: 0 }}>
+      <div style={{ padding: "14px 16px 10px", display: "flex", alignItems: "center", gap: 10 }}>
+        <h2 id="sk-h-alertas" style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: "-0.01em", color: "var(--fg-0)" }}>Alertas do estoque</h2>
+        {alerts?.unreadCount > 0 && (
+          <span className="tnum" style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: "var(--accent-soft)", color: "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>
+            {alerts.unreadCount} {alerts.unreadCount === 1 ? "novo" : "novos"}
+          </span>
+        )}
+        <span style={{ flex: 1 }} />
+        {MarkAll && <MarkAll disabled={!alerts?.unreadCount} />}
+        <button type="button" className="sk-ghost" onClick={onRules} aria-label="Regras de alerta" title="Regras de alerta" style={{ width: 30, height: 30, borderRadius: 8, border: 0, background: "transparent", display: "grid", placeItems: "center", color: "var(--fg-2)", cursor: "pointer" }}>
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round" }}><path d="M4 7 H14 M18 7 H20 M4 17 H6 M10 17 H20 M16 5 V9 M8 15 V19" /></svg>
+        </button>
+      </div>
+      <div style={{ padding: "0 16px 12px", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        {t.seg}
+        <span style={{ fontSize: 12, color: "var(--fg-3)" }}>Avisa quando um insumo zera, fica abaixo do mínimo ou negativo.</span>
+      </div>
+      <div style={{ flex: 1, minHeight: 160, maxHeight: 452, overflowY: "auto", borderTop: "1px solid var(--line)" }}>
+        {Feed && <Feed events={t.list} onOpen={onOpen} loading={!alerts?.ready}
+                       emptyText={evTab === "open" ? "Nenhum alerta aberto." : "Nenhum alerta aqui."} />}
+      </div>
+    </section>
+  );
+}
+
+// Card "Estoque hoje" · valor, situação dos insumos (legenda filtra a lista),
+// movimento dos últimos 30 dias e último inventário.
+function StockTodayCard({ totalValue, count, health, legend, onLegend, flows, onFlow, onValue, lastInventory, onInventory }) {
+  const brl = (v) => (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const [int, cents] = brl(totalValue).split(",");
+  const H = [
+    ["ok",   "Em dia",             "var(--ok)"],
+    ["info", "Acima do máximo",    "var(--info)"],
+    ["warn", "Abaixo do mínimo",   "var(--warn)"],
+    ["zero", "Zerado ou negativo", "var(--crit)"],
+    ["none", "Sem mín/máx",        "var(--fg-4)"],
+    ["idle", "Parado",             "var(--line-strong)"],
+  ];
+  const maxFlow = Math.max(flows.entradas, flows.saidas, 1);
+  const lossPct = flows.saidas > 0 ? (flows.perdas / flows.saidas) * 100 : 0;
+  const inv = lastInventory?.at ? new Date(lastInventory.at) : null;
+  return (
+    <section aria-labelledby="sk-h-hoje" style={{ background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: "var(--r-card)", padding: "18px 20px", display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
+      <div>
+        <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10 }}>
+          <h2 id="sk-h-hoje" style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: "-0.01em", color: "var(--fg-0)" }}>Estoque hoje</h2>
+          <span style={{ fontSize: 12, color: "var(--fg-3)" }}>custo da última compra</span>
+        </div>
+        <button type="button" onClick={onValue} title="Ver itens de maior valor" className="tnum" style={{ marginTop: 6, border: 0, background: "none", padding: 0, cursor: "pointer", fontFamily: "var(--sans)", fontSize: 32, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.1, color: "var(--fg-0)" }}>
+          R$ {int}<span style={{ fontSize: 18, color: "var(--fg-3)" }}>,{cents}</span>
+        </button>
+      </div>
+      <div>
+        <div style={{ marginBottom: 8, fontSize: 12.5, color: "var(--fg-3)" }}>Situação dos {count} insumos</div>
+        <div role="img" aria-label={H.map(([k, l]) => `${l} ${health[k]}`).join(", ")} style={{ display: "flex", gap: 2, height: 10 }}>
+          {H.filter(([k]) => health[k] > 0).map(([k, l, c]) => (
+            <span key={k} title={`${l}: ${health[k]}`} style={{ flex: `${health[k]} 0 0`, minWidth: 6, borderRadius: 3, background: c }} />
+          ))}
+        </div>
+        <div style={{ margin: "8px -6px 0", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 8px" }}>
+          {H.map(([k, l, c]) => (
+            <button key={k} type="button" className="sk-st-leg" onClick={() => onLegend(k)} title="Filtrar a lista" aria-pressed={legend === k}
+                    style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 6px", borderRadius: 6, border: 0, fontFamily: "var(--sans)", fontSize: 12.5, color: "var(--fg-2)", textAlign: "left", cursor: "pointer",
+                             background: legend === k ? "var(--bg-3)" : "transparent" }}>
+              <span style={{ flex: "none", width: 8, height: 8, borderRadius: 2, background: c }} />
+              <span style={{ flex: 1 }}>{l}</span>
+              <span className="tnum" style={{ fontWeight: 600, color: "var(--fg-0)" }}>{health[k]}</span>
+            </button>
+          ))}
+        </div>
+        <p style={{ margin: "8px 0 0", fontSize: 12, color: "var(--fg-3)", lineHeight: 1.5 }}>
+          Parado = zerado e sem consumo há 30 dias ou mais. Não gera alerta. Se saiu do cardápio, arquive.
+        </p>
+      </div>
+      <div style={{ borderTop: "1px solid var(--line)", paddingTop: 14, display: "flex", flexDirection: "column", gap: 9 }}>
+        <div style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Movimento · últimos 30 dias</div>
+        {[["in", "Entradas", flows.entradas, "var(--ok)"], ["out", "Saídas", flows.saidas, "var(--fg-2)"]].map(([dir, l, v, c]) => (
+          <button key={dir} type="button" className="sk-st-leg" onClick={() => onFlow(dir)} title={`Ver ${l.toLowerCase()}`}
+                  style={{ display: "grid", gridTemplateColumns: "64px 1fr 110px", alignItems: "center", gap: 10, margin: "0 -6px", padding: "3px 6px", borderRadius: 6, border: 0, background: "transparent", fontFamily: "var(--sans)", fontSize: 12.5, cursor: "pointer", textAlign: "left" }}>
+            <span style={{ color: "var(--fg-2)" }}>{l}</span>
+            <span style={{ height: 8, background: "var(--bg-3)", borderRadius: 4, overflow: "hidden" }}>
+              <span style={{ display: "block", height: "100%", width: `${(v / maxFlow) * 100}%`, background: c, borderRadius: 4 }} />
+            </span>
+            <span className="tnum" style={{ textAlign: "right", fontWeight: 600, color: "var(--fg-0)" }}>R$ {brl(v)}</span>
+          </button>
+        ))}
+        <div style={{ fontSize: 12.5, color: "var(--fg-2)" }}>
+          Perdas <strong className="tnum" style={{ fontWeight: 600, color: flows.perdas > 0 ? "var(--warn)" : "var(--fg-0)" }}>R$ {brl(flows.perdas)}</strong>
+          {flows.saidas > 0 && <> · {lossPct.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% das saídas</>}
+        </div>
+      </div>
+      <div style={{ marginTop: "auto", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "10px 12px", background: "var(--bg-2)", borderRadius: 10, fontSize: 12.5 }}>
+        <span style={{ color: "var(--fg-2)" }}>
+          {inv ? (
+            <>Último inventário <strong className="tnum" style={{ fontWeight: 600, color: "var(--fg-0)" }}>{String(inv.getDate()).padStart(2, "0")}/{String(inv.getMonth() + 1).padStart(2, "0")}</strong>
+              {lastInventory.score != null && lastInventory.score > 0 && <> · precisão <strong className="tnum" style={{ fontWeight: 600, color: "var(--fg-0)" }}>{lastInventory.score.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%</strong></>}
+            </>
+          ) : "Nenhum inventário finalizado"}
+        </span>
+        <button type="button" className="sk-link" onClick={onInventory} style={{ flex: "none", border: 0, background: "none", padding: 0, fontFamily: "var(--sans)", fontSize: 12.5, fontWeight: 600, color: "var(--accent-bright)", cursor: "pointer" }}>Iniciar contagem</button>
+      </div>
+    </section>
+  );
+}
+
+function StockListRow({ r, fav, selected, onClick }) {
+  const d = skCostDelta(r);
+  const qtyFg = r.st === "idle" ? "var(--fg-3)" : r.qty <= 0 ? "var(--crit)" : r.st === "ok" ? "var(--fg-0)" : r.meta.fg;
+  return (
+    <tr className="sk-st-row" onClick={onClick} style={{ borderTop: "1px solid var(--line)", cursor: "pointer", boxShadow: selected ? "inset 3px 0 0 var(--accent-bright)" : "none" }}>
+      <td style={{ padding: "10px 16px", minWidth: 240 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13.5, fontWeight: 500, color: "var(--fg-0)" }}>
+          {r.name}
+          {fav && <I.Star size={11} fill="currentColor" style={{ color: "#e3b341" }} />}
+          {r.managedByCentralId && <I.Truck size={11} style={{ color: "var(--info)" }} title="Item da cadeia de suprimentos · mín/máx geridos pela central" />}
+        </div>
+        <div style={{ marginTop: 1, fontSize: 12, color: "var(--fg-3)" }}>{r.cat}{r.supplier ? ` · ${r.supplier}` : ""}</div>
+      </td>
+      <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
+        <div className="tnum" style={{ fontSize: 13.5, fontWeight: 600, color: qtyFg }}>
+          {skNum(r.qty)} <span style={{ fontWeight: 400, color: "var(--fg-3)" }}>{r.unit}</span>
+        </div>
+        <div style={{ marginTop: 1, display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: r.meta.fg }}>
+          <span style={{ width: 6, height: 6, borderRadius: "50%", background: r.meta.fg }} />{r.meta.l}
+        </div>
+      </td>
+      <td style={{ padding: "10px 12px", width: 190 }}>
+        {r.hasMm ? (
+          <>
+            <SkLevelBar r={r} />
+            <div className="tnum" style={{ marginTop: 5, fontSize: 11.5, color: "var(--fg-3)" }}>
+              {r.min ? `mín ${skNum(r.min)}` : "sem mín"} · {r.maxQ != null ? `máx ${skNum(r.maxQ)}` : "sem máx"}
+            </div>
+          </>
+        ) : <span style={{ fontSize: 12, color: "var(--fg-3)" }}>Mín/máx não definido</span>}
+      </td>
+      <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
+        <div className="tnum" style={{ fontSize: 13, fontWeight: 600, color: r.covFg }}>{r.cov}</div>
+        <div className="tnum" style={{ marginTop: 1, fontSize: 12, color: "var(--fg-3)" }}>{r.covSub}</div>
+      </td>
+      <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
+        <div className="tnum" style={{ color: "var(--fg-0)" }}>{skBRL(r.cost)}/{r.unit}</div>
+        {d.txt && <div className="tnum" style={{ marginTop: 1, fontSize: 12, color: d.fg }}>{d.txt}</div>}
+      </td>
+      <td className="tnum" style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap", fontWeight: 500, color: "var(--fg-0)" }}>{skBRL(r.value)}</td>
+      <td style={{ padding: "10px 16px 10px 0", textAlign: "right", color: "var(--fg-4)" }}><I.ChevronR size={14} /></td>
+    </tr>
+  );
+}
+
+// Lista de reposição · zerados e abaixo do mínimo (sem os parados), agrupados
+// por fornecedor, com sugestão de repor até o máximo.
+function StockRepoModal({ rows, onClose }) {
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const Modal = window.Modal;
+  const groups = useMemo(() => {
+    const by = {};
+    for (const r of rows) (by[r.supplier || "Sem fornecedor"] = by[r.supplier || "Sem fornecedor"] || []).push(r);
+    return Object.entries(by).map(([sup, its]) => ({
+      sup, its: its.sort((a, b) => a.name.localeCompare(b.name, "pt-BR")),
+      sub: its.reduce((t, r) => t + r.repoQty * (Number(r.cost) || 0), 0),
+    })).sort((a, b) => b.sub - a.sub);
+  }, [rows]);
+  const total = groups.reduce((t, g) => t + g.sub, 0);
+  const text = groups.map((g) => `${g.sup}\n${g.its.map((r) => `  ${r.name}: ${skNum(r.repoQty)} ${r.unit}`).join("\n")}`).join("\n\n");
+  const copy = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (e) {
+      window.showToast(`Não foi possível copiar: ${e.message}`, { tone: "crit", ttl: 4000 });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const print = () => {
+    const w = window.open("", "_blank", "width=720,height=900");
+    if (!w) { window.showToast("Libere pop-ups para imprimir", { tone: "warn" }); return; }
+    const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+    w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Lista de reposição</title>
+      <style>body{font-family:system-ui,sans-serif;font-size:13px;margin:24px;color:#16181b}h1{font-size:18px}h2{font-size:14px;margin:18px 0 6px}
+      table{width:100%;border-collapse:collapse}td{padding:5px 0;border-top:1px solid #ddd}td.n{text-align:right;font-variant-numeric:tabular-nums}</style></head><body>
+      <h1>Lista de reposição</h1><p>Total estimado: ${esc(skBRL(total))}</p>
+      ${groups.map((g) => `<h2>${esc(g.sup)} · ${esc(skBRL(g.sub))}</h2><table>${g.its.map((r) => `<tr><td>${esc(r.name)}</td><td class="n">${esc(skNum(r.repoQty))} ${esc(r.unit)}</td><td class="n">${esc(skBRL(r.repoQty * r.cost))}</td></tr>`).join("")}</table>`).join("")}
+      </body></html>`);
+    w.document.close();
+    w.focus();
+    w.print();
+  };
+  return (
+    <Modal title="Lista de reposição" width={640} onClose={onClose}
+           subtitle={`${rows.length} ${rows.length === 1 ? "insumo zerado ou abaixo do mínimo" : "insumos zerados ou abaixo do mínimo"}, sem os parados · sugestão: repor até o máximo`}
+           footer={
+             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: 8, width: "100%" }}>
+               <span style={{ flex: "1 1 140px", display: "flex", flexDirection: "column", lineHeight: 1.3 }}>
+                 <span style={{ fontSize: 12, color: "var(--fg-3)" }}>Total estimado</span>
+                 <span className="tnum" style={{ fontSize: 16, fontWeight: 600, color: "var(--fg-0)" }}>{skBRL(total)}</span>
+               </span>
+               <button type="button" className="btn" onClick={onClose}>Fechar</button>
+               <button type="button" className="btn" onClick={print} disabled={rows.length === 0}>Imprimir</button>
+               <button type="button" className="btn" data-variant="primary" onClick={copy} disabled={busy || rows.length === 0}>
+                 {busy ? "Carregando…" : copied ? "Copiado" : "Copiar lista"}
+               </button>
+             </div>
+           }>
+      <div style={{ marginTop: -8 }}>
+        {groups.length === 0 && <p style={{ margin: 0, padding: "28px 0", textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>Nada para repor agora.</p>}
+        {groups.map((g) => (
+          <div key={g.sup} style={{ paddingTop: 12 }}>
+            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, paddingBottom: 6, fontSize: 12.5 }}>
+              <span style={{ fontWeight: 600, color: "var(--fg-0)" }}>{g.sup}</span>
+              <span className="tnum" style={{ color: "var(--fg-3)" }}>{skBRL(g.sub)} · {g.its.length} {g.its.length === 1 ? "item" : "itens"}</span>
+            </div>
+            {g.its.map((r) => (
+              <div key={r.id} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", gap: 12, alignItems: "center", padding: "8px 0", borderTop: "1px solid var(--line-soft)", fontSize: 13 }}>
+                <span style={{ minWidth: 0 }}>
+                  <span style={{ display: "block", fontWeight: 500, color: "var(--fg-0)" }}>{r.name}</span>
+                  <span className="tnum" style={{ display: "block", fontSize: 12, color: r.qty <= 0 ? "var(--crit)" : "var(--fg-3)" }}>
+                    tem {skNum(r.qty)}{r.min ? ` · mín ${skNum(r.min)}` : ""}{r.maxQ != null ? ` · máx ${skNum(r.maxQ)}` : ""} {r.unit}
+                  </span>
+                </span>
+                <span className="tnum" style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                  <span style={{ display: "block", fontWeight: 600, color: "var(--fg-0)" }}>{skNum(r.repoQty)} {r.unit}</span>
+                  <span style={{ display: "block", fontSize: 12, color: "var(--fg-3)" }}>{skBRL(r.repoQty * r.cost)}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+// Ajustar saldo · grava a diferença como movimento 'adjust'.
+function StockAdjustModal({ item, onClose, onSave }) {
+  const [counted, setCounted] = useState(String(item.qty ?? ""));
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const Modal = window.Modal;
+  const parse = (raw) => {
+    const s = String(raw ?? "").trim();
+    if (!s) return NaN;
+    const lastSep = Math.max(s.lastIndexOf(","), s.lastIndexOf("."));
+    const norm = lastSep < 0 ? s : s.slice(0, lastSep).replace(/[.,]/g, "") + "." + s.slice(lastSep + 1);
+    return Number(norm);
+  };
+  const n = parse(counted);
+  const valid = Number.isFinite(n);
+  const delta = valid ? n - (Number(item.qty) || 0) : 0;
+  const save = async () => {
+    if (saving || !valid) return;
+    setSaving(true);
+    try { await onSave(n, reason.trim()); } finally { setSaving(false); }
+  };
+  return (
+    <Modal title="Ajustar saldo" subtitle={`${item.name} · hoje ${skNum(item.qty)} ${item.unit}`} width={440}
+           onClose={saving ? undefined : onClose}
+           footer={
+             <>
+               <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancelar</button>
+               <button type="button" className="btn" data-variant="primary" onClick={save} disabled={saving || !valid || Math.abs(delta) < 1e-9}>
+                 {saving ? "Carregando…" : "Salvar ajuste"}
+               </button>
+             </>
+           }>
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5, color: "var(--fg-2)" }}>
+          Saldo contado ({item.unit})
+          <input className="input" inputMode="decimal" autoFocus value={counted} onChange={(e) => setCounted(e.target.value)} />
+        </label>
+        <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5, color: "var(--fg-2)" }}>
+          Motivo (opcional)
+          <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: contagem do turno da noite" />
+        </label>
+        {valid && Math.abs(delta) >= 1e-9 && (
+          <div className="tnum" style={{ fontSize: 12.5, color: delta < 0 ? "var(--crit)" : "var(--ok)" }}>
+            Diferença: {delta > 0 ? "+" : "−"}{skNum(Math.abs(delta))} {item.unit}. Fica registrada como ajuste no histórico.
+          </div>
+        )}
+      </div>
+    </Modal>
   );
 }
 
@@ -3065,8 +3521,8 @@ function CategoryFlagBadge({ on }) {
       background: on ? "var(--ok-soft)" : "var(--bg-2)",
       border: `1px solid ${on ? "var(--ok-line)" : "var(--line)"}`,
       color: on ? "var(--ok)" : "var(--fg-3)",
-      fontFamily: "var(--mono)", fontSize: 9.5,
-      letterSpacing: "0.06em", textTransform: "uppercase",
+      fontVariantNumeric: "tabular-nums", fontSize: 11.5,
+      
     }}>
       <span style={{
         width: 5, height: 5, borderRadius: 50,
@@ -3170,7 +3626,7 @@ function EditCategoryModal({
           <div style={{
             padding: "8px 12px", marginBottom: 10,
             background: "var(--warn-soft)", border: "1px solid var(--warn-line)",
-            borderRadius: 4, fontSize: 11.5, color: "var(--fg-1)",
+            borderRadius: 8, fontSize: 11.5, color: "var(--fg-1)",
           }}>
             Os toggles abaixo só ficam disponíveis quando a categoria está sincronizada com o Supabase.
             {!isDb && " Conecte ao banco pra ajustar."}
@@ -3230,7 +3686,7 @@ function CategoryToggleRow({ on, disabled, onChange, title, desc, warnOnEnable, 
           <div style={{
             marginTop: 8, padding: "6px 10px",
             background: "var(--warn-soft)", border: "1px solid var(--warn-line)",
-            borderRadius: 4, fontSize: 11, color: "var(--warn)",
+            borderRadius: 8, fontSize: 11, color: "var(--warn)",
           }}>⚠ {warnText}</div>
         )}
       </div>
@@ -3415,7 +3871,7 @@ function SuppliersView() {
           ) : suppliers.map((s) => (
             <tr key={s.id || s.sup}>
               <td className="row-strong">{s.sup}</td>
-              <td className="dim mono" style={{ fontSize: 11 }}>{s.contact}</td>
+              <td className="dim tnum" style={{ fontSize: 12 }}>{s.contact}</td>
               <td className="dim">{s.lead}</td>
               <td className="num">{s.itemsCount}</td>
               <td><button className="btn" data-variant="ghost" data-size="sm" onClick={() => setEditing(s)}>Editar</button></td>
@@ -3465,15 +3921,15 @@ function SupplierModal({ initial, onClose, onSave, onDelete, itemsCount = 0, bus
           <input className="input" autoFocus value={sup} onChange={(e) => setSup(e.target.value)} />
         </FormRow>
         <FormRow label="Lead time">
-          <input className="input mono" value={lead} onChange={(e) => setLead(e.target.value)} placeholder="24h" />
+          <input className="input tnum" value={lead} onChange={(e) => setLead(e.target.value)} placeholder="24h" />
         </FormRow>
         <FormRow label="Contato" hint="WhatsApp, e-mail, etc. (opcional)">
-          <input className="input mono" value={contact} onChange={(e) => setContact(e.target.value)} placeholder="WhatsApp · 11 9 0000-0000" />
+          <input className="input tnum" value={contact} onChange={(e) => setContact(e.target.value)} placeholder="WhatsApp · 11 9 0000-0000" />
         </FormRow>
       </div>
 
       {initial && !canDelete && (
-        <div style={{ marginTop: 12, padding: "8px 12px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 4, fontSize: 11.5, color: "var(--fg-1)" }}>
+        <div style={{ marginTop: 12, padding: "8px 12px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 8, fontSize: 11.5, color: "var(--fg-1)" }}>
           ⚠ Esse fornecedor está vinculado a <strong>{itemsCount}</strong> insumo(s). Para excluir, primeiro remova o vínculo nos insumos do estoque.
         </div>
       )}
@@ -3657,12 +4113,11 @@ function StockAssistantModal({ items, categories = [], suppliers: initialSupplie
         background: "rgba(0,0,0,0.6)", display: "grid", placeItems: "center",
       }}>
         <div onClick={(e) => e.stopPropagation()} style={{
-          width: 540, background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 8,
-          padding: "24px 24px 20px",
+          width: 540, maxWidth: "calc(100vw - 32px)", background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 16,
+          padding: "24px 24px 20px", boxShadow: "0 24px 60px -16px rgba(22,24,27,0.35)",
         }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
-            <span style={{ fontSize: 22 }}>✨</span>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 500, color: "var(--fg-0)" }}>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: "-0.015em", color: "var(--fg-0)" }}>
               Assistente de Estoque
             </h2>
           </div>
@@ -3688,7 +4143,7 @@ function StockAssistantModal({ items, categories = [], suppliers: initialSupplie
 
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 14px", background: "var(--bg-2)", borderRadius: 6, marginBottom: 16 }}>
             <span style={{ fontSize: 12, color: "var(--fg-2)" }}>Itens a revisar</span>
-            <span className="mono" style={{ fontSize: 18, fontWeight: 500, color: itemsToReview.length === 0 ? "var(--ok)" : "var(--warn)" }}>
+            <span className="tnum" style={{ fontSize: 18, fontWeight: 500, color: itemsToReview.length === 0 ? "var(--ok)" : "var(--warn)" }}>
               {itemsToReview.length}
             </span>
           </div>
@@ -3730,7 +4185,7 @@ function StockAssistantModal({ items, categories = [], suppliers: initialSupplie
             <span className="h-eyebrow">Item {idx + 1} de {itemsToReview.length}</span>
             <button className="btn" data-variant="ghost" data-size="sm" onClick={onClose}>×</button>
           </div>
-          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 500, color: "var(--fg-0)" }}>{current.name}</h2>
+          <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600, letterSpacing: "-0.015em", color: "var(--fg-0)" }}>{current.name}</h2>
           <div className="bar" style={{ height: 3, marginTop: 10 }}>
             <i style={{ width: `${((idx + 1) / itemsToReview.length) * 100}%`, background: "var(--accent-bright)" }} />
           </div>
@@ -3750,10 +4205,10 @@ function StockAssistantModal({ items, categories = [], suppliers: initialSupplie
             {consumption7d && consumption7d.hasData ? (
               <div style={{ color: "var(--fg-1)" }}>
                 Janela usada: <strong>{consumption7d.window} dias</strong> ·
-                Total: <strong className="mono">{consumption7d.qty.toFixed(2)} {current.unit}</strong> ·
-                Média diária: <strong className="mono">{consumption7d.daily.toFixed(2)} {current.unit}</strong>
+                Total: <strong className="tnum">{consumption7d.qty.toFixed(2)} {current.unit}</strong> ·
+                Média diária: <strong className="tnum">{consumption7d.daily.toFixed(2)} {current.unit}</strong>
                 {suggestedMin != null && (
-                  <div style={{ marginTop: 6, padding: "8px 10px", background: "var(--bg-1)", borderRadius: 4, color: "var(--fg-1)", fontSize: 11 }}>
+                  <div style={{ marginTop: 6, padding: "8px 10px", background: "var(--bg-1)", borderRadius: 8, color: "var(--fg-1)", fontSize: 11 }}>
                     Cálculo: <strong>min {suggestedMin} {current.unit}</strong> · <strong>max {suggestedMax} {current.unit}</strong>
                     <button className="btn" data-size="sm" style={{ marginLeft: 10 }} onClick={applySuggested}>
                       Preencher campos
@@ -3764,7 +4219,7 @@ function StockAssistantModal({ items, categories = [], suppliers: initialSupplie
                   <div style={{
                     marginTop: 8, padding: "10px 12px",
                     background: "var(--ok-soft)", border: "1px solid var(--ok-line)",
-                    borderRadius: 4, color: "var(--fg-1)", fontSize: 11,
+                    borderRadius: 8, color: "var(--fg-1)", fontSize: 11,
                     display: "flex", flexDirection: "column", gap: 6,
                   }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -3777,13 +4232,13 @@ function StockAssistantModal({ items, categories = [], suppliers: initialSupplie
                     </div>
                     <div>
                       {minMaxAlert.scope === "both" && (
-                        <>O consumo calculado (<strong className="mono">{suggestedMin} {current.unit}</strong> / <strong className="mono">{suggestedMax} {current.unit}</strong>) é maior que o mínimo e o máximo configurados.</>
+                        <>O consumo calculado (<strong className="tnum">{suggestedMin} {current.unit}</strong> / <strong className="tnum">{suggestedMax} {current.unit}</strong>) é maior que o mínimo e o máximo configurados.</>
                       )}
                       {minMaxAlert.scope === "min" && (
-                        <>O mínimo sugerido (<strong className="mono">{suggestedMin} {current.unit}</strong>) é maior que o configurado.</>
+                        <>O mínimo sugerido (<strong className="tnum">{suggestedMin} {current.unit}</strong>) é maior que o configurado.</>
                       )}
                       {minMaxAlert.scope === "max" && (
-                        <>O máximo sugerido (<strong className="mono">{suggestedMax} {current.unit}</strong>) é maior que o configurado.</>
+                        <>O máximo sugerido (<strong className="tnum">{suggestedMax} {current.unit}</strong>) é maior que o configurado.</>
                       )}
                       {" "}Ative o <strong>cálculo automático</strong> abaixo para o sistema reajustar sozinho a cada movimentação.
                     </div>
@@ -3812,7 +4267,7 @@ function StockAssistantModal({ items, categories = [], suppliers: initialSupplie
                    onChange={(e) => setItemAutoMin(e.target.checked)} />
             <div style={{ flex: 1, fontSize: 11.5, color: "var(--fg-1)" }}>
               <strong style={{ color: "var(--fg-0)" }}>Auto-calcular mínimo e máximo</strong>
-              <div style={{ color: "var(--fg-3)", fontSize: 10.5, marginTop: 2 }}>
+              <div style={{ color: "var(--fg-3)", fontSize: 12, marginTop: 2 }}>
                 {consumption7d?.hasData
                   ? "Sistema atualiza min/max a cada movimentação. Você ainda pode editar manualmente quando quiser."
                   : "Precisa ter histórico de saídas nos últimos 7 dias."}
@@ -3845,17 +4300,17 @@ function StockAssistantModal({ items, categories = [], suppliers: initialSupplie
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
             <FormRow label={`Mínimo (${draft.unit}) ${current.managedByCentralId ? "·  da central" : missing.reorder ? "·  faltando" : minMaxAlert?.minBelow ? "·  abaixo do consumo" : ""}`}>
-              <input className="input mono" inputMode="decimal" value={draft.reorder || ""} onChange={(e) => setDraft({ ...draft, reorder: e.target.value })} placeholder="0"
+              <input className="input tnum" inputMode="decimal" value={draft.reorder || ""} onChange={(e) => setDraft({ ...draft, reorder: e.target.value })} placeholder="0"
                      disabled={!!current.managedByCentralId}
                      style={minMaxAlert?.minBelow ? { borderColor: "var(--ok)" } : null} />
             </FormRow>
             <FormRow label={`Máximo (${draft.unit}) ${current.managedByCentralId ? "·  da central" : missing.max ? "·  faltando" : minMaxAlert?.maxBelow ? "·  abaixo do consumo" : ""}`}>
-              <input className="input mono" inputMode="decimal" value={draft.max || ""} onChange={(e) => setDraft({ ...draft, max: e.target.value })} placeholder="0"
+              <input className="input tnum" inputMode="decimal" value={draft.max || ""} onChange={(e) => setDraft({ ...draft, max: e.target.value })} placeholder="0"
                      disabled={!!current.managedByCentralId}
                      style={minMaxAlert?.maxBelow ? { borderColor: "var(--ok)" } : null} />
             </FormRow>
             <FormRow label={`Custo unit. (R$) ${missing.cost ? "·  faltando" : ""}`}>
-              <input className="input mono" inputMode="decimal" value={draft.cost || ""} onChange={(e) => setDraft({ ...draft, cost: e.target.value })} placeholder="0,00" />
+              <input className="input tnum" inputMode="decimal" value={draft.cost || ""} onChange={(e) => setDraft({ ...draft, cost: e.target.value })} placeholder="0,00" />
             </FormRow>
           </div>
 
@@ -3871,7 +4326,7 @@ function StockAssistantModal({ items, categories = [], suppliers: initialSupplie
                    onChange={(e) => setDraft({ ...draft, composeCmv: e.target.checked })} />
             <div style={{ flex: 1, fontSize: 11.5, color: "var(--fg-1)" }}>
               <strong style={{ color: "var(--fg-0)" }}>Compõe CMV</strong>
-              <div style={{ color: "var(--fg-3)", fontSize: 10.5, marginTop: 2 }}>
+              <div style={{ color: "var(--fg-3)", fontSize: 12, marginTop: 2 }}>
                 Desligue para insumos que não devem entrar no CMV (descartáveis, embalagens, limpeza, etc).
               </div>
             </div>
@@ -4130,8 +4585,8 @@ function WastesView({ tenantId, items, onApplied }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {/* Header: título + período + botão */}
       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <h2 className="h-title" style={{ margin: 0, color: "var(--fg-0)" }}>Desperdícios</h2>
-        <span style={{ fontSize: 12, color: "var(--fg-3)" }}>· {range.label}</span>
+        <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600, letterSpacing: "-0.015em", color: "var(--fg-0)" }}>Desperdícios</h2>
+        <span className="tnum" style={{ fontSize: 13, color: "var(--fg-3)" }}>{range.label}</span>
         <Tabs value={period} onChange={setPeriod} options={[
           { id: "mtd",        label: "Mês atual" },
           { id: "prev_month", label: "Mês anterior" },
@@ -4148,7 +4603,7 @@ function WastesView({ tenantId, items, onApplied }) {
       {!dbStatus.isOnline && (
         <div style={{
           padding: "10px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)",
-          borderRadius: 4, fontSize: 12, color: "var(--fg-1)",
+          borderRadius: 8, fontSize: 12, color: "var(--fg-1)",
         }}>
           Conecte ao Supabase pra registrar e consultar desperdícios.
         </div>
@@ -4159,7 +4614,7 @@ function WastesView({ tenantId, items, onApplied }) {
         <div className="kpi">
           <div className="label">Total desperdiçado</div>
           <div className="value" style={{ color: "var(--crit)" }}>R$ {fmtBR(totals.total)}</div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", marginTop: 6 }}>
+          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", marginTop: 6 }}>
             {totals.events} {totals.events === 1 ? "ocorrência" : "ocorrências"} · {range.label}
           </div>
         </div>
@@ -4168,7 +4623,7 @@ function WastesView({ tenantId, items, onApplied }) {
           <div className="value" style={{ color: pctCmv > 5 ? "var(--crit)" : pctCmv > 2 ? "var(--warn)" : "var(--fg-0)" }}>
             {cmvTotal > 0 ? `${pctCmv.toFixed(1)}%` : "—"}
           </div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", marginTop: 6 }}>
+          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", marginTop: 6 }}>
             CMV do período: R$ {fmtBR(cmvTotal)}
           </div>
         </div>
@@ -4180,7 +4635,7 @@ function WastesView({ tenantId, items, onApplied }) {
           }}>
             {trend.direction === "up" ? "▲" : trend.direction === "down" ? "▼" : "—"} {Math.abs(trend.pct).toFixed(0)}%
           </div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", marginTop: 6 }}>
+          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", marginTop: 6 }}>
             vs período anterior: R$ {fmtBR(trend.prev)}
           </div>
         </div>
@@ -4189,7 +4644,7 @@ function WastesView({ tenantId, items, onApplied }) {
           <div className="value" style={{ color: topReason ? wasteReasonMeta(topReason.code).color : "var(--fg-3)", fontSize: 18 }}>
             {topReason ? wasteReasonMeta(topReason.code).label : "—"}
           </div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", marginTop: 6 }}>
+          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", marginTop: 6 }}>
             {topReason ? `R$ ${fmtBR(topReason.total)} · ${topReason.count} ev.` : "Sem registros no período"}
           </div>
         </div>
@@ -4219,10 +4674,10 @@ function WastesView({ tenantId, items, onApplied }) {
                   <span style={{ width: 8, height: 8, borderRadius: 50, background: r.color }} />
                   <span style={{ fontSize: 12.5, color: "var(--fg-0)", fontWeight: 500 }}>{r.label}</span>
                 </div>
-                <div className="mono" style={{ fontSize: 17, color: "var(--fg-0)", letterSpacing: "-0.01em" }}>
+                <div className="tnum" style={{ fontSize: 17, color: "var(--fg-0)", letterSpacing: "-0.01em" }}>
                   R$ {fmtBR(entry.total)}
                 </div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", marginTop: 4 }}>
+                <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", marginTop: 4 }}>
                   {entry.count} ev. · {pct.toFixed(1)}%
                 </div>
                 <div className="bar" style={{ height: 3, marginTop: 8 }}>
@@ -4262,10 +4717,10 @@ function WastesView({ tenantId, items, onApplied }) {
                   <span style={{ width: 8, height: 8, borderRadius: 50, background: o.color || "var(--fg-3)" }} />
                   <span style={{ fontSize: 12, color: "var(--fg-0)", fontWeight: 500 }}>{o.label}</span>
                 </div>
-                <div className="mono" style={{ fontSize: 16, color: "var(--fg-0)" }}>
+                <div className="tnum" style={{ fontSize: 16, color: "var(--fg-0)" }}>
                   R$ {fmtBR(o.total)}
                 </div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", marginTop: 4 }}>
+                <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", marginTop: 4 }}>
                   {o.count} ev. · {pct.toFixed(1)}%
                 </div>
               </button>
@@ -4293,7 +4748,7 @@ function WastesView({ tenantId, items, onApplied }) {
                   <div key={c.name} style={{ marginTop: i > 0 ? 12 : 0 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 4 }}>
                       <span style={{ fontSize: 12, color: "var(--fg-0)" }}>{c.name}</span>
-                      <span className="mono" style={{ fontSize: 11, color: "var(--fg-1)" }}>
+                      <span className="tnum" style={{ fontSize: 12, color: "var(--fg-1)" }}>
                         R$ {fmtBR(c.total)} <span style={{ color: "var(--fg-3)" }}>· {c.count} ev.</span>
                       </span>
                     </div>
@@ -4324,7 +4779,7 @@ function WastesView({ tenantId, items, onApplied }) {
                   <div key={it.id || it.name} style={{ marginTop: i > 0 ? 12 : 0 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 4 }}>
                       <span style={{ fontSize: 12, color: "var(--fg-0)" }}>{it.name}</span>
-                      <span className="mono" style={{ fontSize: 11, color: "var(--fg-1)" }}>
+                      <span className="tnum" style={{ fontSize: 12, color: "var(--fg-1)" }}>
                         R$ {fmtBR(it.total)} <span style={{ color: "var(--fg-3)" }}>· {it.qty.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} {it.unit}</span>
                       </span>
                     </div>
@@ -4379,7 +4834,7 @@ function WastesView({ tenantId, items, onApplied }) {
               const cost = costOf(m);
               return (
                 <tr key={m.id}>
-                  <td className="mono dim" style={{ fontSize: 11 }}>{fmtAt(m.at)}</td>
+                  <td className="tnum dim" style={{ fontSize: 12 }}>{fmtAt(m.at)}</td>
                   <td className="row-strong">{m.item}</td>
                   <td className="dim">{m.categoryName || "—"}</td>
                   <td>
@@ -4387,14 +4842,14 @@ function WastesView({ tenantId, items, onApplied }) {
                       display: "inline-flex", alignItems: "center", gap: 5,
                       padding: "2px 8px", borderRadius: 99,
                       background: "var(--bg-2)", border: `1px solid ${rm.color}`,
-                      color: rm.color, fontFamily: "var(--mono)", fontSize: 10,
-                      letterSpacing: "0.04em", textTransform: "uppercase", fontWeight: 500,
+                      color: rm.color, fontVariantNumeric: "tabular-nums", fontSize: 11.5,
+                      fontWeight: 500,
                     }}>
                       <span style={{ width: 5, height: 5, borderRadius: 50, background: rm.color }} />
                       {rm.label}
                     </span>
                   </td>
-                  <td className="dim mono" style={{ fontSize: 10.5 }}>
+                  <td className="dim tnum" style={{ fontSize: 12 }}>
                     {m.operationName ? (m.operationShort || m.operationName) : <span style={{ color: "var(--fg-3)" }}>compartilhado</span>}
                   </td>
                   <td className="num">{Math.abs(m.delta).toLocaleString("pt-BR", { maximumFractionDigits: 3 })} {m.unit}</td>
@@ -4522,7 +4977,7 @@ function WasteEntryModal({ items, operations, tenantId, onClose, onApplied }) {
       width={780}
       footer={
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 12 }}>
-          <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" }}>
+          <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--fg-3)" }}>
             {validLines.length} {validLines.length === 1 ? "item" : "itens"} · total R$ {total.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </span>
           <div style={{ display: "flex", gap: 8 }}>
@@ -4586,8 +5041,7 @@ function WasteEntryModal({ items, operations, tenantId, onClose, onApplied }) {
           gridTemplateColumns: "1fr 90px 110px 100px 32px",
           gap: 10, alignItems: "center",
           padding: "0 4px",
-          fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)",
-          letterSpacing: "0.08em", textTransform: "uppercase",
+          fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)",
         }}>
           <span>Insumo</span>
           <span style={{ textAlign: "right" }}>Qtd</span>
@@ -4624,20 +5078,20 @@ function WasteEntryModal({ items, operations, tenantId, onClose, onApplied }) {
                   )}
                 </select>
               )}
-              <input className="input mono" inputMode="decimal"
+              <input className="input tnum" inputMode="decimal"
                      value={ln.qty} placeholder="0"
                      onChange={(e) => setLine(i, "qty", e.target.value)}
                      style={{ textAlign: "right" }}
                      disabled={!item} />
-              <input className="input mono" inputMode="decimal"
+              <input className="input tnum" inputMode="decimal"
                      value={ln.cost} placeholder="0,00"
                      readOnly
                      tabIndex={-1}
                      style={{ textAlign: "right", cursor: "default", background: "var(--bg-2)", color: "var(--fg-2)" }}
                      disabled={!item}
                      title="Custo unitário (não editável) · vem da última compra do insumo" />
-              <span className="mono" style={{
-                fontSize: 11.5,
+              <span className="tnum" style={{
+                fontSize: 12.5,
                 color: subtotal > 0 ? "var(--crit)" : "var(--fg-3)",
                 textAlign: "right",
               }}>
@@ -4667,7 +5121,7 @@ function WasteEntryModal({ items, operations, tenantId, onClose, onApplied }) {
         <div style={{
           marginTop: 14,
           padding: "8px 12px", background: "var(--crit-soft)",
-          border: "1px solid var(--crit-line)", borderRadius: 4,
+          border: "1px solid var(--crit-line)", borderRadius: 8,
           fontSize: 11.5, color: "var(--crit)",
         }}>
           <strong>Preencha antes de salvar:</strong>
@@ -4682,10 +5136,10 @@ function WasteEntryModal({ items, operations, tenantId, onClose, onApplied }) {
           marginTop: 14,
           padding: "10px 12px",
           background: "var(--bg-2)", border: "1px solid var(--line-soft)",
-          borderRadius: 4, fontSize: 11.5, color: "var(--fg-2)",
+          borderRadius: 8, fontSize: 11.5, color: "var(--fg-2)",
         }}>
           <strong style={{ color: reasonMeta.color }}>{reasonMeta.label}</strong> · será gravado
-          como <code className="mono" style={{ color: "var(--fg-1)" }}>{reasonMeta.kind === "expiration" ? "expiration" : "loss"}</code>{" "}
+          como <code className="tnum" style={{ color: "var(--fg-1)" }}>{reasonMeta.kind === "expiration" ? "expiration" : "loss"}</code>{" "}
           em stock_movements e descontado do saldo do insumo.
         </div>
       )}
@@ -4748,7 +5202,7 @@ function StockTopValueModal({ items, onClose }) {
         <div style={{ overflow: "auto", maxHeight: "70vh" }}>
           <table className="table-dense" style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
             <thead style={{ position: "sticky", top: 0, background: "var(--bg-1)", zIndex: 1 }}>
-              <tr style={{ borderBottom: "1px solid var(--line-strong)", color: "var(--fg-3)", fontFamily: "var(--mono)", fontSize: 10, letterSpacing: "0.06em", textTransform: "uppercase" }}>
+              <tr style={{ borderBottom: "1px solid var(--line-strong)", color: "var(--fg-3)", fontVariantNumeric: "tabular-nums", fontSize: 11.5 }}>
                 <th style={{ textAlign: "right", padding: "10px 8px", width: 36 }}>#</th>
                 <th style={{ textAlign: "left",  padding: "10px 8px" }}>Insumo</th>
                 <th style={{ textAlign: "left",  padding: "10px 8px" }}>Categoria</th>
@@ -4767,37 +5221,37 @@ function StockTopValueModal({ items, onClose }) {
             <tbody>
               {top.map((it, idx) => (
                 <tr key={it.id || idx} style={{ borderBottom: "1px solid var(--line-soft)" }}>
-                  <td style={{ textAlign: "right", padding: "8px 8px", fontFamily: "var(--mono)", color: "var(--fg-3)", fontSize: 11 }}>{idx + 1}</td>
+                  <td style={{ textAlign: "right", padding: "8px 8px", fontVariantNumeric: "tabular-nums", color: "var(--fg-3)", fontSize: 12 }}>{idx + 1}</td>
                   <td style={{ padding: "8px 8px" }}>
                     <div style={{ color: "var(--fg-0)", fontWeight: 500 }}>{it.name}</div>
                     {it.code && (
-                      <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", marginTop: 1 }}>{it.code}</div>
+                      <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", marginTop: 1 }}>{it.code}</div>
                     )}
                     {it.notes && (
-                      <div style={{ fontSize: 10.5, color: "var(--fg-3)", marginTop: 2, maxWidth: 260, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={it.notes}>
+                      <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 2, maxWidth: 260, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={it.notes}>
                         {it.notes}
                       </div>
                     )}
                   </td>
                   <td style={{ padding: "8px 8px", color: "var(--fg-2)" }}>{it.cat || "—"}</td>
-                  <td style={{ padding: "8px 8px", textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-1)" }}>{fmtNum(it.qty)}</td>
+                  <td style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--fg-1)" }}>{fmtNum(it.qty)}</td>
                   <td style={{ padding: "8px 8px", color: "var(--fg-3)", fontSize: 11 }}>{it.unit || "—"}</td>
-                  <td style={{ padding: "8px 8px", textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-1)" }}>{fmtBRL(it.cost)}</td>
-                  <td style={{ padding: "8px 8px", textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-0)", fontWeight: 500 }}>{fmtBRL(it._value)}</td>
-                  <td style={{ padding: "8px 8px", textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-2)", fontSize: 11 }}>
+                  <td style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--fg-1)" }}>{fmtBRL(it.cost)}</td>
+                  <td style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--fg-0)", fontWeight: 500 }}>{fmtBRL(it._value)}</td>
+                  <td style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--fg-2)", fontSize: 12 }}>
                     {fmtNum(it.reorder, 1)} / {it.max != null ? fmtNum(it.max, 1) : "—"}
                   </td>
                   <td style={{ padding: "8px 8px" }}>
                     <span style={{
                       display: "inline-block", padding: "2px 7px", borderRadius: 99,
-                      fontFamily: "var(--mono)", fontSize: 9.5, letterSpacing: "0.06em", textTransform: "uppercase",
+                      fontVariantNumeric: "tabular-nums", fontSize: 11.5, 
                       color: statusTone(it.status),
                       border: `1px solid ${statusTone(it.status)}`,
                       background: "transparent",
                     }}>{statusLabel(it.status)}</span>
                   </td>
                   <td style={{ padding: "8px 8px", color: "var(--fg-2)" }}>{it.supplier || "—"}</td>
-                  <td style={{ padding: "8px 8px", color: "var(--fg-2)", fontFamily: "var(--mono)", fontSize: 11 }}>{fmtDate(it.exp)}</td>
+                  <td style={{ padding: "8px 8px", color: "var(--fg-2)", fontVariantNumeric: "tabular-nums", fontSize: 12 }}>{fmtDate(it.exp)}</td>
                   <td style={{ padding: "8px 8px", textAlign: "center", color: it.composeCmv ? "var(--ok)" : "var(--fg-3)" }}>
                     {it.composeCmv ? "✓" : "—"}
                   </td>
@@ -4826,3 +5280,5 @@ window.PriceHistory = PriceHistory;   // idem
 window.AutoMinMaxSelector = AutoMinMaxSelector; // idem
 window.StockFavButton = StockFavButton; // idem
 window.StockFavCard = StockFavCard;     // quadros de favoritos no estoque mobile
+// Redesign 2026-12 · peças compartilhadas com o estoque mobile.
+Object.assign(window, { StockItemDetailBody, SK_ST, skStockActivity, skStockDecorate, skCostDelta, SkLevelBar, SkPill, StockRepoModal, StockAdjustModal, StockAlertsCard });

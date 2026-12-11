@@ -594,54 +594,28 @@ function Purchases() {
 function PurchasesShell({ tab, setTab, listsCount, onNewAuto, children, source }) {
   return (
     <>
-      <div style={{ padding: "20px 28px 0", display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
-        <div>
-          <div className="h-eyebrow" style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 10 }}>
-            Painel central de pedidos e recebimentos
-          </div>
-          <h1 className="h-title">Compras</h1>
-          <p className="h-sub">Pedidos, sugestão automática e recebimentos físicos em um único lugar.</p>
-        </div>
-        {tab === "saved" && (
-          <button className="btn" data-size="sm" onClick={onNewAuto} title="Gera e salva uma lista a partir do estoque atual">
+      <CkPageHead
+        eyebrow="Pedidos, sugestão automática e recebimentos"
+        title="Compras"
+        actions={tab === "saved" && (
+          <button className="btn" data-variant="primary" onClick={onNewAuto} title="Gera e salva uma lista a partir do estoque atual">
             <I.Plus size={13} />Nova lista (auto)
           </button>
         )}
-      </div>
-
-      <div style={{ display: "flex", gap: 0, padding: "16px 28px 0", borderBottom: "1px solid var(--line)" }}>
-        <PurchaseTabBtn active={tab === "saved"}      onClick={() => setTab("saved")}>
-          Listas salvas <span style={tabCountStyle}>{listsCount}</span>
-        </PurchaseTabBtn>
-        <PurchaseTabBtn active={tab === "suggestion"} onClick={() => setTab("suggestion")}>
-          Nova lista <span style={tabCountStyle}>auto</span>
-        </PurchaseTabBtn>
-      </div>
+      />
+      <CkTabs
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { id: "saved",      label: "Listas salvas", count: listsCount },
+          { id: "suggestion", label: "Sugestão de compra" },
+        ]}
+      />
 
       <div style={{ flex: 1, overflow: "auto", display: "flex", flexDirection: "column" }}>
         {children}
       </div>
     </>
-  );
-}
-
-const tabCountStyle = {
-  fontFamily: "var(--mono)", fontSize: 10, padding: "1px 6px",
-  background: "var(--bg-3)", color: "var(--fg-3)",
-  borderRadius: 99, letterSpacing: "0.04em", marginLeft: 6,
-};
-
-function PurchaseTabBtn({ active, onClick, children }) {
-  return (
-    <button onClick={onClick} style={{
-      background: "transparent", border: "none",
-      padding: "10px 14px", fontSize: 12.5,
-      color: active ? "var(--fg-0)" : "var(--fg-2)",
-      fontWeight: active ? 500 : 400, letterSpacing: "-0.005em",
-      borderBottom: `2px solid ${active ? "var(--accent-bright)" : "transparent"}`,
-      marginBottom: -1, display: "inline-flex", alignItems: "center",
-      cursor: "pointer",
-    }}>{children}</button>
   );
 }
 
@@ -669,7 +643,7 @@ function PurchasesListView({ lists, receipts, onView, onReceive, onDelete, onSwi
 
   return (
     <>
-      <div style={{ padding: "14px 28px 14px", borderBottom: "1px solid var(--line)", display: "flex", gap: 24, flexWrap: "wrap" }}>
+      <div style={{ padding: "18px 32px", borderBottom: "1px solid var(--line)", display: "flex", gap: 32, flexWrap: "wrap" }}>
         <PStat label="Abertas"        value={totals.open || 0}     tone={totals.open > 0 ? "warn" : "neutral"} />
         <PStat label="Parciais"       value={totals.partial || 0}  tone={totals.partial > 0 ? "info" : "neutral"} />
         <PStat label="Recebidas"      value={totals.received || 0} tone="ok" />
@@ -678,7 +652,7 @@ function PurchasesListView({ lists, receipts, onView, onReceive, onDelete, onSwi
         <PStat label="Total estimado" value={_fmtBRLp(totals.value)} />
       </div>
 
-      <div style={{ flex: 1, overflow: "auto", padding: "20px 28px 28px" }}>
+      <div style={{ flex: 1, overflow: "auto", padding: "20px 32px 28px" }}>
         {lists.length === 0 ? (
           <div style={{ textAlign: "center", padding: 64 }}>
             <div className="h-eyebrow" style={{ marginBottom: 8 }}>Nenhuma lista salva ainda</div>
@@ -700,14 +674,14 @@ function PurchasesListView({ lists, receipts, onView, onReceive, onDelete, onSwi
                     display: "flex", alignItems: "center", gap: 10,
                     padding: "0 4px 8px", borderBottom: "1px solid var(--line-soft)", marginBottom: 10,
                   }}>
-                    <span className="mono" style={{ fontSize: 11, color: "var(--fg-2)", fontWeight: 500, letterSpacing: "0.04em" }}>
+                    <span className="tnum" style={{ fontSize: 13, color: "var(--fg-0)", fontWeight: 600 }}>
                       {_isoDateBR(dayKey)}
                     </span>
-                    <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+                    <span style={{ fontSize: 12, color: "var(--fg-3)" }}>
                       {dayLists.length} {dayLists.length === 1 ? "lista" : "listas"}
                     </span>
                     <span style={{ flex: 1 }} />
-                    <span className="mono" style={{ fontSize: 12, color: "var(--fg-2)" }}>{_fmtBRLp(totalDay)}</span>
+                    <span className="tnum" style={{ fontSize: 13, color: "var(--fg-2)" }}>{_fmtBRLp(totalDay)}</span>
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                     {dayLists
@@ -738,14 +712,15 @@ function PurchaseListRow({ list, onView, onReceive, onDelete }) {
   const status = list.computedStatus || list.status;
   const fullyReceived = status === "received";
   return (
-    <div onClick={onView} className="card"
+    <div onClick={onView} className="card sk-row-hover"
       style={{
+        borderRadius: 16,
         display: "grid",
         gridTemplateColumns: "70px 1fr 160px 110px 100px auto",
         gap: 14, alignItems: "center",
         padding: "14px 16px", textAlign: "left", cursor: "pointer",
       }}>
-      <span className="mono" style={{ fontSize: 11, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+      <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)" }}>
         {_isoTimeBR(list.created_at)}
       </span>
       <div style={{ minWidth: 0 }}>
@@ -754,10 +729,10 @@ function PurchaseListRow({ list, onView, onReceive, onDelete }) {
           <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{list.notes}</div>
         )}
       </div>
-      <div style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)" }}>
+      <div style={{ fontSize: 12.5, color: "var(--fg-2)" }}>
         {suppliers.length} {suppliers.length === 1 ? "fornecedor" : "fornecedores"} · {list.items.length} itens
       </div>
-      <span className="mono" style={{ fontSize: 13, color: "var(--fg-0)", fontWeight: 500, textAlign: "right" }}>{_fmtBRLp(total)}</span>
+      <span className="tnum" style={{ fontSize: 13.5, color: "var(--fg-0)", fontWeight: 600, textAlign: "right" }}>{_fmtBRLp(total)}</span>
       <ListStatusBadge status={status} />
       <div style={{ display: "flex", gap: 6, justifySelf: "end" }} onClick={(e) => e.stopPropagation()}>
         <button className="btn" data-size="sm" onClick={onView} title="Ver itens com estoque atual e copiar pedido">
@@ -785,330 +760,183 @@ function ListStatusBadge({ status }) {
     closed:   { label: "Fechada",  tone: "neutral" },
   };
   const m = map[status] || map.open;
-  return <span className="badge" data-tone={m.tone} style={{ justifySelf: "start" }}>{m.label}</span>;
+  return <span style={{ justifySelf: "start" }}><CkPill tone={m.tone} dot>{m.label}</CkPill></span>;
 }
 
 // ============ DETAIL VIEW · uma lista ============
+// Soma o que já chegou por item da lista (todos os recebimentos): qty, divergência
+// confirmada e custo efetivo (último unitário + soma dos line_cost).
+function _receiptAgg(receipts) {
+  const received = {}, divergent = {}, actual = {};
+  [...receipts]
+    .sort((a, b) => String(a.received_at || "").localeCompare(String(b.received_at || "")))
+    .forEach((r) => r.items.forEach((it) => {
+      if (!it.list_item_id) return;
+      const k = it.list_item_id;
+      received[k] = (received[k] || 0) + (it.qty_received || 0);
+      if (it.divergent) divergent[k] = true;
+      const prev = actual[k] || { lastUnit: 0, totalCost: 0 };
+      const line = Number(it.line_cost) || ((Number(it.qty_received) || 0) * (Number(it.unit_cost) || 0));
+      actual[k] = { lastUnit: Number(it.unit_cost) > 0 ? Number(it.unit_cost) : prev.lastUnit, totalCost: prev.totalCost + line };
+    }));
+  return { received, divergent, actual };
+}
+
+async function _copyPurchaseText(text, okMsg) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      window.showToast(okMsg, { tone: "ok", ttl: 4000 });
+      return;
+    }
+    throw new Error();
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); window.showToast(okMsg, { tone: "ok", ttl: 4000 }); }
+    catch { window.showToast("Não foi possível copiar", { tone: "crit" }); }
+    document.body.removeChild(ta);
+  }
+}
+
+const _SUP_ST = { pending: ["A receber", "warn"], partial: ["Recebido parcial", "info"], received: ["Recebido", "ok"] };
+
 function PurchaseDetailView({ list, receipts, supplierStatusFor, onBack, onReceive, onViewOriginal }) {
   const total = list.items.reduce((s, it) => s + (it.est_cost || 0), 0);
   const suppliers = [...new Set(list.items.map((it) => it.supplier))];
-
-  // Busca dentro da lista: filtra itens por nome ou fornecedor, sem alterar o total.
+  const agg = useMemo(() => _receiptAgg(receipts), [receipts]);
   const [search, setSearch] = useState("");
+  const [f0, setF0] = useState("all");
   const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
   const q = norm(search.trim());
-  const itemMatches = (it) =>
-    !q || norm(it.name).includes(q) || norm(it.supplier).includes(q) || norm(it.category).includes(q);
+  const itemMatches = (it) => !q || norm(it.name).includes(q) || norm(it.supplier).includes(q) || norm(it.category).includes(q);
+
+  const supRows = suppliers.map((sup) => {
+    const items = list.items.filter((it) => it.supplier === sup);
+    return { sup, items, total: items.reduce((s, it) => s + (it.est_cost || 0), 0), status: supplierStatusFor(list, sup) };
+  });
+  const supShown = supRows.filter((r) => (f0 === "all" || r.status === f0) && (!q || norm(r.sup).includes(q) || r.items.some(itemMatches)));
+  const itemsShown = list.items.filter((it) => itemMatches(it) && (f0 === "all" || supplierStatusFor(list, it.supplier) === f0));
+
+  const copySupplier = (sup, items) => {
+    const lines = [`*🛒 Pedido · ${sup}*`, `_${_isoDateBR(list.created_at)} · ${list.title}_`, ""];
+    items.forEach((it) => lines.push(`• ${it.name} — ${it.qty} ${it.unit}`));
+    _copyPurchaseText(lines.join("\n"), `Pedido de ${sup} copiado · cole no WhatsApp do fornecedor`);
+  };
+
+  const itemStatusOf = (it) => {
+    const rec = agg.received[it.id] || 0;
+    const div = !!agg.divergent[it.id];
+    const st = (rec >= it.qty || div) ? "received" : rec > 0 ? "partial" : "pending";
+    const notComing = st === "received" && div && rec <= 0;
+    return { rec, st, label: notComing ? "Não veio" : { pending: "A receber", partial: "Parcial", received: "OK" }[st], tone: notComing ? "warn" : { pending: "warn", partial: "info", received: "ok" }[st] };
+  };
 
   return (
-    <>
-      <div style={{ padding: "20px 28px 14px", display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16 }}>
-        <div style={{ minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-            <button className="btn" data-variant="ghost" data-size="sm" onClick={onBack}>
-              <I.Chevron size={11} style={{ transform: "rotate(90deg)" }} />Voltar
-            </button>
-            <span className="mono" style={{ fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
-              {_isoDateBR(list.created_at)} {_isoTimeBR(list.created_at)} · {list.created_by}
-            </span>
-            <ListStatusBadge status={list.computedStatus || list.status} />
-          </div>
-          <h1 className="h-title" style={{ display: "flex", alignItems: "center", gap: 10 }}>{list.title}</h1>
-          {list.notes && <p className="h-sub" style={{ marginTop: 4 }}>{list.notes}</p>}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          <div style={{ position: "relative", width: 280 }}>
-            <I.Search size={12} style={{
-              position: "absolute", left: 9, top: "50%", transform: "translateY(-50%)",
-              color: "var(--fg-3)", pointerEvents: "none",
-            }} />
-            <input
-              className="input"
-              value={search}
-              placeholder="Buscar item ou fornecedor…"
-              onChange={(e) => setSearch(e.target.value)}
-              style={{ width: "100%", paddingLeft: 28, paddingRight: search ? 28 : 10, fontSize: 12 }}
-            />
-            {search && (
-              <button type="button" onClick={() => setSearch("")} title="Limpar busca"
-                      style={{
-                        position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)",
-                        background: "transparent", border: "none", padding: 4,
-                        color: "var(--fg-3)", cursor: "pointer", display: "grid", placeItems: "center",
-                      }}>
-                <I.X size={11} />
-              </button>
-            )}
-          </div>
-          <button className="btn" data-size="sm" onClick={() => onViewOriginal(null)} title="Ver a lista como foi gerada (snapshot)">
-            <I.Stock size={12} />Ver lista original
+    <div style={{ flex: 1, overflow: "auto", paddingBottom: 28 }}>
+      <CkPageHead
+        eyebrow={`${_isoDateBR(list.created_at)} às ${_isoTimeBR(list.created_at)} · ${list.created_by || "—"} · ${suppliers.length} ${suppliers.length === 1 ? "fornecedor" : "fornecedores"} · ${_fmtBRLp(total)}`}
+        title={list.title}
+        actions={<>
+          <button className="btn" onClick={onBack} style={{ height: 38, borderRadius: 10 }}>
+            <I.Chevron size={12} style={{ transform: "rotate(90deg)" }} />Voltar
           </button>
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
-            <span className="h-eyebrow">Total estimado</span>
-            <span className="mono" style={{ fontSize: 22, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.02em" }}>{_fmtBRLp(total)}</span>
-          </div>
-        </div>
-      </div>
+          <button className="btn" onClick={() => onViewOriginal(null)} title="Ver a lista como foi gerada (snapshot)" style={{ height: 38, borderRadius: 10 }}>
+            <I.Stock size={13} />Ver lista original
+          </button>
+        </>}
+      />
+      {list.notes && <p style={{ margin: "0 32px", fontSize: 13, color: "var(--fg-2)" }}>{list.notes}</p>}
 
-      <div style={{ flex: 1, overflow: "auto", padding: "8px 28px 28px", display: "flex", flexDirection: "column", gap: 14 }}>
-        {/* Aviso reforçando a separação Pedido vs. Recebimento */}
-        <div style={{
-          padding: "10px 14px", background: "var(--bg-2)",
-          border: "1px solid var(--line)", borderRadius: 4,
-          display: "flex", alignItems: "center", gap: 12,
-          fontSize: 11.5, color: "var(--fg-2)",
-        }}>
-          <I.AlertTriangle size={13} style={{ color: "var(--fg-3)" }} />
-          <span>
-            <strong style={{ color: "var(--fg-0)" }}>Pedido</strong> imutável · cada{" "}
-            <strong style={{ color: "var(--fg-0)" }}>Recebimento</strong> registra a entrada física.
-            Divergências (qtd ou custo) ficam no histórico do recebimento, sem alterar a lista.
-          </span>
-        </div>
-
-        {/* Cards por fornecedor — só renderiza fornecedor com itens que casam com a busca */}
-        {(() => {
-          const visibleCards = suppliers
-            .map((sup) => {
-              const supItems = list.items.filter((it) => it.supplier === sup && itemMatches(it));
-              if (supItems.length === 0) return null;
-              const supTotal = supItems.reduce((s, it) => s + (it.est_cost || 0), 0);
-              const supReceipts = receipts.filter((r) => r.supplier === sup);
-              const status = supplierStatusFor(list, sup);
-              return (
-                <SupplierGroupCard
-                  key={sup}
-                  supplier={sup}
-                  items={supItems}
-                  total={supTotal}
-                  status={status}
-                  receipts={supReceipts}
-                  canReceive={status !== "received"}
-                  onReceive={() => onReceive(sup)}
-                  onReceiveItem={(itemId) => onReceive(sup, itemId)}
-                  onViewOriginal={() => onViewOriginal(sup)}
-                />
-              );
-            })
-            .filter(Boolean);
-          if (visibleCards.length === 0 && q) {
-            return (
-              <div style={{ textAlign: "center", padding: 48 }}>
-                <div className="h-eyebrow" style={{ marginBottom: 8 }}>Nada encontrado</div>
-                <div style={{ fontSize: 13, color: "var(--fg-2)", marginBottom: 14 }}>
-                  Nenhum item ou fornecedor casa com <strong style={{ color: "var(--fg-0)" }}>"{search}"</strong>.
-                </div>
-                <button className="btn" data-size="sm" onClick={() => setSearch("")}>
-                  Limpar busca
+      <CkTableCard
+        title={`${list.title} por fornecedor`}
+        sub="Copie o pedido de cada fornecedor e registre o recebimento quando a mercadoria chegar"
+        right={<>
+          <CkSeg value={f0} onChange={setF0} options={[
+            { id: "all", label: "Todos", count: supRows.length },
+            { id: "pending", label: "A receber", count: supRows.filter((r) => r.status === "pending").length },
+            { id: "partial", label: "Parcial", count: supRows.filter((r) => r.status === "partial").length },
+            { id: "received", label: "Recebido", count: supRows.filter((r) => r.status === "received").length },
+          ]} />
+          <CkSearch value={search} onChange={setSearch} placeholder="Buscar item ou fornecedor…" />
+        </>}
+        cols="minmax(0,2fr) 90px 130px 150px 250px"
+        head={[{ label: "Fornecedor" }, { label: "Itens", align: "right" }, { label: "Total", align: "right" }, { label: "Situação" }, { label: "" }]}
+        empty={q ? `Nenhum fornecedor casa com "${search}".` : "Nada encontrado."}
+        rows={supShown.map((r) => {
+          const supInfo = MOCK.supplierByName ? MOCK.supplierByName(r.sup) : null;
+          const [lbl, tone] = _SUP_ST[r.status] || _SUP_ST.pending;
+          return {
+            key: r.sup,
+            cells: [
+              <CkCell2 main={r.sup || "Sem fornecedor cadastrado"} sub={[supInfo?.contact, supInfo?.lead ? `lead ${supInfo.lead}` : null].filter(Boolean).join(" · ")} strong />,
+              <span className="tnum" style={{ display: "block", textAlign: "right" }}>{r.items.length} {r.items.length === 1 ? "item" : "itens"}</span>,
+              <span className="tnum" style={{ display: "block", textAlign: "right", fontWeight: 600 }}>{_fmtBRLp(r.total)}</span>,
+              <CkPill tone={tone}>{lbl}</CkPill>,
+              <span style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                <button className="btn" data-size="sm" onClick={() => copySupplier(r.sup, r.items)} title="Copiar pedido para o WhatsApp">
+                  <I.WhatsApp size={12} />Copiar pedido
                 </button>
-              </div>
-            );
-          }
-          return visibleCards;
-        })()}
+                {r.status !== "received" && (
+                  <button className="btn" data-size="sm" data-variant="primary" onClick={() => onReceive(r.sup)} title="Registrar recebimento físico">
+                    <I.Box size={12} />Receber
+                  </button>
+                )}
+              </span>,
+            ],
+          };
+        })}
+      />
 
-        {/* Histórico de recebimentos da lista */}
-        {receipts.length > 0 && <ReceiptsHistory receipts={receipts} />}
-      </div>
-    </>
-  );
-}
+      <CkTableCard
+        title="Itens da lista"
+        sub="Pedido é imutável · cada recebimento registra a entrada física e as divergências"
+        cols="minmax(0,1.6fr) minmax(0,1.2fr) 100px 100px 110px 120px 110px 100px"
+        minWidth={900}
+        head={[{ label: "Insumo" }, { label: "Fornecedor" }, { label: "Pedido", align: "right" }, { label: "Recebido", align: "right" }, { label: "Custo unit.", align: "right" }, { label: "Custo composto", align: "right" }, { label: "Situação" }, { label: "" }]}
+        empty="Nada encontrado."
+        rows={itemsShown.map((it) => {
+          const st = itemStatusOf(it);
+          const actual = agg.actual[it.id];
+          return {
+            key: it.id,
+            cells: [
+              <span style={{ fontWeight: 600, color: "var(--fg-0)" }}>{it.name}</span>,
+              <span style={{ color: "var(--fg-2)" }}>{it.supplier || "—"}</span>,
+              <span className="tnum" style={{ display: "block", textAlign: "right" }}>{it.qty} {it.unit}</span>,
+              <span className="tnum" style={{ display: "block", textAlign: "right", color: st.st === "received" ? "var(--ok)" : "var(--fg-1)" }}>{st.rec > 0 ? `${Number(st.rec.toFixed(2))} ${it.unit}` : "—"}</span>,
+              <span className="tnum" style={{ display: "block", textAlign: "right", color: actual ? "var(--fg-0)" : "var(--fg-3)" }} title={actual ? "Custo unitário do último recebimento" : "Custo estimado (sem recebimento ainda)"}>{_fmtBRLp(actual ? actual.lastUnit : it.est_unit_cost)}</span>,
+              <span className="tnum" style={{ display: "block", textAlign: "right", color: actual ? "var(--fg-0)" : "var(--fg-3)" }} title={actual ? "Custo efetivo somando todos os recebimentos" : "Custo composto estimado"}>{_fmtBRLp(actual ? actual.totalCost : it.est_cost)}</span>,
+              <CkPill tone={st.tone}>{st.label}</CkPill>,
+              <span style={{ display: "flex", justifyContent: "flex-end" }}>
+                {st.st !== "received" && <button className="btn" data-size="sm" onClick={() => onReceive(it.supplier, it.id)} title="Receber apenas este item">Receber</button>}
+              </span>,
+            ],
+          };
+        })}
+      />
 
-function SupplierGroupCard({ supplier, items, total, status, receipts, canReceive, onReceive, onReceiveItem, onViewOriginal }) {
-  const supInfo = MOCK.supplierByName ? MOCK.supplierByName(supplier) : null;
-  const tone = { pending: "warn", partial: "info", received: "ok" }[status] || "warn";
-  const lbl  = { pending: "A receber", partial: "Parcial", received: "Recebido" }[status];
-
-  // Soma qty recebida + flag divergente por list_item_id (todos recebimentos do fornecedor)
-  const receivedByItem = useMemo(() => {
-    const acc = {};
-    receipts.forEach((r) => r.items.forEach((it) => {
-      if (!it.list_item_id) return;
-      acc[it.list_item_id] = (acc[it.list_item_id] || 0) + (it.qty_received || 0);
-    }));
-    return acc;
-  }, [receipts]);
-
-  const divergentByItem = useMemo(() => {
-    const acc = {};
-    receipts.forEach((r) => r.items.forEach((it) => {
-      if (!it.list_item_id) return;
-      if (it.divergent) acc[it.list_item_id] = true;
-    }));
-    return acc;
-  }, [receipts]);
-
-  // Custo real recebido: percorre recebimentos do mais antigo ao mais novo e guarda
-  // o último unit_cost por item + soma dos line_cost. Quando há recebimentos, exibimos
-  // esses valores em vez do estimado, pra refletir o que foi efetivamente pago.
-  const actualByItem = useMemo(() => {
-    const acc = {}; // { list_item_id: { lastUnit, totalCost } }
-    const sorted = [...receipts].sort((a, b) =>
-      String(a.received_at || "").localeCompare(String(b.received_at || ""))
-    );
-    sorted.forEach((r) => r.items.forEach((it) => {
-      if (!it.list_item_id) return;
-      const prev = acc[it.list_item_id] || { lastUnit: 0, totalCost: 0 };
-      const line = Number(it.line_cost) ||
-        ((Number(it.qty_received) || 0) * (Number(it.unit_cost) || 0));
-      acc[it.list_item_id] = {
-        lastUnit: Number(it.unit_cost) > 0 ? Number(it.unit_cost) : prev.lastUnit,
-        totalCost: prev.totalCost + line,
-      };
-    }));
-    return acc;
-  }, [receipts]);
-
-  return (
-    <div className="card">
-      <div className="card-header">
-        <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
-          <I.Truck size={15} style={{ color: tone === "ok" ? "var(--ok)" : "var(--fg-2)", flexShrink: 0 }} />
-          <div style={{ minWidth: 0 }}>
-            <h3 className="card-title" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-              {supplier}
-              <span className="badge" data-tone={tone}>{lbl}</span>
-            </h3>
-            <div className="card-sub" style={{ display: "block", marginTop: 3 }}>
-              {items.length} {items.length === 1 ? "item" : "itens"}
-              {supInfo?.contact ? ` · ${supInfo.contact}` : ""}
-              {supInfo?.lead ? ` · lead ${supInfo.lead}` : ""}
-            </div>
-          </div>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-          <span className="mono" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 500, marginRight: 4 }}>{_fmtBRLp(total)}</span>
-          {onViewOriginal && (
-            <button className="btn" data-size="sm" onClick={onViewOriginal} title="Ver itens como foram pedidos (snapshot)">
-              Ver original
-            </button>
-          )}
-          <button className="btn" data-variant="primary" data-size="sm" onClick={onReceive} disabled={!canReceive}
-                  title={canReceive ? "Registrar recebimento físico" : "Todos os itens já recebidos"}>
-            <I.Box size={12} />Receber Mercadoria
-          </button>
-        </div>
-      </div>
-      <table className="table" data-density="compact">
-        <thead>
-          <tr>
-            <th>Item</th>
-            <th className="num">Pedido</th>
-            <th className="num">Recebido</th>
-            <th className="num">Custo unit.</th>
-            <th className="num">Custo composto</th>
-            <th>Status</th>
-            <th style={{ width: 110 }} />
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((it) => {
-            const recQty = receivedByItem[it.id] || 0;
-            // Divergência confirmada (operador acusou no recebimento) encerra o item,
-            // mesmo se qty < pedida ou qty = 0 ("não veio do fornecedor"). Bate com a
-            // regra de supplierStatusFor logo acima: presença do recebimento divergente
-            // = item fechado, não fica eternamente "A receber".
-            const closedByDiverg = !!divergentByItem[it.id];
-            const itemStatus = (recQty >= it.qty || closedByDiverg) ? "received"
-              : recQty > 0 ? "partial"
-              : "pending";
-            const itemTone = { pending: "warn", partial: "info", received: "ok" }[itemStatus];
-            // "Não veio" distingue cancelamento (qty=0 + diverg) de recebimento normal —
-            // mesmo status "received" no fluxo, mas label e cor diferentes pra o operador.
-            const isNotComing = itemStatus === "received" && closedByDiverg && recQty <= 0;
-            const itemLbl = isNotComing ? "Não veio"
-              : { pending: "A receber", partial: "Parcial", received: "OK" }[itemStatus];
-            const itemLblTone = isNotComing ? "warn" : itemTone;
-            const canReceiveItem = itemStatus !== "received";
-            // Quando já houve recebimento, exibe o custo efetivo (último unitário + soma
-            // recebida); senão, mostra a estimativa original da lista em tom dim.
-            const actual = actualByItem[it.id];
-            const displayUnit  = actual ? actual.lastUnit  : it.est_unit_cost;
-            const displayTotal = actual ? actual.totalCost : it.est_cost;
-            return (
-              <tr key={it.id}>
-                <td className="row-strong">{it.name}</td>
-                <td className="num">{it.qty} {it.unit}</td>
-                <td className="num" style={{ color: itemStatus === "received" ? "var(--ok)" : "var(--fg-1)" }}>
-                  {recQty > 0 ? `${Number(recQty.toFixed(2))} ${it.unit}` : "—"}
-                </td>
-                <td className="num" style={actual ? null : { color: "var(--fg-3)" }}
-                    title={actual ? "Custo unitário do último recebimento" : "Custo estimado (sem recebimento ainda)"}>
-                  {_fmtBRLp(displayUnit)}
-                </td>
-                <td className="num" style={actual ? null : { color: "var(--fg-3)" }}
-                    title={actual ? "Custo efetivo somando todos os recebimentos" : "Custo composto estimado"}>
-                  {_fmtBRLp(displayTotal)}
-                </td>
-                <td><span className="badge" data-tone={itemLblTone}>{itemLbl}</span></td>
-                <td style={{ textAlign: "right" }}>
-                  {onReceiveItem && canReceiveItem && (
-                    <button
-                      type="button"
-                      className="btn"
-                      data-size="sm"
-                      onClick={() => onReceiveItem(it.id)}
-                      title="Receber apenas este item"
-                    >
-                      <I.Box size={11} />Receber
-                    </button>
-                  )}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function ReceiptsHistory({ receipts }) {
-  return (
-    <div className="card">
-      <div className="card-header">
-        <h3 className="card-title">Histórico de recebimentos</h3>
-        <span className="card-sub">{receipts.length} {receipts.length === 1 ? "recebimento" : "recebimentos"}</span>
-      </div>
-      <div style={{ display: "flex", flexDirection: "column" }}>
-        {receipts
-          .slice()
-          .sort((a, b) => (b.received_at || "").localeCompare(a.received_at || ""))
-          .map((r, idx) => {
-            const totalRec = r.items.reduce((s, it) => s + (it.line_cost || 0), 0);
+      {receipts.length > 0 && (
+        <CkTableCard
+          title="Histórico de recebimentos"
+          sub={`${receipts.length} ${receipts.length === 1 ? "recebimento" : "recebimentos"}`}
+          cols="minmax(0,2fr) 90px 160px 130px"
+          head={[{ label: "Recebimento" }, { label: "Itens", align: "right" }, { label: "Divergência" }, { label: "Total", align: "right" }]}
+          rows={receipts.slice().sort((a, b) => (b.received_at || "").localeCompare(a.received_at || "")).map((r) => {
             const divCount = r.items.filter((it) => it.divergent).length;
-            return (
-              <div key={r.id} style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 90px 110px 100px",
-                gap: 12, alignItems: "center",
-                padding: "12px 16px",
-                borderBottom: idx < receipts.length - 1 ? "1px solid var(--line-soft)" : "none",
-              }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 12.5, color: "var(--fg-0)", fontWeight: 500 }}>
-                    {r.supplier}{r.nf_number ? ` · ${r.nf_number}` : ""}
-                  </div>
-                  <div style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>
-                    {_isoDateBR(r.received_at)} {_isoTimeBR(r.received_at)} · {r.received_by}
-                    {r.notes ? ` · ${r.notes}` : ""}
-                  </div>
-                </div>
-                <span className="mono" style={{ fontSize: 11, color: "var(--fg-2)", textAlign: "right" }}>
-                  {r.items.length} itens
-                </span>
-                <span style={{ display: "flex", justifyContent: "center" }}>
-                  {divCount > 0
-                    ? <span className="badge" data-tone="warn">{divCount} divergência(s)</span>
-                    : <span className="badge" data-tone="ok">sem divergência</span>}
-                </span>
-                <span className="mono" style={{ fontSize: 12, color: "var(--fg-0)", fontWeight: 500, textAlign: "right" }}>
-                  {_fmtBRLp(totalRec)}
-                </span>
-              </div>
-            );
+            return {
+              key: r.id,
+              cells: [
+                <CkCell2 main={`${r.supplier}${r.nf_number ? ` · ${r.nf_number}` : ""}`} sub={`${_isoDateBR(r.received_at)} ${_isoTimeBR(r.received_at)} · ${r.received_by || "—"}${r.notes ? ` · ${r.notes}` : ""}`} strong />,
+                <span className="tnum" style={{ display: "block", textAlign: "right" }}>{r.items.length} itens</span>,
+                divCount > 0 ? <CkPill tone="warn">{divCount} divergência(s)</CkPill> : <CkPill tone="ok">sem divergência</CkPill>,
+                <span className="tnum" style={{ display: "block", textAlign: "right", fontWeight: 600 }}>{_fmtBRLp(r.items.reduce((s, it) => s + (it.line_cost || 0), 0))}</span>,
+              ],
+            };
           })}
-      </div>
+        />
+      )}
     </div>
   );
 }
@@ -1295,7 +1123,7 @@ function GoodsReceiptModal({ list, supplier, itemId, receipts, onCancel, onConfi
       footer={
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 12 }}>
           <span style={{
-            fontFamily: "var(--mono)", fontSize: 11, lineHeight: 1.6,
+            fontVariantNumeric: "tabular-nums", fontSize: 11, lineHeight: 1.6,
             color: (divergentCount > 0 || zeroCostCount > 0) ? "var(--warn)" : "var(--fg-3)",
             display: "flex", flexDirection: "column",
           }}>
@@ -1323,7 +1151,7 @@ function GoodsReceiptModal({ list, supplier, itemId, receipts, onCancel, onConfi
     >
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12, marginBottom: 14 }}>
         <FormRow label="NF / Documento">
-          <input className="input mono" value={nf} onChange={(e) => setNf(e.target.value)} placeholder="Ex.: NF 12345" />
+          <input className="input tnum" value={nf} onChange={(e) => setNf(e.target.value)} placeholder="Ex.: NF 12345" />
         </FormRow>
         <FormRow label="Recebido por">
           <input className="input" value={by} onChange={(e) => setBy(e.target.value)} placeholder="Quem confere a mercadoria" />
@@ -1331,7 +1159,7 @@ function GoodsReceiptModal({ list, supplier, itemId, receipts, onCancel, onConfi
         <FormRow label="Total recebido (R$)">
           <div style={{
             padding: "6px 10px", background: "var(--bg-2)", border: "1px solid var(--line)",
-            borderRadius: 4, fontFamily: "var(--mono)", fontSize: 13, color: "var(--accent-bright)",
+            borderRadius: 4, fontVariantNumeric: "tabular-nums", fontSize: 13, color: "var(--accent-bright)",
             fontWeight: 500, textAlign: "right",
           }}>
             {_fmtBRLp(totalReceived)}
@@ -1347,8 +1175,8 @@ function GoodsReceiptModal({ list, supplier, itemId, receipts, onCancel, onConfi
           gridTemplateColumns: "1.5fr 75px 75px 50px 100px 90px 32px",
           gap: 8, alignItems: "center",
           padding: "0 4px",
-          fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)",
-          letterSpacing: "0.08em", textTransform: "uppercase",
+          fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)",
+          letterSpacing: "0.08em",
         }}>
           <span>Item</span>
           <span style={{ textAlign: "right" }}>Pedido</span>
@@ -1389,8 +1217,8 @@ function GoodsReceiptModal({ list, supplier, itemId, receipts, onCancel, onConfi
                 {isNotComing && (
                   <span title="Item marcado como não enviado pelo fornecedor (qty 0)" style={{
                     flexShrink: 0,
-                    fontFamily: "var(--mono)", fontSize: 9, fontWeight: 500,
-                    color: "var(--warn)", letterSpacing: "0.06em", textTransform: "uppercase",
+                    fontVariantNumeric: "tabular-nums", fontSize: 9, fontWeight: 500,
+                    color: "var(--warn)", letterSpacing: "0.06em",
                     padding: "2px 6px",
                     background: "var(--warn-soft)", border: "1px solid var(--warn-line)",
                     borderRadius: 99, whiteSpace: "nowrap",
@@ -1398,7 +1226,7 @@ function GoodsReceiptModal({ list, supplier, itemId, receipts, onCancel, onConfi
                 )}
               </div>
               <input
-                className="input mono" inputMode="decimal"
+                className="input tnum" inputMode="decimal"
                 value={ln.qty_ordered}
                 readOnly={!isManual}
                 tabIndex={!isManual ? -1 : undefined}
@@ -1413,7 +1241,7 @@ function GoodsReceiptModal({ list, supplier, itemId, receipts, onCancel, onConfi
                 }}
               />
               <input
-                className="input mono" inputMode="decimal"
+                className="input tnum" inputMode="decimal"
                 style={{ textAlign: "right", color: isDiverg ? "var(--warn)" : "var(--fg-0)", fontWeight: 500 }}
                 value={ln.qty_received}
                 onChange={(e) => setLine(i, "qty_received", e.target.value)}
@@ -1421,7 +1249,7 @@ function GoodsReceiptModal({ list, supplier, itemId, receipts, onCancel, onConfi
                 onBlur={() => onBlurRestore(i, "qty_received")}
               />
               <input
-                className="input mono"
+                className="input tnum"
                 value={ln.unit}
                 onChange={(e) => setLine(i, "unit", e.target.value)}
                 readOnly={!isManual}
@@ -1438,7 +1266,7 @@ function GoodsReceiptModal({ list, supplier, itemId, receipts, onCancel, onConfi
                 const isZeroCost = _parseBR(ln.qty_received) > 0 && _parseBR(ln.line_total) <= 0;
                 return (
                   <input
-                    className="input mono" inputMode="decimal"
+                    className="input tnum" inputMode="decimal"
                     style={{ textAlign: "right", ...(isZeroCost ? { borderColor: "var(--warn)" } : null) }}
                     value={ln.line_total}
                     onChange={(e) => setLine(i, "line_total", e.target.value)}
@@ -1450,7 +1278,7 @@ function GoodsReceiptModal({ list, supplier, itemId, receipts, onCancel, onConfi
                 );
               })()}
               <div
-                className="mono"
+                className="tnum"
                 title="Calculado automaticamente: Total ÷ Recebido"
                 style={{
                   textAlign: "right", padding: "6px 10px",
@@ -1522,7 +1350,7 @@ function OriginalListModal({ list, supplier, onClose }) {
       width={680}
       footer={
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
-          <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" }}>
+          <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 11, color: "var(--fg-3)" }}>
             Snapshot imutável · diferente do recebimento físico
           </span>
           <button className="btn" data-variant="primary" data-size="sm" onClick={onClose}>Fechar</button>
@@ -1546,13 +1374,13 @@ function OriginalListModal({ list, supplier, onClose }) {
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--fg-0)" }}>{supName}</div>
                   {supInfo && (
-                    <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em", marginTop: 2 }}>
+                    <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em", marginTop: 2 }}>
                       {supInfo.contact}{supInfo.lead ? ` · lead ${supInfo.lead}` : ""}
                     </div>
                   )}
                 </div>
                 <span style={{ flex: 1 }} />
-                <span className="mono" style={{ fontSize: 13, color: "var(--fg-0)", fontWeight: 500 }}>{_fmtBRLp(supTotal)}</span>
+                <span className="tnum" style={{ fontSize: 13, color: "var(--fg-0)", fontWeight: 500 }}>{_fmtBRLp(supTotal)}</span>
               </div>
               <table className="table" data-density="compact">
                 <thead>
@@ -1585,7 +1413,7 @@ function OriginalListModal({ list, supplier, onClose }) {
           border: "1px solid var(--accent-line)", borderRadius: 4,
         }}>
           <span className="h-eyebrow">Σ Total da lista</span>
-          <span className="mono" style={{ fontSize: 18, fontWeight: 500, color: "var(--accent-bright)", letterSpacing: "-0.018em" }}>
+          <span className="tnum" style={{ fontSize: 18, fontWeight: 500, color: "var(--accent-bright)", letterSpacing: "-0.018em" }}>
             {_fmtBRLp(total)}
           </span>
         </div>
@@ -1705,7 +1533,7 @@ function SavedListView({ list, onBack, onReceive, onDelete, onUpdateItems, stock
             <button className="btn" data-variant="ghost" data-size="sm" onClick={onBack}>
               <I.Chevron size={11} style={{ transform: "rotate(90deg)" }} />Voltar
             </button>
-            <span className="mono" style={{ fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+            <span className="tnum" style={{ fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.06em" }}>
               {list.id} · {_isoDateBR(list.created_at)} {_isoTimeBR(list.created_at)} · {list.created_by}
             </span>
             <ListStatusBadge status={status} />
@@ -1732,7 +1560,7 @@ function SavedListView({ list, onBack, onReceive, onDelete, onUpdateItems, stock
           </button>
           <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, marginLeft: 4 }}>
             <span className="h-eyebrow">Total estimado</span>
-            <span className="mono" style={{ fontSize: 22, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.02em" }}>{_fmtBRLp(total)}</span>
+            <span className="tnum" style={{ fontSize: 22, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.02em" }}>{_fmtBRLp(total)}</span>
           </div>
         </div>
       </div>
@@ -1816,10 +1644,10 @@ function DeleteListConfirm({ list, receiptsCount, onCancel, onConfirm }) {
 
 function PStat({ label, value, tone }) {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>{label}</span>
-      <span className="mono" style={{
-        fontSize: 16, fontWeight: 500,
+    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+      <span style={{ fontSize: 12, color: "var(--fg-3)" }}>{label}</span>
+      <span className="tnum" style={{
+        fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em",
         color: tone === "crit" ? "var(--crit)"
              : tone === "warn" ? "var(--warn)"
              : tone === "ok"   ? "var(--ok)"
@@ -1871,7 +1699,7 @@ function SupplierCardsGrid({ list, bySupplier, total, onCopy, onPrint, onUpdateI
               </div>
 
               <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
-                <span className="mono" style={{ fontSize: 18, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.02em" }}>
+                <span className="tnum" style={{ fontSize: 18, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.02em" }}>
                   {_fmtBRLp(supTotal)}
                 </span>
                 <span style={{ fontSize: 10, color: "var(--fg-3)" }}>{pct}% da lista</span>
@@ -1899,7 +1727,7 @@ function SupplierCardsGrid({ list, bySupplier, total, onCopy, onPrint, onUpdateI
                       color: s.isCritical ? "var(--crit)" : "var(--fg-1)",
                       whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
                     }} title={s.name}>{s.name}</span>
-                    <span className="mono" style={{ color: "var(--accent-bright)", fontSize: 11, whiteSpace: "nowrap" }}>
+                    <span className="tnum" style={{ color: "var(--accent-bright)", fontSize: 11, whiteSpace: "nowrap" }}>
                       {s.qty} {s.unit}
                     </span>
                   </div>
@@ -2064,7 +1892,7 @@ function EditListModal({ supplierName, items, onClose, onSave }) {
                 }}>
                   <td className="row-strong">
                     <div>{d.name}</div>
-                    <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.04em", textTransform: "uppercase", marginTop: 2 }}>
+                    <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.04em", marginTop: 2 }}>
                       {d.stock_item_id || "—"}
                       {d.isCritical ? <span style={{ color: "var(--crit)", marginLeft: 6 }}>· ruptura</span> : null}
                     </div>
@@ -2085,7 +1913,7 @@ function EditListModal({ supplierName, items, onClose, onSave }) {
                           width: 70, textAlign: "right",
                           background: "var(--bg-2)", border: "1px solid var(--line)",
                           borderRadius: 3, padding: "3px 6px",
-                          color: "var(--accent-bright)", fontFamily: "var(--mono)",
+                          color: "var(--accent-bright)", fontVariantNumeric: "tabular-nums",
                           fontSize: 11.5,
                         }}
                       />
@@ -2407,16 +2235,16 @@ function SupplierPickerModal({ stockItems: initialStockItems, onCancel, onConfir
                   <div style={{ cursor: "pointer", minWidth: 0 }} onClick={() => toggleExpand(g.supplier)}>
                     <div style={{ fontSize: 13, color: "var(--fg-0)", display: "flex", alignItems: "center", gap: 6 }}>
                       {g.supplier}
-                      {g.noSupplier && <span style={{ fontSize: 9.5, color: "var(--warn)", letterSpacing: "0.05em", textTransform: "uppercase" }}>· sempre incluído</span>}
+                      {g.noSupplier && <span style={{ fontSize: 9.5, color: "var(--warn)", letterSpacing: "0.05em" }}>· sempre incluído</span>}
                     </div>
-                    <div style={{ fontSize: 10.5, color: "var(--fg-3)", fontFamily: "var(--mono)", marginTop: 2 }}>
+                    <div style={{ fontSize: 10.5, color: "var(--fg-3)", fontVariantNumeric: "tabular-nums", marginTop: 2 }}>
                       {selectedInGroup}/{g.items.length} {g.items.length === 1 ? "item selecionado" : "itens selecionados"}
                     </div>
                   </div>
-                  <span style={{ fontSize: 11, color: "var(--fg-2)", fontFamily: "var(--mono)" }}>
+                  <span style={{ fontSize: 11, color: "var(--fg-2)", fontVariantNumeric: "tabular-nums" }}>
                     {g.items.length} {g.items.length === 1 ? "item" : "itens"}
                   </span>
-                  <span style={{ fontSize: 11, color: "var(--fg-1)", fontFamily: "var(--mono)" }}>
+                  <span style={{ fontSize: 11, color: "var(--fg-1)", fontVariantNumeric: "tabular-nums" }}>
                     R$ {g.totalEstCost.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                 </div>
@@ -2444,14 +2272,14 @@ function SupplierPickerModal({ stockItems: initialStockItems, onCancel, onConfir
                           />
                           <div style={{ minWidth: 0 }}>
                             <div style={{ color: "var(--fg-0)" }}>{it.name}</div>
-                            <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", marginTop: 1 }}>
+                            <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)", marginTop: 1 }}>
                               {it.id} · atual {it.qty} {it.unit} · mín {it.reorder}
                             </div>
                           </div>
-                          <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--accent-bright)", fontWeight: 500 }}>
+                          <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 11, color: "var(--accent-bright)", fontWeight: 500 }}>
                             {it._buyQty} {it.unit}
                           </span>
-                          <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)" }}>
+                          <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 11, color: "var(--fg-2)" }}>
                             R$ {it._estCost.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </span>
                         </label>

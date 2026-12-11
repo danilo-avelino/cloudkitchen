@@ -19,6 +19,7 @@ const _fBRL = (v) => "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumF
 const _fMonthOf = (comp) => String(comp || "").slice(0, 7);
 const _fCurPeriod = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
 const _F_MONTHS = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+const _fDateBR = (iso) => { if (!iso) return "—"; const [y, m, d] = String(iso).slice(0, 10).split("-"); return `${d}/${m}`; };
 const _fPeriodLabel = (p) => { const [y, m] = p.split("-"); return `${_F_MONTHS[Number(m) - 1]}/${y}`; };
 // 3 meses à frente + corrente + 23 anteriores (mesma janela do desktop). Eram só 12
 // para trás: lançamento com competência fora disso não tinha mês selecionável.
@@ -44,7 +45,10 @@ const _fToastSaved = (msg, comp, period) => {
 
 function MobileFinance() {
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
-  const [tab, setTab] = useState("entries");
+  const [tab, setTab] = useState("geral"); // geral | entries | checklist | reconcile
+  const [q, setQ] = useState("");
+  const [st, setSt] = useState("all");
+  const [chkF, setChkF] = useState("open");
   const [period, setPeriod] = useState(_fCurPeriod());
   const [tenantId, setTenantId] = useState(null);
   const [source, setSource] = useState("mock");
@@ -120,8 +124,6 @@ function MobileFinance() {
     return true;
   }).sort((a, b) => String(b[dateKey] || "").localeCompare(String(a[dateKey] || ""))), [listEntries, subcategories, categories, dateKey]);
 
-  const totalExpense = expenseEntries.reduce((s, e) => s + (Number(e.value) || 0), 0);
-
   const checklistForPeriod = useMemo(() => {
     const visible = checklist.filter((c) => !c.startPeriod || c.startPeriod <= period);
     return visible.map((c) => {
@@ -193,9 +195,11 @@ function MobileFinance() {
 
   return (
     <MobilePage>
-      <SegTabs value={tab} onChange={setTab} options={[
+      <CkChips value={tab} onChange={setTab} tabs={[
+        { id: "geral", label: "Visão geral" },
         { id: "entries", label: "Lançamentos", count: expenseEntries.length },
-        { id: "checklist", label: "Checklist", count: pendingCount || null, tone: "warn" },
+        { id: "checklist", label: "Contas do mês", count: pendingCount || undefined },
+        { id: "reconcile", label: "Conciliação" },
       ]} />
 
       <div style={{ padding: "10px 14px 6px" }}>
@@ -204,96 +208,80 @@ function MobileFinance() {
         </select>
       </div>
 
-      {tab === "entries" ? (
+      {tab === "geral" ? (
         <>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 14px 0" }}>
-            <span style={{ fontSize: 11.5, color: "var(--fg-3)", marginRight: 2 }}>Mês por</span>
-            {[["comp", "Competência"], ["paid", "Pagamento"]].map(([id, label]) => {
-              const active = dateBasis === id;
-              return (
-                <button key={id} onClick={() => setDateBasis(id)} style={{
-                  height: 32, padding: "0 12px", borderRadius: 999, fontSize: 12.5, fontWeight: active ? 600 : 400,
-                  background: active ? "var(--accent-bright)" : "var(--bg-2)",
-                  color: active ? "var(--accent-fg, #07080a)" : "var(--fg-1)",
-                  border: `1px solid ${active ? "var(--accent-bright)" : "var(--line)"}`,
-                }}>{label}</button>
-              );
-            })}
-          </div>
-          {dateBasis === "paid" && (
-            <div style={{ padding: "6px 14px 0", fontSize: 11.5, color: "var(--fg-3)" }}>
-              O que foi pago neste mês, de qualquer competência. A DRE segue pela competência.
-            </div>
-          )}
-          <StatStrip stats={[
-            { label: "Despesas", value: _fBRL(totalExpense).replace(",00", ""), tone: "out" },
-            { label: "Lançamentos", value: expenseEntries.length },
-            { label: "Pagos", value: expenseEntries.filter((e) => e.status === "paid").length, tone: "ok" },
-            { label: "Pendentes", value: expenseEntries.filter((e) => e.status === "pending").length, tone: "warn" },
-          ]} />
-          <MobileScroll style={{ padding: "0 14px 12px" }}>
-            {expenseEntries.length === 0 ? (
-              <div style={{ textAlign: "center", padding: "40px 12px", color: "var(--fg-3)", fontSize: 13 }}>
-                Sem despesas neste mês.<br /><span style={{ fontSize: 11.5 }}>Receitas ficam em Faturamento.</span>
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {expenseEntries.map((e) => {
-                  const sub = findSub(e.cat); const cat = sub ? findCat(sub.category) : null;
-                  const tone = e.status === "paid" ? "ok" : e.status === "scheduled" ? "info" : "warn";
-                  const lbl = e.status === "paid" ? "Pago" : e.status === "scheduled" ? "Agendado" : "Pendente";
-                  return (
-                    <MobileCard key={e.id} onClick={() => setForm({ edit: e })}>
-                      <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.desc}</div>
-                          <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 3, display: "flex", alignItems: "center", gap: 6 }}>
-                            <span style={{ width: 5, height: 5, borderRadius: 50, background: sub?.color || "#888", flexShrink: 0 }} />
-                            {sub?.name || "—"}{cat ? ` · ${cat.name}` : ""}
-                          </div>
-                        </div>
-                        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 5 }}>
-                          <span style={{ fontFamily: "var(--mono)", fontSize: 13.5, color: "var(--fg-0)", fontWeight: 600 }}>−{_fBRL(e.value)}</span>
-                          <MBadge tone={tone}>{lbl}</MBadge>
-                        </div>
-                      </div>
-                    </MobileCard>
-                  );
-                })}
-              </div>
-            )}
+          <MobileScroll style={{ padding: "2px 14px 16px" }}>
+            <FinanceMobileOverview
+              ov={window.financeOverview({ entries: inPeriod, checklist: checklistForPeriod, subcategories, categories, period })}
+              onFill={setFillItem} onEditEntry={(e) => setForm({ edit: e })} />
           </MobileScroll>
           <MobileBottomBar>
             <MPrimaryButton onClick={() => setForm({})}><I.Plus size={16} />Novo lançamento</MPrimaryButton>
           </MobileBottomBar>
         </>
-      ) : (
-        <MobileScroll style={{ padding: "12px 14px" }}>
-          {checklistForPeriod.length === 0 ? (
-            <div style={{ textAlign: "center", padding: "40px 12px", color: "var(--fg-3)", fontSize: 13 }}>Sem itens no checklist.</div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {checklistForPeriod.map((c) => {
-                const sub = findSub(c.cat); const filled = c.status === "filled";
-                const urg = typeof window.getChecklistUrgency === "function" ? window.getChecklistUrgency(c, period) : { level: "none" };
-                const tone = filled ? "ok" : urg.level === "overdue" ? "crit" : urg.level === "soon" ? "warn" : "neutral";
-                const lbl = filled ? "Preenchido" : urg.level === "overdue" ? "Vencido" : urg.level === "soon" ? "Vence logo" : "Pendente";
-                return (
-                  <MobileCard key={c.id} tone={filled ? undefined : (urg.level === "overdue" ? "crit" : undefined)} onClick={filled ? undefined : () => setFillItem(c)}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 500 }}>{c.label}</div>
-                        <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 2 }}>
-                          {sub?.name || "—"}{c.expected ? ` · esperado ${_fBRL(c.expected)}` : ""}{filled && c.actual != null ? ` · real ${_fBRL(c.actual)}` : ""}
-                        </div>
-                      </div>
-                      <MBadge tone={tone}>{lbl}</MBadge>
-                    </div>
-                  </MobileCard>
-                );
-              })}
-            </div>
-          )}
+      ) : tab === "entries" ? (() => {
+        const { sorted, counts, kpis } = window.financeEntriesData({ entries: listEntries, subcategories, categories, dateBasis, period });
+        const nq = q.trim();
+        const rows = sorted.filter((e) => (st === "all" || e.status === st) && (!nq || [e.desc, findSub(e.cat)?.name].some((t) => window.fuzzyMatch(t, nq))));
+        return (
+          <>
+            <MobileScroll style={{ padding: "0 0 16px" }}>
+              <CkMSearch value={q} onChange={setQ} placeholder="Buscar despesa" />
+              <CkMKpis items={kpis} />
+              <CkMTitle right={
+                <CkSeg ariaLabel="Mês por" value={dateBasis} onChange={setDateBasis} options={[{ id: "comp", label: "Competência" }, { id: "paid", label: "Pagamento" }]} />
+              }>Lançamentos</CkMTitle>
+              <CkChips value={st} onChange={setSt} style={{ padding: "0 14px 10px", borderBottom: "none" }} tabs={[
+                { id: "all", label: "Todos", count: counts.all },
+                { id: "pending", label: "Pendente", count: counts.pending },
+                { id: "scheduled", label: "Agendado", count: counts.scheduled },
+                { id: "paid", label: "Pago", count: counts.paid },
+              ]} />
+              <CkMList
+                empty={sorted.length === 0 ? "Sem despesas neste mês. Receitas ficam em Faturamento." : "Nada encontrado."}
+                rows={rows.map((e) => {
+                  const m = window.FIN_STATUS[e.status] || window.FIN_STATUS.pending;
+                  return {
+                    key: e.id, onClick: () => setForm({ edit: e }),
+                    title: e.desc,
+                    sub: `${findSub(e.cat)?.name || "—"} · ${dateBasis === "paid" ? "pago" : "comp."} ${_fDateBR(dateBasis === "paid" ? e.paid : e.comp)}`,
+                    value: _fBRL(e.value),
+                    valueSub: <CkPill tone={m.tone} dot>{m.label}</CkPill>,
+                  };
+                })} />
+            </MobileScroll>
+            <MobileBottomBar>
+              <MPrimaryButton onClick={() => setForm({})}><I.Plus size={16} />Lançar despesa</MPrimaryButton>
+            </MobileBottomBar>
+          </>
+        );
+      })() : tab === "checklist" ? (() => {
+        const { rows, counts, kpis } = window.financeChecklistData({ checklist: checklistForPeriod, period });
+        const vis = rows.filter((r) => chkF === "all" || (chkF === "open" ? !r.filled : r.filled));
+        return (
+          <MobileScroll style={{ padding: "0 0 16px" }}>
+            <CkMKpis items={kpis} />
+            <CkMTitle>Checklist de {_fPeriodLabel(period).toLowerCase()}</CkMTitle>
+            <CkChips value={chkF} onChange={setChkF} style={{ padding: "0 14px 10px", borderBottom: "none" }} tabs={[
+              { id: "all", label: "Todas", count: counts.all },
+              { id: "open", label: "A lançar", count: counts.open },
+              { id: "ok", label: "Lançadas", count: counts.ok },
+            ]} />
+            <CkMList
+              empty={checklistForPeriod.length === 0 ? "Sem contas recorrentes cadastradas." : "Nada neste filtro."}
+              rows={vis.map(({ c, st: cs, filled, late }) => ({
+                key: c.id,
+                bg: late ? "var(--crit-soft)" : undefined,
+                title: c.label,
+                sub: [findSub(c.cat)?.name, c.due ? `dia ${c.due}` : "variável", _fBRL(filled && c.actual != null ? c.actual : (c.expected || 0))].filter(Boolean).join(" · "),
+                valueSub: <CkPill tone={cs.tone} dot>{cs.label}</CkPill>,
+                actions: filled ? [] : [{ label: "Lançar", onClick: () => setFillItem(c) }],
+              }))} />
+          </MobileScroll>
+        );
+      })() : (
+        <MobileScroll style={{ padding: "0 0 16px" }}>
+          {window.Conciliacao ? <window.Conciliacao period={period} mobile /> : null}
         </MobileScroll>
       )}
 
@@ -327,6 +315,62 @@ function MobileFinance() {
         </BottomSheet>
       )}
     </MobilePage>
+  );
+}
+
+// Visão geral no celular · despesas do mês, a pagar em 7 dias e a receber (em breve).
+function FinanceMobileOverview({ ov, onFill, onEditEntry }) {
+  const card = { background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 14, overflow: "hidden" };
+  const h2 = { margin: 0, padding: "18px 2px 8px", display: "flex", fontSize: 13, fontWeight: 600, color: "var(--fg-2)" };
+  return (
+    <>
+      <section style={{ ...card, marginTop: 4, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 10 }}>
+        <h2 style={{ margin: 0, fontSize: 12.5, fontWeight: 500, color: "var(--fg-3)" }}>Despesas do mês · {ov.count} lançamentos</h2>
+        <span className="tnum" style={{ marginTop: -6, fontSize: 30, fontWeight: 600, letterSpacing: "-0.03em", color: "var(--fg-0)" }}>{_fBRL(ov.total).replace(/,\d\d$/, "")}</span>
+        {[["Pagas", ov.paidT, "var(--ok)"], ["Agendadas", ov.schedT, "var(--info)"], ["Pendentes", ov.pendT, "var(--warn)"]].map(([l, v, c]) => (
+          <div key={l} style={{ display: "flex", justifyContent: "space-between", fontSize: 14 }}>
+            <span style={{ color: "var(--fg-2)", display: "inline-flex", alignItems: "center", gap: 8 }}><span style={{ width: 8, height: 8, borderRadius: "50%", background: c }} />{l}</span>
+            <span className="tnum" style={{ fontWeight: 600 }}>{_fBRL(v)}</span>
+          </div>
+        ))}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 14 }}>
+          <span style={{ color: "var(--fg-2)" }}>Saldo bancário</span><CkPill tone="neutral">em breve</CkPill>
+        </div>
+        {ov.overdueN > 0 && (
+          <div style={{ padding: "10px 12px", borderRadius: 10, background: "var(--crit-soft)", color: "var(--crit)", fontSize: 13, lineHeight: 1.45 }}>
+            {ov.overdueN} {ov.overdueN === 1 ? "conta do mês venceu" : "contas do mês venceram"} sem lançamento.
+          </div>
+        )}
+      </section>
+
+      <h2 style={h2}>A pagar · 7 dias<span style={{ flex: 1 }} /><span className="tnum">{_fBRL(ov.payT)}</span></h2>
+      <div style={card}>
+        {ov.payList.length === 0 && <div style={{ padding: 16, fontSize: 13, color: "var(--fg-3)" }}>Nada vencendo nos próximos 7 dias.</div>}
+        {ov.payList.map((r) => {
+          const b = window.financeDueBadge(r);
+          return (
+            <div key={r.kind + r.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderBottom: "1px solid var(--line-soft)" }}>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 14.5, fontWeight: 500 }}>{r.label}</span>
+                <span className="tnum" style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 2, fontSize: 12.5, color: "var(--fg-3)" }}><CkPill tone={b.tone}>{b.label}</CkPill>{r.cat}</span>
+              </span>
+              <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+                <span className="tnum" style={{ fontSize: 14.5, fontWeight: 600 }}>{r.value > 0 ? _fBRL(r.value) : "—"}</span>
+                <button type="button" onClick={() => r.kind === "bill" ? onFill(r.item) : onEditEntry(r.entry)}
+                  style={{ height: 44, padding: "0 16px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)", fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>
+                  {r.kind === "bill" ? "Lançar" : "Abrir"}
+                </button>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      <h2 style={h2}>A receber · 7 dias<span style={{ flex: 1 }} /><CkPill tone="neutral">em breve</CkPill></h2>
+      <div style={{ ...card, padding: "12px 16px", fontSize: 13, color: "var(--fg-2)", lineHeight: 1.5 }}>
+        Repasses dos canais e recebíveis de cartão aparecem aqui quando a integração bancária estiver ativa.
+      </div>
+    </>
   );
 }
 

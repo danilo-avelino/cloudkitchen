@@ -1,11 +1,7 @@
 // page-mobile-dashboard.jsx — Dashboard no celular (≤480px). Tela dedicada dentro
-// do MobileApp. Reaproveita 100% a lógica de negócio do desktop (computeKpi,
-// computeDashboardMetrics, dashPeriodRange e os cards CMV/Ranking/Alertas/etc.,
-// todos expostos por page-dashboard.jsx) — o fork é só de layout/interação.
-//
-// KPIs viram um StatStrip horizontal; os cards do desktop empilham em coluna única.
-
-const _dBRL = (v) => "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { maximumFractionDigits: 0 });
+// do MobileApp. Reaproveita a lógica e os blocos do desktop (computeDashHealth,
+// computeOpBreakdown, DashHealthCard, DashOpsCard etc., expostos por page-dashboard.jsx)
+// em modo `compact`, empilhados em coluna única.
 
 // Totais de entradas/saídas de estoque no período (R$) — mesma fórmula do desktop.
 function _mDashFlows(movements = []) {
@@ -22,10 +18,6 @@ function _mDashFlows(movements = []) {
   return { entradas, saidas };
 }
 
-const _M_PERIOD_LABEL = {
-  "1d": "Hoje", "yesterday": "Ontem", "7d": "Últimos 7 dias",
-  "30d": "Últimos 30 dias", "mtd": "Mês atual", "lastmonth": "Mês passado",
-};
 const _M_PERIOD_OPTS = [
   { id: "1d", label: "Hoje" },
   { id: "yesterday", label: "Ontem" },
@@ -147,10 +139,18 @@ function MobileDashboard({ scope = "all", setPage }) {
   }, [dbStatus.isOnline, tenantId, period, scope]);
 
   const dbOnline = !!dbStatus.isOnline;
-  const periodLabel = _M_PERIOD_LABEL[period] || period;
+  const go = (p) => setPage?.(p);
 
-  const k = useMemo(() => window.computeKpi(scope, dbData, period), [scope, dbData, period]);
-  const kk = k[scope] || k.all;
+  // Mesmos números do desktop · série anual (projeção/mês a mês), CMV por operação e saúde financeira
+  const yearData = window.useRevenueYearRows();
+  const opRows = useMemo(
+    () => window.computeOpBreakdown(dbData.cmvDaily, dbData.periodMovements, dbData.sharedSplits),
+    [dbData.cmvDaily, dbData.periodMovements, dbData.sharedSplits],
+  );
+  const health = useMemo(
+    () => window.computeDashHealth(scope, period, dbData, opRows, yearData.rows),
+    [scope, period, dbData, opRows, yearData.rows],
+  );
   const metrics = useMemo(() => window.computeDashboardMetrics(scope, period, dbData, dbOnline), [scope, period, dbData, dbOnline]);
   const flows = useMemo(() => _mDashFlows(dbData.periodMovements), [dbData.periodMovements]);
   const comprasMes = useMemo(() => window.computeComprasMes(dbData), [dbData.dreCategories, dbData.dreSubcategories, dbData.financeEntries]);
@@ -163,68 +163,34 @@ function MobileDashboard({ scope = "all", setPage }) {
     : (isConsolidated ? feesData.total : (feesData.byOperation?.[scope] || { clientCollected: 0, deliverymanPaid: 0, storeDiscount: 0, ifoodDiscount: 0 }));
   const hasFees = !!feesData && ((Number(feesData.total?.clientCollected) || 0) + (Number(feesData.total?.deliverymanPaid) || 0)) > 0;
   const hasDiscounts = !!feesData && ((Number(feesData.total?.storeDiscount) || 0) + (Number(feesData.total?.ifoodDiscount) || 0)) > 0;
-
   const dt = deliveryTimes;
   const hasDeliveryTimes = !!dt && (Number(dt.orders) || 0) > 0;
-  const fmtDur = window.fmtDeliverDur;
-  const timeStats = hasDeliveryTimes ? [
-    { label: "Tempo de preparo", value: fmtDur(dt.avgPrep),    sub: periodLabel.toLowerCase(), onClick: () => setPage?.("delivery") },
-    { label: "Tempo de coleta",  value: fmtDur(dt.avgCollect), sub: periodLabel.toLowerCase(), onClick: () => setPage?.("delivery") },
-    { label: "Tempo de entrega", value: fmtDur(dt.avgDeliver), sub: periodLabel.toLowerCase(), onClick: () => setPage?.("delivery") },
-    { label: "Tempo total",      value: fmtDur(dt.avgTotal),   sub: `${(Number(dt.orders) || 0).toLocaleString("pt-BR")} pedidos`, onClick: () => setPage?.("delivery") },
-  ] : [];
-
-  const stats = [
-    { label: `Faturamento`, value: kk.revenue.v, sub: periodLabel.toLowerCase(), onClick: () => setPage?.("revenue") },
-    { label: "CMV do estoque", value: kk.cmv.v, sub: kk.cmv.sub, onClick: () => setPage?.("cmv") },
-    { label: "Valor em estoque", value: kk.stockValue.v, sub: kk.stockValue.d, onClick: () => setPage?.("stock") },
-    { label: "Compras do mês", value: `R$ ${(comprasMes / 1000).toFixed(1)}k`, sub: financeMonthLabel, onClick: () => setPage?.("finance") },
-    { label: "Entradas", value: _dBRL(flows.entradas), tone: "in", sub: periodLabel.toLowerCase() },
-    { label: "Saídas", value: _dBRL(flows.saidas), tone: "out", sub: periodLabel.toLowerCase() },
-    { label: "Precisão de estoque", value: metrics.inv.accuracy != null ? `${metrics.inv.accuracy.toFixed(0)}%` : "—", sub: metrics.inv.lastDate ? `últ. ${metrics.inv.lastDate}` : "sem inventários", onClick: () => setPage?.("stock") },
-  ];
 
   return (
     <MobilePage>
       <SegTabs value={period} onChange={setPeriod} options={_M_PERIOD_OPTS} />
-      <MobileScroll style={{ padding: "4px 0 20px", overflowX: "hidden" }}>
+      <MobileScroll style={{ padding: "4px 0 24px", overflowX: "hidden" }}>
         {pageLoading ? (
           <div style={{ padding: 48, textAlign: "center", color: "var(--fg-3)", fontSize: 13 }}>Carregando dashboard…</div>
         ) : (
-          <>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, padding: "10px 14px 4px" }}>
-              {stats.map((s, i) => <_DashTile key={i} stat={s} />)}
-              {timeStats.map((s, i) => <_DashTile key={`t${i}`} stat={s} />)}
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 14, padding: "8px 14px 0", minWidth: 0 }}>
-              <window.RevenueMonthlyCard compact />
-              {hasFees && window.DeliveryFeesBox && <window.DeliveryFeesBox fees={feesForScope} />}
-              {hasDiscounts && window.DeliveryDiscountsBox && <window.DeliveryDiscountsBox fees={feesForScope} />}
-              <window.CmvByOpCard setPage={setPage} cmvDaily={dbData.cmvDaily} movements={dbData.periodMovements} sharedSplits={dbData.sharedSplits} dbOnline={dbOnline} periodLabel={periodLabel} />
-              <window.RankingCard cmvDaily={dbData.cmvDaily} movements={dbData.periodMovements} sharedSplits={dbData.sharedSplits} dbOnline={dbOnline} />
-              <window.StockByCategoryCard compact stock={dbData.stock} onClick={() => setPage?.("stock")} />
-              <window.MonthlyConsumptionCard compact />
-            </div>
-          </>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: "12px 12px 0", minWidth: 0 }}>
+            <window.DashHealthCard compact h={health} period={period} scope={scope} loading={false}
+              yearRows={yearData.rows} yearLoading={yearData.loading} onOpen={go} />
+            <window.DashOpsCard compact rows={opRows} dbOnline={dbOnline} onOpenCmv={() => go("cmv")} />
+            {/* Valor/entradas/saídas abrem o Estoque: os modais de histórico são de desktop */}
+            <window.DashStockCard compact stock={dbData.stock || []} flows={flows} comprasMes={comprasMes}
+              financeMonthLabel={financeMonthLabel} inv={metrics.inv} alerts={metrics.alerts}
+              onOpen={go} onOpenTop={() => go("stock")} onOpenFlow={() => go("stock")} />
+            {(hasDeliveryTimes || hasFees || hasDiscounts) && (
+              <window.DashLogisticsCard compact dt={dt} fees={feesForScope} onOpenTimes={() => go("delivery")} onOpen={go} />
+            )}
+            <window.RevenueMonthlyCard compact data={yearData} />
+            <window.MonthlyConsumptionCard compact />
+            <window.StockByCategoryCard compact stock={dbData.stock || []} onClick={() => go("stock")} />
+          </div>
         )}
       </MobileScroll>
     </MobilePage>
-  );
-}
-
-// KPI em tile (grid 2 colunas) — não rola lateralmente.
-function _DashTile({ stat }) {
-  const color = stat.tone === "crit" ? "var(--crit)" : stat.tone === "warn" ? "var(--warn)"
-    : stat.tone === "ok" ? "var(--ok)" : stat.tone === "in" ? "var(--ok)" : stat.tone === "out" ? "var(--crit)" : "var(--fg-0)";
-  return (
-    <button onClick={stat.onClick} disabled={!stat.onClick} style={{
-      minWidth: 0, textAlign: "left", padding: "12px", borderRadius: 10,
-      background: "var(--bg-2)", border: "1px solid var(--line)", cursor: stat.onClick ? "pointer" : "default",
-    }}>
-      <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{stat.label}</div>
-      <div style={{ fontSize: 19, fontWeight: 700, marginTop: 4, color, letterSpacing: "-0.01em", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{stat.value}</div>
-      {stat.sub && <div style={{ fontSize: 10.5, color: "var(--fg-3)", marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{stat.sub}</div>}
-    </button>
   );
 }
 

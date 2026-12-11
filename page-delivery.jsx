@@ -54,6 +54,7 @@ function _dCsvCell(v) { const s = String(v == null ? "" : v); return /[";\n]/.te
 function _dCsvNum(v, dec = 2) { return (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: dec, maximumFractionDigits: dec, useGrouping: false }); }
 // % de atraso (0–100) → cor de severidade
 function _lateColor(pct) { const n = Number(pct) || 0; return n >= 40 ? "var(--crit)" : n >= 20 ? "var(--warn)" : "var(--fg-1)"; }
+function _lateTone(pct) { const n = Number(pct) || 0; return n >= 40 ? "crit" : n >= 20 ? "warn" : undefined; }
 
 const _DELIV_PERIODS = [
   { id: "7d",  label: "7 dias",  days: 7 },
@@ -185,12 +186,12 @@ function StackedAreaChart({ days }) {
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--fg-2)" }}>
                     <span style={{ width: 8, height: 8, borderRadius: 2, background: l.color }} />{l.label}
                   </span>
-                  <span style={{ fontFamily: "var(--mono)", color: "var(--fg-1)" }}>{_fmtDur(hd[l.key])}</span>
+                  <span style={{ fontVariantNumeric: "tabular-nums", color: "var(--fg-1)" }}>{_fmtDur(hd[l.key])}</span>
                 </div>
               ))}
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, fontSize: 11.5, marginTop: 5, paddingTop: 5, borderTop: "1px solid var(--line)" }}>
                 <span style={{ color: "var(--fg-2)", fontWeight: 500 }}>Total</span>
-                <span style={{ fontFamily: "var(--mono)", color: "var(--accent-bright)", fontWeight: 600 }}>{_fmtDur(hd.total)}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums", color: "var(--accent-bright)", fontWeight: 600 }}>{_fmtDur(hd.total)}</span>
               </div>
             </>
           )}
@@ -214,12 +215,12 @@ function DayCard({ d, rank, tone }) {
     <div className="card"><div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <span style={{ fontWeight: 500 }}>{d.label} <span style={{ color: "var(--fg-3)", fontWeight: 400, fontSize: 11.5 }}>{_weekday(d.day)}</span></span>
-        <span style={{ fontSize: 10.5, fontFamily: "var(--mono)", color: "var(--fg-3)" }}>#{rank} · {d.orders} ped.</span>
+        <span style={{ fontSize: 10.5, fontVariantNumeric: "tabular-nums", color: "var(--fg-3)" }}>#{rank} · {d.orders} ped.</span>
       </div>
-      <div style={{ fontSize: 19, fontWeight: 500, fontFamily: "var(--mono)", color: col }}>{_fmtDur(d.total)}</div>
+      <div style={{ fontSize: 19, fontWeight: 500, fontVariantNumeric: "tabular-nums", color: col }}>{_fmtDur(d.total)}</div>
       <div style={{ display: "flex", flexDirection: "column", gap: 2, marginTop: 2 }}>
         {_LAYERS.map((l) => (
-          <div key={l.key} style={{ fontSize: 12, fontFamily: "var(--mono)" }}>
+          <div key={l.key} style={{ fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
             <span style={{ color: "var(--fg-3)" }}>{l.label}: </span>
             <span style={{ color: l.color }}>{_fmtMS(d[l.key])}</span>
           </div>
@@ -232,8 +233,8 @@ function DayCard({ d, rank, tone }) {
 function MetricCell({ label, value, strong }) {
   return (
     <div>
-      <div style={{ fontSize: 10.5, color: "var(--fg-3)", textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 3 }}>{label}</div>
-      <div style={{ fontSize: strong ? 19 : 17, fontWeight: 500, color: strong ? "var(--accent-bright)" : "var(--fg-0)", fontFamily: "var(--mono)" }}>{value}</div>
+      <div style={{ fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.06em", marginBottom: 3 }}>{label}</div>
+      <div style={{ fontSize: strong ? 19 : 17, fontWeight: 500, color: strong ? "var(--accent-bright)" : "var(--fg-0)", fontVariantNumeric: "tabular-nums" }}>{value}</div>
     </div>
   );
 }
@@ -242,8 +243,8 @@ function MetricCell({ label, value, strong }) {
 function StatBox({ label, value, hint }) {
   return (
     <div className="card"><div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-      <div style={{ fontSize: 10.5, color: "var(--fg-3)", textTransform: "uppercase", letterSpacing: "0.06em" }}>{label}</div>
-      <div style={{ fontSize: 24, fontWeight: 500, fontFamily: "var(--mono)", color: "var(--fg-0)" }}>{value}</div>
+      <div style={{ fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.06em" }}>{label}</div>
+      <div style={{ fontSize: 24, fontWeight: 500, fontVariantNumeric: "tabular-nums", color: "var(--fg-0)" }}>{value}</div>
       {hint && <div style={{ fontSize: 11, color: "var(--fg-3)" }}>{hint}</div>}
     </div></div>
   );
@@ -260,12 +261,12 @@ function FeesBox({ fees }) {
   const Row = ({ label, value, color }) => (
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, fontSize: 12.5 }}>
       <span style={{ color: "var(--fg-2)" }}>{label}</span>
-      <span style={{ fontFamily: "var(--mono)", color }}>{value}</span>
+      <span style={{ fontVariantNumeric: "tabular-nums", color }}>{value}</span>
     </div>
   );
   return (
     <div className="card"><div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <div style={{ fontSize: 10.5, color: "var(--fg-3)", textTransform: "uppercase", letterSpacing: "0.06em" }}>Arrecadação de taxas</div>
+      <div style={{ fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.06em" }}>Arrecadação de taxas</div>
       {!has ? (
         <div style={{ fontSize: 12, color: "var(--fg-3)", lineHeight: 1.5 }}>Sem dados de taxas no período.</div>
       ) : (
@@ -290,12 +291,12 @@ function DiscountsBox({ fees }) {
   const Row = ({ label, value, color }) => (
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, fontSize: 12.5 }}>
       <span style={{ color: "var(--fg-2)" }}>{label}</span>
-      <span style={{ fontFamily: "var(--mono)", color }}>{value}</span>
+      <span style={{ fontVariantNumeric: "tabular-nums", color }}>{value}</span>
     </div>
   );
   return (
     <div className="card"><div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <div style={{ fontSize: 10.5, color: "var(--fg-3)", textTransform: "uppercase", letterSpacing: "0.06em" }}>Investimento em descontos</div>
+      <div style={{ fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.06em" }}>Investimento em descontos</div>
       {!has ? (
         <div style={{ fontSize: 12, color: "var(--fg-3)", lineHeight: 1.5 }}>Sem dados de desconto no período.</div>
       ) : (
@@ -411,34 +412,18 @@ function DeliveryShiftsConfig({ tid, shifts, onChanged }) {
 
 // --------------------------- bairros/raios ---------------------------
 // barra horizontal de participação dentro da célula
-function BrShareBar({ pct, color }) {
-  return (
-    <div style={{ height: 6, borderRadius: 3, background: "var(--line)", overflow: "hidden" }}>
-      <div style={{ width: `${Math.max(2, Math.min(100, (Number(pct) || 0) * 100))}%`, height: "100%", background: color || "var(--accent-bright)", borderRadius: 3 }} />
-    </div>
-  );
-}
-function BrKpi({ label, value, color }) {
-  return (
-    <div>
-      <div style={{ fontSize: 10.5, color: "var(--fg-3)", textTransform: "uppercase", letterSpacing: "0.06em" }}>{label}</div>
-      <div style={{ fontSize: 18, fontWeight: 500, fontFamily: "var(--mono)", color: color || "var(--fg-0)" }}>{value}</div>
-    </div>
-  );
-}
-
 // cabeçalho clicável p/ ordenar o ranking de entregadores (desc → asc → desc…)
 function _dmSortVal(d, key) { return key === "name" ? (d.name || "") : (Number(d[key]) || 0); }
-function DmTh({ label, sortKey, sort, onSort, width, align }) {
+function DmSortLabel({ label, sortKey, sort, onSort }) {
   const active = sort.key === sortKey;
   return (
-    <th onClick={() => onSort(sortKey)} title="Ordenar"
-        style={{ width, textAlign: align || "left", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}>
+    <button type="button" onClick={() => onSort(sortKey)} title="Ordenar"
+      style={{ background: "none", border: 0, padding: 0, font: "inherit", color: active ? "var(--fg-0)" : "inherit", cursor: "pointer", whiteSpace: "nowrap" }}>
       {label}
       <span style={{ marginLeft: 4, fontSize: 9, color: active ? "var(--accent-bright)" : "var(--fg-3)", opacity: active ? 1 : 0.4 }}>
         {active ? (sort.dir === "desc" ? "▼" : "▲") : "▼"}
       </span>
-    </th>
+    </button>
   );
 }
 
@@ -660,57 +645,38 @@ function DeliveryTimes({ scope }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div style={{ padding: "20px 28px 0" }}>
-        <div className="h-eyebrow" style={{ marginBottom: 6 }}>Operação · Delivery</div>
-        <h1 className="h-title">Logística</h1>
+      <CkPageHead
+        eyebrow="Operação · Delivery"
+        title="Logística"
+        actions={view !== "turnos" && <>
+          {busy && <span style={{ fontSize: 12, color: "var(--fg-3)" }}>atualizando…</span>}
+          <CkSeg options={_DELIV_PERIODS} value={period} onChange={setPeriod} ariaLabel="Período" />
+        </>}
+      />
+      <CkTabs value={view} onChange={setView} tabs={_DELIV_VIEWS} />
 
-        {/* sub-abas */}
-        <div style={{ display: "flex", gap: 2, borderBottom: "1px solid var(--line)", marginTop: 14 }}>
-          {_DELIV_VIEWS.map((v) => (
-            <button key={v.id} onClick={() => setView(v.id)}
-              style={{
-                background: "none", border: "none", cursor: "pointer",
-                padding: "8px 14px", fontSize: 13, marginBottom: -1,
-                color: view === v.id ? "var(--fg-0)" : "var(--fg-3)",
-                fontWeight: view === v.id ? 600 : 400,
-                borderBottom: view === v.id ? "2px solid var(--accent-bright)" : "2px solid transparent",
-              }}>{v.label}</button>
-          ))}
+      {/* filtros (Tempos, Bairros e Raios) */}
+      {(view === "tempos" || view === "bairros" || view === "raios") && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "14px 32px 0", flexWrap: "wrap" }}>
+          <select className="input" style={{ width: 200 }} value={opFilter} onChange={(e) => setOpFilter(e.target.value)}>
+            <option value="all">Todas as operações</option>
+            {ops.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+          </select>
+          {view === "tempos" && (
+            <select className="input" style={{ width: 220 }} value={shiftFilter} onChange={(e) => setShiftFilter(e.target.value)}>
+              <option value="all">Todos os turnos</option>
+              {shifts.map((s) => <option key={s.id} value={s.id}>{s.name} ({_hm(s.start_time)}–{_hm(s.end_time)})</option>)}
+            </select>
+          )}
+          {view === "bairros" && (
+            <button className="btn" data-size="sm" onClick={exportHoods} disabled={exporting || hoods.length === 0}>
+              {exporting ? "Exportando…" : "Exportar"}
+            </button>
+          )}
         </div>
+      )}
 
-        {/* controles (não em Turnos) */}
-        {view !== "turnos" && (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
-            {_DELIV_PERIODS.map((p) => (
-              <button key={p.id} className="btn" data-size="sm" data-variant={period === p.id ? "primary" : undefined}
-                      onClick={() => setPeriod(p.id)}>{p.label}</button>
-            ))}
-            {(view === "tempos" || view === "bairros" || view === "raios") && (
-              <>
-                <span style={{ width: 1, height: 18, background: "var(--line)", margin: "0 4px" }} />
-                <select className="input" style={{ width: 200 }} value={opFilter} onChange={(e) => setOpFilter(e.target.value)}>
-                  <option value="all">Todas as operações</option>
-                  {ops.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                </select>
-                {view === "tempos" && (
-                  <select className="input" style={{ width: 220 }} value={shiftFilter} onChange={(e) => setShiftFilter(e.target.value)}>
-                    <option value="all">Todos os turnos</option>
-                    {shifts.map((s) => <option key={s.id} value={s.id}>{s.name} ({_hm(s.start_time)}–{_hm(s.end_time)})</option>)}
-                  </select>
-                )}
-                {view === "bairros" && (
-                  <button className="btn" data-size="sm" onClick={exportHoods} disabled={exporting || hoods.length === 0}>
-                    {exporting ? "Exportando…" : "Exportar"}
-                  </button>
-                )}
-              </>
-            )}
-            {busy && <span style={{ fontSize: 11.5, color: "var(--fg-3)" }}>atualizando…</span>}
-          </div>
-        )}
-      </div>
-
-      <div style={{ flex: 1, overflow: "auto", padding: "20px 28px 32px", display: "flex", flexDirection: "column", gap: 18 }}>
+      <div style={{ flex: 1, overflow: "auto", padding: "20px 32px 32px", display: "flex", flexDirection: "column", gap: 18 }}>
 
         {/* ----------------------------- TEMPOS ---------------------------- */}
         {view === "tempos" && (
@@ -767,13 +733,13 @@ function DeliveryTimes({ scope }) {
                       <tbody>
                         {worstItems.map((w, i) => (
                           <tr key={(w.externalCode || w.name) + i}>
-                            <td style={{ fontFamily: "var(--mono)", color: "var(--fg-3)" }}>{i + 1}</td>
+                            <td style={{ fontVariantNumeric: "tabular-nums", color: "var(--fg-3)" }}>{i + 1}</td>
                             <td>
                               {w.name}
-                              {w.externalCode && <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", marginLeft: 6 }}>{w.externalCode}</span>}
+                              {w.externalCode && <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)", marginLeft: 6 }}>{w.externalCode}</span>}
                             </td>
-                            <td style={{ textAlign: "right", fontFamily: "var(--mono)" }}>{w.lateOrders}</td>
-                            <td style={{ textAlign: "right", fontFamily: "var(--mono)", color: "var(--crit)" }}>{_fmtDur(w.avgPrep)}</td>
+                            <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{w.lateOrders}</td>
+                            <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--crit)" }}>{_fmtDur(w.avgPrep)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -798,43 +764,34 @@ function DeliveryTimes({ scope }) {
                 <StatBox label="Entregadores" value={ranking.length.toLocaleString("pt-BR")} hint="ativos no período" />
               </div>
 
-              {ranking.length === 0 ? (
-                <div style={{ fontSize: 13, color: "var(--fg-3)", maxWidth: 620 }}>Sem entregas com entregador identificado no período.</div>
-              ) : (
-                <div>
-                  <div style={{ fontSize: 13, color: "var(--fg-0)", fontWeight: 500, marginBottom: 8 }}>
-                    Ranking de entregadores <span style={{ color: "var(--fg-3)", fontWeight: 400, fontSize: 11.5 }}>· todas as operações</span>
-                  </div>
-                  <div className="card">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th style={{ width: 44 }}>#</th>
-                          <DmTh label="Entregador"  sortKey="name"       sort={dmSort} onSort={sortDm} />
-                          <DmTh label="Entregas"    sortKey="deliveries" sort={dmSort} onSort={sortDm} width={100} align="right" />
-                          <DmTh label="Canceladas"  sortKey="canceled"   sort={dmSort} onSort={sortDm} width={110} align="right" />
-                          <DmTh label="Dias trab."  sortKey="daysWorked" sort={dmSort} onSort={sortDm} width={100} align="right" />
-                          <DmTh label="Valor pago"  sortKey="paid"       sort={dmSort} onSort={sortDm} width={130} align="right" />
-                          <DmTh label="Tempo médio" sortKey="avgDeliver" sort={dmSort} onSort={sortDm} width={130} align="right" />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {sortedRanking.map((d, i) => (
-                          <tr key={d.name + i}>
-                            <td style={{ fontFamily: "var(--mono)", color: "var(--fg-3)" }}>{i + 1}</td>
-                            <td>{d.name}</td>
-                            <td className="num" style={{ fontWeight: 600 }}>{_dNum(d.deliveries)}</td>
-                            <td className="num" style={{ color: Number(d.canceled) > 0 ? "var(--warn)" : "var(--fg-3)" }}>{_dNum(d.canceled)}</td>
-                            <td className="num">{_dNum(d.daysWorked)}</td>
-                            <td className="num" style={{ fontWeight: 600 }}>{_brl(d.paid)}</td>
-                            <td className="num">{_fmtDur(d.avgDeliver)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
+              <CkTableCard style={{ padding: 0 }}
+                title="Ranking de entregadores"
+                sub="Todas as operações · clique no cabeçalho para ordenar"
+                cols="44px minmax(0,2fr) 100px 110px 100px 130px 130px"
+                minWidth={760}
+                head={[
+                  { label: "#" },
+                  { label: <DmSortLabel label="Entregador" sortKey="name" sort={dmSort} onSort={sortDm} /> },
+                  { label: <DmSortLabel label="Entregas" sortKey="deliveries" sort={dmSort} onSort={sortDm} />, align: "right" },
+                  { label: <DmSortLabel label="Canceladas" sortKey="canceled" sort={dmSort} onSort={sortDm} />, align: "right" },
+                  { label: <DmSortLabel label="Dias trab." sortKey="daysWorked" sort={dmSort} onSort={sortDm} />, align: "right" },
+                  { label: <DmSortLabel label="Valor pago" sortKey="paid" sort={dmSort} onSort={sortDm} />, align: "right" },
+                  { label: <DmSortLabel label="Tempo médio" sortKey="avgDeliver" sort={dmSort} onSort={sortDm} />, align: "right" },
+                ]}
+                empty="Sem entregas com entregador identificado no período."
+                rows={sortedRanking.map((d, i) => ({
+                  key: d.name + i,
+                  cells: [
+                    <span className="tnum" style={{ color: "var(--fg-3)" }}>{i + 1}</span>,
+                    <span style={{ fontWeight: 600, color: "var(--fg-0)" }}>{d.name}</span>,
+                    <span className="tnum" style={{ fontWeight: 600 }}>{_dNum(d.deliveries)}</span>,
+                    <span className="tnum" style={{ color: Number(d.canceled) > 0 ? "var(--warn)" : "var(--fg-3)" }}>{_dNum(d.canceled)}</span>,
+                    <span className="tnum">{_dNum(d.daysWorked)}</span>,
+                    <span className="tnum" style={{ fontWeight: 600 }}>{_brl(d.paid)}</span>,
+                    <span className="tnum">{_fmtDur(d.avgDeliver)}</span>,
+                  ],
+                }))}
+              />
             </>
           )
         )}
@@ -848,56 +805,36 @@ function DeliveryTimes({ scope }) {
             </div>
           ) : (
             <>
-              <div style={{ display: "flex", gap: 28, flexWrap: "wrap" }}>
-                <BrKpi label="Bairros distintos" value={_dNum(hoods.length)} />
-                <BrKpi label="Pedidos" value={_dNum(hoodOrders)} />
-                <BrKpi label="Faturamento" value={_brl(hoodRevenue)} color="var(--accent-bright)" />
-                <BrKpi label="Ticket médio" value={_brl(hoodTicket)} />
-                <BrKpi label="% atrasadas" value={hoodLatePct == null ? "—" : _dPct(hoodLatePct)} color={hoodLatePct == null ? undefined : _lateColor(hoodLatePct * 100)} />
-              </div>
-              <div style={{ fontSize: 11.5, color: "var(--fg-3)" }}>
-                <b>% atrasadas</b> = entregas concluídas após o horário previsto pela plataforma (iFood).
-              </div>
-              <div className="card">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: 44 }}>#</th>
-                      <th>Bairro</th>
-                      <th style={{ width: 90, textAlign: "right" }}>Pedidos</th>
-                      <th style={{ width: 150 }}>% pedidos</th>
-                      <th style={{ width: 140, textAlign: "right" }}>Faturamento</th>
-                      <th style={{ width: 120, textAlign: "right" }}>Ticket médio</th>
-                      <th style={{ width: 110, textAlign: "right" }}>Dist. média</th>
-                      <th style={{ width: 100, textAlign: "right" }}>% atrasadas</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {hoods.map((r, i) => {
-                      const share = hoodOrders > 0 ? (Number(r.orders) || 0) / hoodOrders : 0;
-                      return (
-                        <tr key={r.neighborhood + i}>
-                          <td style={{ fontFamily: "var(--mono)", color: "var(--fg-3)" }}>{i + 1}</td>
-                          <td className="row-strong">{r.neighborhood}</td>
-                          <td className="num" style={{ fontWeight: 600 }}>{_dNum(r.orders)}</td>
-                          <td>
-                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                              <div style={{ flex: 1, minWidth: 50 }}><BrShareBar pct={share} /></div>
-                              <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--fg-2)", width: 44, textAlign: "right" }}>{_dPct(share)}</span>
-                            </div>
-                          </td>
-                          <td className="num" style={{ fontWeight: 700 }}>{_brl(r.revenue)}</td>
-                          <td className="num" style={{ fontWeight: 500 }}>{_brl(r.avg_ticket)}</td>
-                          <td className="num" style={{ fontWeight: 500 }}>{_dDist(r.avg_distance)}</td>
-                          <td className="num" style={{ fontWeight: 700, color: Number(r.measured) > 0 ? _lateColor(r.late_pct) : "var(--fg-3)" }}>
-                            {Number(r.measured) > 0 ? _dPct((Number(r.late_pct) || 0) / 100) : "—"}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <CkKpiRow style={{ padding: 0 }} items={[
+                { label: "Bairros distintos", value: _dNum(hoods.length) },
+                { label: "Pedidos", value: _dNum(hoodOrders) },
+                { label: "Faturamento", value: _brl(hoodRevenue) },
+                { label: "Ticket médio", value: _brl(hoodTicket) },
+                { label: "% atrasadas", value: hoodLatePct == null ? "—" : _dPct(hoodLatePct), sub: "após o horário previsto (iFood)", tone: hoodLatePct == null ? undefined : _lateTone(hoodLatePct * 100) },
+              ]} />
+              <CkTableCard style={{ padding: 0 }}
+                title="Pedidos por bairro"
+                sub="% atrasadas = entregas concluídas após o horário previsto pela plataforma (iFood)"
+                cols="44px minmax(0,1.6fr) 90px minmax(0,1.2fr) 130px 120px 110px 110px"
+                minWidth={900}
+                head={[{ label: "#" }, { label: "Bairro" }, { label: "Pedidos", align: "right" }, { label: "% pedidos", align: "right" }, { label: "Faturamento", align: "right" }, { label: "Ticket médio", align: "right" }, { label: "Dist. média", align: "right" }, { label: "% atrasadas", align: "right" }]}
+                rows={hoods.map((r, i) => {
+                  const share = hoodOrders > 0 ? (Number(r.orders) || 0) / hoodOrders : 0;
+                  return {
+                    key: r.neighborhood + i,
+                    cells: [
+                      <span className="tnum" style={{ color: "var(--fg-3)" }}>{i + 1}</span>,
+                      <span style={{ fontWeight: 600, color: "var(--fg-0)" }}>{r.neighborhood}</span>,
+                      <span className="tnum" style={{ fontWeight: 600 }}>{_dNum(r.orders)}</span>,
+                      <CkShare pct={share * 100} label={_dPct(share)} />,
+                      <span className="tnum" style={{ fontWeight: 600 }}>{_brl(r.revenue)}</span>,
+                      <span className="tnum">{_brl(r.avg_ticket)}</span>,
+                      <span className="tnum">{_dDist(r.avg_distance)}</span>,
+                      <span className="tnum" style={{ fontWeight: 600, color: Number(r.measured) > 0 ? _lateColor(r.late_pct) : "var(--fg-3)" }}>{Number(r.measured) > 0 ? _dPct((Number(r.late_pct) || 0) / 100) : "—"}</span>,
+                    ],
+                  };
+                })}
+              />
             </>
           )
         )}
@@ -916,57 +853,39 @@ function DeliveryTimes({ scope }) {
               </div>
             ) : (
               <>
-                <div style={{ display: "flex", gap: 28, flexWrap: "wrap" }}>
-                  <BrKpi label="Pedidos" value={_dNum(radOrders)} />
-                  <BrKpi label="Faturamento" value={_brl(radRevenue)} color="var(--accent-bright)" />
-                  <BrKpi label="Alcance médio" value={_dDist(radAvgDist)} />
-                  <BrKpi label="Raio com mais pedidos" value={radTop ? _raioLabel(Number(radTop.radius_km)) : "—"} />
-                  <BrKpi label="Até 3 km" value={radOrders > 0 ? _dPct(radWithin3 / radOrders) : "—"} />
-                  <BrKpi label="% atrasadas" value={radLatePct == null ? "—" : _dPct(radLatePct)} color={radLatePct == null ? undefined : _lateColor(radLatePct * 100)} />
-                </div>
-                <div className="card">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th style={{ width: 110 }}>Raio</th>
-                        <th style={{ width: 90, textAlign: "right" }}>Pedidos</th>
-                        <th style={{ width: 160 }}>% pedidos</th>
-                        <th style={{ width: 140, textAlign: "right" }}>Faturamento</th>
-                        <th style={{ width: 110, textAlign: "right" }}>Ticket médio</th>
-                        <th style={{ width: 120, textAlign: "right" }}>Taxa cliente</th>
-                        <th style={{ width: 130, textAlign: "right" }}>Taxa entregador</th>
-                        <th style={{ width: 110, textAlign: "right" }}>Saldo</th>
-                        <th style={{ width: 100, textAlign: "right" }}>% atrasadas</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {radii.map((r) => {
-                        const share = radOrders > 0 ? (Number(r.orders) || 0) / radOrders : 0;
-                        const saldo = (Number(r.avg_delivery_fee) || 0) - (Number(r.avg_deliveryman_fee) || 0);
-                        return (
-                          <tr key={r.radius_km}>
-                            <td className="row-strong" style={{ fontFamily: "var(--mono)" }}>{_raioLabel(Number(r.radius_km))}</td>
-                            <td className="num" style={{ fontWeight: 600 }}>{_dNum(r.orders)}</td>
-                            <td>
-                              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                                <div style={{ flex: 1, minWidth: 50 }}><BrShareBar pct={share} /></div>
-                                <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--fg-2)", width: 44, textAlign: "right" }}>{_dPct(share)}</span>
-                              </div>
-                            </td>
-                            <td className="num" style={{ fontWeight: 700 }}>{_brl(r.revenue)}</td>
-                            <td className="num" style={{ fontWeight: 500 }}>{_brl(r.avg_ticket)}</td>
-                            <td className="num" style={{ fontWeight: 500 }}>{_brl(r.avg_delivery_fee)}</td>
-                            <td className="num" style={{ fontWeight: 500 }}>{_brl(r.avg_deliveryman_fee)}</td>
-                            <td className="num" style={{ fontWeight: 700, color: saldo >= 0 ? "var(--ok)" : "var(--crit)" }}>{_brl(saldo)}</td>
-                            <td className="num" style={{ fontWeight: 700, color: Number(r.measured) > 0 ? _lateColor(r.late_pct) : "var(--fg-3)" }}>
-                              {Number(r.measured) > 0 ? _dPct((Number(r.late_pct) || 0) / 100) : "—"}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                <CkKpiRow style={{ padding: 0 }} items={[
+                  { label: "Pedidos", value: _dNum(radOrders) },
+                  { label: "Faturamento", value: _brl(radRevenue) },
+                  { label: "Alcance médio", value: _dDist(radAvgDist) },
+                  { label: "Raio com mais pedidos", value: radTop ? _raioLabel(Number(radTop.radius_km)) : "—" },
+                  { label: "Até 3 km", value: radOrders > 0 ? _dPct(radWithin3 / radOrders) : "—" },
+                  { label: "% atrasadas", value: radLatePct == null ? "—" : _dPct(radLatePct), tone: radLatePct == null ? undefined : _lateTone(radLatePct * 100) },
+                ]} />
+                <CkTableCard style={{ padding: 0 }}
+                  title="Pedidos por raio"
+                  sub="Saldo = taxa cobrada do cliente − taxa paga ao entregador"
+                  cols="100px 90px minmax(0,1.2fr) 130px 110px 110px 130px 110px 100px"
+                  minWidth={1000}
+                  head={[{ label: "Raio" }, { label: "Pedidos", align: "right" }, { label: "% pedidos", align: "right" }, { label: "Faturamento", align: "right" }, { label: "Ticket médio", align: "right" }, { label: "Taxa cliente", align: "right" }, { label: "Taxa entregador", align: "right" }, { label: "Saldo", align: "right" }, { label: "% atrasadas", align: "right" }]}
+                  rows={radii.map((r) => {
+                    const share = radOrders > 0 ? (Number(r.orders) || 0) / radOrders : 0;
+                    const saldo = (Number(r.avg_delivery_fee) || 0) - (Number(r.avg_deliveryman_fee) || 0);
+                    return {
+                      key: r.radius_km,
+                      cells: [
+                        <span className="tnum" style={{ fontWeight: 600, color: "var(--fg-0)" }}>{_raioLabel(Number(r.radius_km))}</span>,
+                        <span className="tnum" style={{ fontWeight: 600 }}>{_dNum(r.orders)}</span>,
+                        <CkShare pct={share * 100} label={_dPct(share)} />,
+                        <span className="tnum" style={{ fontWeight: 600 }}>{_brl(r.revenue)}</span>,
+                        <span className="tnum">{_brl(r.avg_ticket)}</span>,
+                        <span className="tnum">{_brl(r.avg_delivery_fee)}</span>,
+                        <span className="tnum">{_brl(r.avg_deliveryman_fee)}</span>,
+                        <span className="tnum" style={{ fontWeight: 600, color: saldo >= 0 ? "var(--ok)" : "var(--crit)" }}>{_brl(saldo)}</span>,
+                        <span className="tnum" style={{ fontWeight: 600, color: Number(r.measured) > 0 ? _lateColor(r.late_pct) : "var(--fg-3)" }}>{Number(r.measured) > 0 ? _dPct((Number(r.late_pct) || 0) / 100) : "—"}</span>,
+                      ],
+                    };
+                  })}
+                />
               </>
             )}
           </>

@@ -290,7 +290,7 @@ function matchMemory(tx, memory) {
 
 // ===================== Componente =====================
 
-function Conciliacao({ period }) {
+function Conciliacao({ period, mobile }) {
   const fmt = window.fmt, fmtDate = window.fmtDate;
   const dbStatus = window.useDbStatus?.() || { isOnline: false, state: "offline" };
 
@@ -426,7 +426,10 @@ function Conciliacao({ period }) {
 
   const visible = useMemo(() => {
     let list;
-    if (filter === "pending") list = txView.filter((t) => !t.resolved && t.state !== "ignored");
+    const open = (t) => !t.resolved && t.state !== "ignored";
+    if (filter === "pending") list = txView.filter(open);
+    else if (filter === "sug") list = txView.filter((t) => open(t) && t.top);
+    else if (filter === "none") list = txView.filter((t) => open(t) && !t.top && t.direction === "debit");
     else if (filter === "resolved") list = txView.filter((t) => t.resolved);
     else if (filter === "ignored") list = txView.filter((t) => t.state === "ignored");
     else list = txView;
@@ -616,137 +619,9 @@ function Conciliacao({ period }) {
     ignored: txView.filter((t) => t.state === "ignored").length,
   };
 
-  return (
-    <div style={{ padding: "20px 28px 32px", display: "flex", flexDirection: "column", gap: 16 }}>
-      {/* Barra de ações */}
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-        <select className="select" value={accountId || ""} onChange={(e) => setAccountId(e.target.value || null)}
-                style={{ minWidth: 180 }}>
-          {accounts.length === 0 && <option value="">Nenhuma conta</option>}
-          {accounts.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
-        </select>
-        <input ref={fileRef} type="file" accept=".ofx,.csv,.txt" style={{ display: "none" }} onChange={onFile} />
-        <button className="btn" data-variant="primary" data-size="sm" disabled={importing}
-                onClick={() => fileRef.current?.click()}>
-          <I.Plus size={13} />{importing ? "Importando…" : "Importar extrato (OFX/CSV)"}
-        </button>
-        <button className="btn" data-size="sm" onClick={onStoneSync}
-                title="Open banking Stone — em breve">
-          Sincronizar Stone
-          <span style={{ marginLeft: 6, fontFamily: "var(--mono)", fontSize: 9, padding: "1px 5px", borderRadius: 99,
-                         background: "rgba(194,132,58,0.14)", color: "var(--warn)", border: "1px solid rgba(194,132,58,0.3)",
-                         letterSpacing: "0.04em", textTransform: "uppercase" }}>em breve</span>
-        </button>
-        <span style={{ flex: 1 }} />
-        <button className="btn" data-size="sm" disabled={syncing}
-                onClick={syncEntries}
-                title="Atualiza os candidatos com lançamentos criados após o upload do extrato">
-          <span style={{ fontSize: 13, lineHeight: 1, display: "inline-block" }}>↻</span>
-          {syncing ? "Sincronizando…" : "Sincronizar novos lançamentos"}
-        </button>
-        <button className="btn" data-size="sm" disabled={busy || pendingTxs.length === 0}
-                onClick={() => setConfirmClear(true)}
-                title="Excluir todas as transações pendentes deste período"
-                style={{ color: pendingTxs.length > 0 ? "var(--crit)" : undefined }}>
-          <I.Trash size={12} />Limpar conciliações pendentes
-        </button>
-      </div>
-
-      {/* Cobertura da DRE */}
-      <div className="card" style={{ background: "linear-gradient(180deg, rgba(45,140,102,0.04), transparent 80%)" }}>
-        <div className="card-body" style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 20, alignItems: "center" }}>
-          <div>
-            <div className="h-eyebrow" style={{ marginBottom: 8 }}>
-              Cobertura da DRE · {period.replace("-", "/")} · {coverage.doneCount} de {coverage.totalCount} saídas
-            </div>
-            <div style={{ height: 4, background: "var(--bg-3)", borderRadius: 2, overflow: "hidden", maxWidth: 480 }}>
-              <div style={{ height: "100%", width: `${coverage.pct}%`, background: "var(--accent-bright)", transition: "width 240ms ease-out" }} />
-            </div>
-            <div style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", marginTop: 8, letterSpacing: "0.04em" }}>
-              {coverage.pct.toFixed(0)}% das saídas conciliadas
-            </div>
-          </div>
-          <Stat label="Saídas conciliadas (R$)" value={fmt(coverage.covered)} />
-          <Stat label="Saídas pendentes (R$)" value={fmt(coverage.pending)} tone="warn" />
-        </div>
-      </div>
-
-      {/* Filtros + busca */}
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        {[["pending", "Não conciliadas"], ["resolved", "Conciliadas"], ["ignored", "Ignoradas"], ["all", "Todas"]].map(([id, label]) => {
-          const active = filter === id;
-          const c = id === "all" ? txView.length : counts[id];
-          return (
-            <button key={id} onClick={() => setFilter(id)} style={{
-              padding: "6px 12px", fontSize: 11.5,
-              background: active ? "var(--bg-3)" : "transparent",
-              border: `1px solid ${active ? "var(--line-strong)" : "var(--line)"}`,
-              color: active ? "var(--fg-0)" : "var(--fg-2)",
-              borderRadius: 4, cursor: "pointer", letterSpacing: "-0.005em",
-            }}>{label}<span style={{ fontFamily: "var(--mono)", color: "var(--fg-3)", marginLeft: 6, fontSize: 10 }}>{c ?? 0}</span></button>
-          );
-        })}
-        <span style={{ flex: 1 }} />
-        <select className="select" value={sortBy} onChange={(e) => setSortBy(e.target.value)}
-                title="Ordenar a lista" style={{ width: 200, fontSize: 12 }}>
-          <option value="suggested">Sugeridos primeiro</option>
-          <option value="value_desc">Valor · maior → menor</option>
-          <option value="value_asc">Valor · menor → maior</option>
-          <option value="name_asc">Descrição · A → Z</option>
-          <option value="name_desc">Descrição · Z → A</option>
-        </select>
-        <div style={{ position: "relative", width: 280, maxWidth: "40%" }}>
-          <I.Search size={12} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "var(--fg-3)", pointerEvents: "none" }} />
-          <input className="input" value={txSearch} onChange={(e) => setTxSearch(e.target.value)}
-                 placeholder="Buscar por descrição ou valor…"
-                 style={{ width: "100%", paddingLeft: 28, paddingRight: txSearch ? 26 : 10, fontSize: 12 }} />
-          {txSearch && (
-            <button onClick={() => setTxSearch("")} title="Limpar busca"
-                    style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)",
-                             background: "none", border: "none", color: "var(--fg-3)", cursor: "pointer",
-                             fontSize: 15, lineHeight: 1, padding: 2 }}>×</button>
-          )}
-        </div>
-      </div>
-
-      {/* Lista */}
-      {visible.length === 0 ? (
-        <div className="card" style={{ padding: "40px 24px", textAlign: "center" }}>
-          <div style={{ fontSize: 13.5, color: "var(--fg-1)", marginBottom: 6 }}>
-            {txs.length === 0 ? "Nenhuma transação importada neste período"
-              : txSearch.trim() ? `Nada encontrado para "${txSearch.trim()}"`
-              : "Nada neste filtro"}
-          </div>
-          <div style={{ fontSize: 12, color: "var(--fg-3)", maxWidth: 520, margin: "0 auto" }}>
-            Importe o extrato OFX/CSV da conta (Stone, Itaú, etc.) em <strong style={{ color: "var(--accent-bright)" }}>Importar extrato</strong>.
-            Cada débito é cruzado com seus lançamentos para fechar a DRE.
-          </div>
-        </div>
-      ) : (
-        <div className="card">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Data</th>
-                <th>Descrição (extrato)</th>
-                <th>D/C</th>
-                <th className="num">Valor</th>
-                <th>Sugestão / vínculo</th>
-                <th style={{ width: 230 }}></th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((t) => (
-                <TxRow key={t.id} t={t} fmt={fmt} fmtDate={fmtDate} subcategories={subcategories}
-                       onConciliar={() => setCompare({ tx: t, cand: t.top })}
-                       onPick={() => setPickerTx(t)} onAdd={() => setAddTx(t)}
-                       onIgnore={() => ignore(t)} onReopen={() => reopen(t)} busy={busy} />
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
+  function renderModals() {
+    return (
+      <>
       {/* Modal Conciliar · comparação lado a lado antes de confirmar */}
       {compare && compare.cand && (() => {
         // Próxima saída pendente com candidato (≠ atual e usando outro lançamento).
@@ -808,83 +683,178 @@ function Conciliacao({ period }) {
           onConfirm={clearPending}
         />
       )}
-    </div>
-  );
-}
+      </>
+    );
+  }
 
-function Stat({ label, value, tone }) {
-  return (
-    <div>
-      <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 4 }}>{label}</div>
-      <div style={{ fontSize: 16, color: tone === "warn" ? "var(--warn)" : "var(--fg-0)", letterSpacing: "-0.01em" }}>{value}</div>
-    </div>
-  );
-}
+  const openTx = txView.filter((t) => !t.resolved && t.state !== "ignored");
+  const sugCount = openTx.filter((t) => t.top).length;
+  const noneCount = openTx.filter((t) => !t.top && t.direction === "debit").length;
+  const accLabel = accounts.find((a) => a.id === accountId)?.label || "Extrato";
+  const [py, pm] = String(period).split("-");
+  const stOf = (t) => t.state === "ignored" ? { label: "Ignorada", tone: "neutral" }
+    : t.resolved ? { label: t.state === "created" ? "Criada" : "Casado", tone: "ok" }
+    : t.top ? { label: "Sugestão", tone: "info" }
+    : t.direction === "debit" ? { label: "Sem lançamento", tone: "warn" }
+    : { label: "Entrada", tone: "neutral" };
+  const linkCell = (t) => {
+    const isDebit = t.direction === "debit";
+    if (t.resolved) {
+      const l = t.links?.[0];
+      const e = l ? entries.find((x) => x.id === l.financeEntryId) : null;
+      return <CkCell2 main={e?.desc || (t.state === "created" ? "Lançamento criado" : "Lançamento vinculado")} sub={t.links?.length > 1 ? `${t.links.length} lançamentos` : ""} strong={false} />;
+    }
+    if (t.top) {
+      const sub = subcategories.find((x) => x.id === t.top.entry.cat);
+      const extra = [
+        `${(t.top.score * 100).toFixed(0)}% de confiança`,
+        t.top.signals?.includes("memória") ? "memória" : null,
+        (t.top.entry.comp || "").slice(0, 7) !== (t.date || "").slice(0, 7) ? `comp. ${fmtDate(t.top.entry.comp).slice(0, 5)}` : null,
+      ].filter(Boolean).join(" · ");
+      return <CkCell2 main={<CkDotName color={sub?.color} name={t.top.entry.desc} />} sub={extra} strong={false} />;
+    }
+    if (t.mem) return <span style={{ color: "var(--fg-3)" }}>memória: {t.mem.action === "ignore" ? "ignorar" : `classificar como ${t.mem.sampleLabel || "—"}`}</span>;
+    return <span style={{ color: "var(--fg-4)" }}>{isDebit ? "—" : "entrada (Faturamento)"}</span>;
+  };
+  const actCell = (t) => {
+    const isDebit = t.direction === "debit";
+    if (t.resolved || t.state === "ignored") {
+      return <button className="btn" data-variant="ghost" data-size="sm" disabled={busy} onClick={() => reopen(t)}>Reabrir</button>;
+    }
+    return (
+      <span style={{ display: "inline-flex", gap: 6, justifyContent: "flex-end", flexWrap: "wrap" }}>
+        {t.top && <button className="btn" data-variant="primary" data-size="sm" disabled={busy} onClick={() => setCompare({ tx: t, cand: t.top })} style={{ borderRadius: 8 }}>Casar</button>}
+        <button className="btn" data-size="sm" disabled={busy} onClick={() => setPickerTx(t)} style={{ borderRadius: 8 }}>{t.top ? "Outro" : "Buscar"}</button>
+        {isDebit && !t.top && <button className="btn" data-size="sm" disabled={busy} onClick={() => setAddTx(t)} style={{ borderRadius: 8 }}>Criar despesa</button>}
+        <button className="btn" data-variant="ghost" data-size="sm" disabled={busy} onClick={() => ignore(t)} title="Ignorar esta transação" style={{ padding: "3px 7px" }}><I.X size={12} /></button>
+      </span>
+    );
+  };
 
-function TxRow({ t, fmt, fmtDate, subcategories, onConciliar, onPick, onAdd, onIgnore, onReopen, busy }) {
-  const isDebit = t.direction === "debit";
-  const sub = t.top ? subcategories.find((s) => s.id === t.top.entry.cat) : null;
+  const kpiItems = [
+    { label: "Casados", value: String(counts.resolved), sub: `${coverage.pct.toFixed(0)}% das saídas · ${fmt(coverage.covered)}` },
+    { label: "Com sugestão", value: String(sugCount), sub: "confira e confirme", tone: sugCount ? "accent" : undefined },
+    { label: "Sem lançamento", value: String(noneCount), sub: "crie a despesa", tone: noneCount ? "warn" : undefined },
+    { label: "Stone", value: <CkPill tone="neutral">em breve</CkPill>, sub: "importação de recebíveis" },
+  ];
+  const segOpts = [
+    { id: "pending", label: "A conciliar", count: counts.pending },
+    { id: "sug", label: "Sugestão", count: sugCount },
+    { id: "none", label: "Sem lançamento", count: noneCount },
+    { id: "resolved", label: "Casados", count: counts.resolved },
+    { id: "ignored", label: "Ignoradas", count: counts.ignored },
+    { id: "all", label: "Todos" },
+  ];
+  const modals = renderModals();
+
+  // Celular: KPIs 2×2, chips e lista com as ações em botões de 44px.
+  if (mobile) {
+    return (
+      <div>
+        <CkMKpis items={kpiItems} />
+        <div style={{ display: "flex", gap: 8, padding: "12px 14px 0" }}>
+          <input ref={fileRef} type="file" accept=".ofx,.csv,.txt" style={{ display: "none" }} onChange={onFile} />
+          <button className="btn" data-variant="primary" disabled={importing} onClick={() => fileRef.current?.click()} style={{ flex: 1, height: 44, borderRadius: 10, justifyContent: "center" }}>
+            {importing ? "Importando…" : "Importar extrato"}
+          </button>
+          <button className="btn" disabled={syncing} onClick={syncEntries} style={{ height: 44, borderRadius: 10 }}>{syncing ? "Sincronizando…" : "↻ Sincronizar"}</button>
+        </div>
+        <CkMSearch value={txSearch} onChange={setTxSearch} placeholder="Buscar descrição ou valor" />
+        <CkMTitle>Saídas e entradas do extrato</CkMTitle>
+        <CkChips value={filter} onChange={setFilter} style={{ padding: "0 14px 10px", borderBottom: "none" }} tabs={segOpts} />
+        <CkMList
+          empty={txs.length === 0 ? "Nenhuma transação importada neste período." : "Nada neste filtro."}
+          rows={visible.map((t) => {
+            const isDebit = t.direction === "debit";
+            const st = stOf(t);
+            const open = !t.resolved && t.state !== "ignored";
+            const lanc = t.top ? t.top.entry.desc : t.resolved ? "vinculado" : "";
+            return {
+              key: t.id,
+              title: t.rawDesc || "—",
+              sub: [fmtDate(t.date).slice(0, 5), `${isDebit ? "−" : "+"}${fmt(t.amount)}`, lanc].filter(Boolean).join(" · "),
+              valueSub: <CkPill tone={st.tone} dot>{st.label}</CkPill>,
+              actions: !open ? [{ label: "Reabrir", onClick: () => reopen(t) }]
+                : t.top ? [{ label: "Casar", primary: true, onClick: () => setCompare({ tx: t, cand: t.top }) }, { label: "Outro", onClick: () => setPickerTx(t) }]
+                : isDebit ? [{ label: "Criar despesa", onClick: () => setAddTx(t) }, { label: "Buscar", onClick: () => setPickerTx(t) }]
+                : [{ label: "Ignorar", onClick: () => ignore(t) }],
+            };
+          })} />
+        {modals}
+      </div>
+    );
+  }
+
   return (
-    <tr>
-      <td className="mono" style={{ fontSize: 11.5, color: "var(--fg-1)" }}>{fmtDate(t.date)}</td>
-      <td className="row-strong" style={{ maxWidth: 320 }}>
-        <div style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.rawDesc || "—"}</div>
-        {(t.document || t.identifiers?.e2e_id) && (
-          <div style={{ fontSize: 10, color: "var(--fg-3)", fontFamily: "var(--mono)", marginTop: 2 }}>
-            {t.document ? `doc ${t.document}` : ""}{t.document && t.identifiers?.e2e_id ? " · " : ""}{t.identifiers?.e2e_id ? "PIX e2e" : ""}
-          </div>
-        )}
-      </td>
-      <td><span className="badge" data-tone={isDebit ? "crit" : "ok"}>{isDebit ? "Saída" : "Entrada"}</span></td>
-      <td className="num" style={{ color: isDebit ? "var(--fg-0)" : "var(--ok)" }}>{isDebit ? "−" : "+"}{fmt(t.amount)}</td>
-      <td style={{ fontSize: 11.5 }}>
-        {t.resolved ? (
-          <span className="badge" data-tone="ok">{t.state === "created" ? "Criada" : "Conciliada"}</span>
-        ) : t.top ? (
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "var(--fg-1)" }}>
-            <span style={{ width: 4, height: 4, borderRadius: 50, background: sub?.color || "#888" }} />
-            {t.top.entry.desc}
-            <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: t.top.score >= 0.85 ? "var(--ok)" : "var(--warn)" }}>
-              {(t.top.score * 100).toFixed(0)}%
-            </span>
-            {t.top.signals?.includes("memória") && (
-              <span title={`Já conciliado ${t.mem?.occurrences || 1}× com essa contraparte`}
-                    style={{ fontFamily: "var(--mono)", fontSize: 9, padding: "1px 5px", borderRadius: 99,
-                             background: "rgba(61,108,176,0.16)", color: "#7aa2e3", border: "1px solid rgba(61,108,176,0.35)",
-                             letterSpacing: "0.04em", textTransform: "uppercase" }}>memória</span>
-            )}
-            {(t.top.entry.comp || "").slice(0, 7) !== (t.date || "").slice(0, 7) && (
-              <span title="Lançamento de competência de mês anterior"
-                    style={{ fontFamily: "var(--mono)", fontSize: 9, padding: "1px 5px", borderRadius: 99,
-                             background: "var(--bg-3)", color: "var(--fg-3)", border: "1px solid var(--line)",
-                             letterSpacing: "0.04em" }}>comp. {fmtDate(t.top.entry.comp).slice(0, 5)}</span>
-            )}
-          </span>
-        ) : t.mem ? (
-          <span style={{ color: "var(--fg-3)", fontSize: 11 }}>memória: {t.mem.action === "ignore" ? "ignorar" : `classificar como ${t.mem.sampleLabel || "—"}`}</span>
-        ) : !isDebit ? (
-          <span style={{ color: "var(--fg-4)" }}>entrada (Faturamento)</span>
-        ) : (
-          <span style={{ color: "var(--fg-4)" }}>sem candidato</span>
-        )}
-      </td>
-      <td onClick={(e) => e.stopPropagation()}>
-        {t.resolved || t.state === "ignored" ? (
-          <button className="btn" data-variant="ghost" data-size="sm" disabled={busy} onClick={onReopen}>Reabrir</button>
-        ) : (
-          <div style={{ display: "inline-flex", gap: 4 }}>
-            {t.top && (
-              <button className="btn" data-variant="primary" data-size="sm" disabled={busy} onClick={onConciliar}>Conciliar</button>
-            )}
-            <button className="btn" data-size="sm" disabled={busy} onClick={onPick}>Buscar</button>
-            {isDebit && <button className="btn" data-size="sm" disabled={busy} onClick={onAdd}>+ Adicionar</button>}
-            <button className="btn" data-variant="ghost" data-size="sm" disabled={busy} onClick={onIgnore} title="Ignorar esta transação">
-              <I.X size={12} />
-            </button>
-          </div>
-        )}
-      </td>
-    </tr>
+    <div style={{ paddingBottom: 28 }}>
+      <CkKpiRow items={kpiItems} />
+
+      {/* Barra de ações */}
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "16px 32px 0" }}>
+        <select className="select" aria-label="Conta" value={accountId || ""} onChange={(e) => setAccountId(e.target.value || null)}
+                style={{ minWidth: 180, height: 36, borderRadius: 9 }}>
+          {accounts.length === 0 && <option value="">Nenhuma conta</option>}
+          {accounts.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+        </select>
+        <input ref={fileRef} type="file" accept=".ofx,.csv,.txt" style={{ display: "none" }} onChange={onFile} />
+        <button className="btn" data-variant="primary" disabled={importing} onClick={() => fileRef.current?.click()} style={{ height: 36, borderRadius: 9 }}>
+          <I.Plus size={13} />{importing ? "Importando…" : "Importar extrato (OFX/CSV)"}
+        </button>
+        <button className="btn" onClick={onStoneSync} title="Open banking Stone — em breve" style={{ height: 36, borderRadius: 9 }}>
+          Sincronizar Stone <CkPill tone="neutral">em breve</CkPill>
+        </button>
+        <span style={{ flex: 1 }} />
+        <button className="btn" disabled={syncing} onClick={syncEntries} style={{ height: 36, borderRadius: 9 }}
+                title="Atualiza os candidatos com lançamentos criados após o upload do extrato">
+          ↻ {syncing ? "Sincronizando…" : "Sincronizar novos lançamentos"}
+        </button>
+        <button className="btn" disabled={busy || pendingTxs.length === 0} onClick={() => setConfirmClear(true)}
+                title="Excluir todas as transações pendentes deste período"
+                style={{ height: 36, borderRadius: 9, color: pendingTxs.length > 0 ? "var(--crit)" : undefined }}>
+          <I.Trash size={12} />Limpar pendentes
+        </button>
+      </div>
+
+      <CkTableCard
+        title="Saídas e entradas do extrato"
+        sub={`${accLabel} · movimento de ${pm}/${py}`}
+        right={<>
+          <CkSeg ariaLabel="Situação" value={filter} onChange={setFilter} options={segOpts} />
+          <select className="select" aria-label="Ordenar" value={sortBy} onChange={(e) => setSortBy(e.target.value)} style={{ width: 180, height: 34, borderRadius: 9, fontSize: 12.5 }}>
+            <option value="suggested">Sugeridos primeiro</option>
+            <option value="value_desc">Valor · maior → menor</option>
+            <option value="value_asc">Valor · menor → maior</option>
+            <option value="name_asc">Descrição · A → Z</option>
+            <option value="name_desc">Descrição · Z → A</option>
+          </select>
+          <CkSearch value={txSearch} onChange={setTxSearch} placeholder="Buscar descrição ou valor" />
+        </>}
+        cols="80px minmax(0, 1.4fr) 120px minmax(0, 1.4fr) 130px 230px"
+        minWidth={1000}
+        head={[{ label: "Data" }, { label: "No extrato" }, { label: "Valor", align: "right" }, { label: "Lançamento" }, { label: "Situação" }, { label: "", align: "right" }]}
+        empty={txs.length === 0
+          ? "Nenhuma transação importada neste período. Importe o extrato OFX/CSV da conta para cruzar cada saída com seus lançamentos."
+          : txSearch.trim() ? `Nada encontrado para “${txSearch.trim()}”.` : "Nada neste filtro."}
+        rows={visible.map((t) => {
+          const isDebit = t.direction === "debit";
+          const st = stOf(t);
+          return {
+            key: t.id,
+            cells: [
+              <span className="tnum" style={{ color: "var(--fg-1)" }}>{fmtDate(t.date).slice(0, 5)}</span>,
+              <CkCell2 main={<span style={{ display: "block", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.rawDesc || "—"}</span>}
+                sub={[t.document ? `doc ${t.document}` : "", t.identifiers?.e2e_id ? "PIX" : ""].filter(Boolean).join(" · ")} />,
+              <span className="tnum" style={{ fontWeight: 600, color: isDebit ? "var(--fg-0)" : "var(--ok)" }}>{isDebit ? "−" : "+"}{fmt(t.amount)}</span>,
+              linkCell(t),
+              <CkPill tone={st.tone} dot>{st.label}</CkPill>,
+              actCell(t),
+            ],
+          };
+        })}
+      />
+
+      {modals}
+    </div>
   );
 }
 

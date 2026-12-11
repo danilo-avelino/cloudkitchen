@@ -45,7 +45,7 @@ function Requests({ scope }) {
   // que criou a requisição) pra exibição ao lado do solicitante digitado.
   const [memberNames, setMemberNames] = useState({});
   const [pageLoading, setPageLoading] = useState(true);
-  const [view, setView] = useState("kanban"); // kanban | list
+  const [view, setView] = useState("kanban"); // kanban | list | history
   const [creating, setCreating] = useState(false);
   const [editingReq, setEditingReq] = useState(null);
   const [printingReq, setPrintingReq] = useState(null);
@@ -513,34 +513,66 @@ function Requests({ scope }) {
     }
   };
 
+  const pendingCount = filtered.filter((r) => r.status === "pending").length;
+  // Contagem por coluna · mesmo critério do quadro (Entregue = só as de hoje)
+  const colCounts = (() => {
+    const todayStr = new Date().toDateString();
+    const out = {};
+    for (const col of cols) {
+      out[col.id] = filtered.filter((r) => {
+        if (r.status !== col.id) return false;
+        if (col.id !== "delivered") return true;
+        const t = r.deliveredAt || r.requestedAt;
+        return !!t && new Date(t).toDateString() === todayStr;
+      }).length + prodCards.filter((c) => c.status === col.id).length;
+    }
+    return out;
+  })();
+
   if (pageLoading) return <PageLoading label="Carregando requisições…" variant="cards" />;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div style={{ padding: "20px 28px 14px", display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
-        <div>
-          <div className="h-eyebrow" style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 10 }}>
-            {filtered.filter((r) => r.status === "pending").length} pendentes · {todayCount} hoje
+      <div style={{ padding: "28px 32px 16px", display: "flex", flexDirection: "column", gap: 16 }}>
+        <header style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: 16 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+            <span className="h-eyebrow">{pendingCount} {pendingCount === 1 ? "pendente" : "pendentes"} · {todayCount} hoje</span>
+            <h1 className="h-title" style={{ margin: 0 }}>Requisições</h1>
           </div>
-          <h1 className="h-title">Requisições</h1>
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <button className="btn" onClick={() => setShowHistory(true)} title="Requisições por mês × operação">
+              <I.Calendar size={14} />Resumo mensal
+            </button>
+            <button className="btn" data-variant="primary" onClick={() => setCreating(true)}>
+              <I.Plus size={14} />Nova requisição
+            </button>
+          </div>
+        </header>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
           <Tabs value={view} onChange={setView} options={[
-            { id: "kanban", label: "Kanban", count: 3 },
+            { id: "kanban", label: "Quadro" },
             { id: "list",   label: "Lista",  count: filtered.length },
+            { id: "history", label: "Histórico", count: filtered.filter((r) => r.status === "delivered").length },
           ]} />
-          <button className="btn" data-size="sm" onClick={() => setShowHistory(true)}>
-            <I.Calendar size={13} />Histórico
-          </button>
-          <button className="btn" data-variant="primary" data-size="sm" onClick={() => setCreating(true)}>
-            <I.Plus size={13} />Nova requisição
-          </button>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14, fontSize: 12.5, color: "var(--fg-2)" }}>
+            {cols.map((col) => (
+              <span key={col.id} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <span style={{ width: 8, height: 8, borderRadius: "50%", background: `var(--${col.tone})` }} />
+                <b className="tnum" style={{ fontWeight: 600, color: "var(--fg-0)" }}>{colCounts[col.id]}</b>
+                {col.id === "delivered" ? "entregues hoje" : col.id === "separated" ? (colCounts[col.id] === 1 ? "separada" : "separadas") : (colCounts[col.id] === 1 ? "pendente" : "pendentes")}
+              </span>
+            ))}
+          </div>
         </div>
       </div>
 
-      {view === "kanban" ? (
-        <div style={{ flex: 1, padding: "0 28px 24px", overflow: "auto" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12, height: "100%" }}>
+      {view === "history" ? (
+        <div style={{ flex: 1, overflow: "auto", paddingBottom: 28 }}>
+          <RequestsHistoryTable requests={filtered} memberNames={memberNames} onOpen={(r) => setEditingReq(r)} />
+        </div>
+      ) : view === "kanban" ? (
+        <div style={{ flex: 1, padding: "0 32px 28px", overflow: "auto" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(280px, 1fr))", gap: 14, height: "100%" }}>
             {cols.map((col) => {
               const todayStr = new Date().toDateString();
               const colItems = filtered.filter((r) => {
@@ -555,17 +587,17 @@ function Requests({ scope }) {
               });
               const colProd = prodCards.filter((c) => c.status === col.id);
               return (
-                <div key={col.id} style={{ display: "flex", flexDirection: "column", background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 4, overflow: "hidden", minHeight: 200 }}>
-                  <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--line-soft)", display: "flex", flexDirection: "column", gap: 4 }}>
+                <section key={col.id} aria-label={col.label} style={{ display: "flex", flexDirection: "column", background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: "var(--r-card)", overflow: "hidden", minHeight: 200 }}>
+                  <div style={{ padding: "14px 16px 12px", display: "flex", flexDirection: "column", gap: 2 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span className="badge" data-tone={col.tone}>{col.label}</span>
-                      <span style={{ flex: 1 }} />
-                      <span className="mono" style={{ fontSize: 11, color: "var(--fg-3)" }}>{colItems.length + colProd.length}</span>
+                      <span style={{ width: 8, height: 8, borderRadius: "50%", background: `var(--${col.tone})` }} />
+                      <h2 style={{ margin: 0, fontSize: 14.5, fontWeight: 600, letterSpacing: "-0.01em" }}>{col.label}</h2>
+                      <span className="tnum" style={{ fontSize: 12, fontWeight: 600, color: "var(--fg-2)", background: "var(--bg-3)", borderRadius: 999, padding: "1px 8px" }}>{colItems.length + colProd.length}</span>
                     </div>
-                    <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>{col.desc}</div>
+                    <div style={{ fontSize: 12.5, color: "var(--fg-3)", paddingLeft: 16 }}>{col.desc}</div>
                   </div>
-                  <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8, padding: 10, overflow: "auto" }} className="stagger">
-                    {colItems.length === 0 && colProd.length === 0 && <div style={{ fontSize: 11, color: "var(--fg-3)", textAlign: "center", padding: 20 }}>—</div>}
+                  <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, padding: "0 10px 12px", overflow: "auto" }} className="stagger">
+                    {colItems.length === 0 && colProd.length === 0 && <div style={{ fontSize: 12.5, color: "var(--fg-3)", textAlign: "center", padding: "28px 12px", border: "1px dashed var(--line-strong)", borderRadius: 12 }}>Nada aqui</div>}
                     {colProd.map((c) => (
                       <ProductionRequestCard
                         key={c.id}
@@ -595,13 +627,14 @@ function Requests({ scope }) {
                       />
                     ))}
                   </div>
-                </div>
+                </section>
               );
             })}
           </div>
         </div>
       ) : (
-        <div style={{ flex: 1, overflow: "auto" }}>
+        <div style={{ flex: 1, overflow: "auto", padding: "0 32px 28px" }}>
+          <div style={{ background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: "var(--r-card)", overflow: "hidden" }}>
           <table className="table">
             <thead>
               <tr>
@@ -627,17 +660,17 @@ function Requests({ scope }) {
                   <tr key={c.id}>
                     <td>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        <span style={{ width: 6, height: 6, borderRadius: 50, background: "var(--accent-bright)" }} />
-                        🏭 Produção
+                        <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--accent-bright)" }} />
+                        Produção
                       </span>
                     </td>
-                    <td className="dim mono" style={{ fontSize: 11 }}>{c.code}</td>
+                    <td className="dim tnum" style={{ fontSize: 12 }}>{c.code}</td>
                     <td className="num">{c.itemsCount}</td>
                     <td className="num">{c.total}</td>
                     <td className="dim" />
-                    <td className="dim mono" style={{ fontSize: 11 }} title={fmtReqStampTitle(c.requestedAt)}>{fmtReqStamp(c.requestedAt)}</td>
-                    <td className="dim mono" style={{ fontSize: 11 }} title={fmtReqStampTitle(c.separatedAt)}>{fmtReqStamp(c.separatedAt)}</td>
-                    <td className="dim mono" style={{ fontSize: 11 }} title={fmtReqStampTitle(c.deliveredAt)}>{fmtReqStamp(c.deliveredAt)}</td>
+                    <td className="dim tnum" style={{ fontSize: 12 }} title={fmtReqStampTitle(c.requestedAt)}>{fmtReqStamp(c.requestedAt)}</td>
+                    <td className="dim tnum" style={{ fontSize: 12 }} title={fmtReqStampTitle(c.separatedAt)}>{fmtReqStamp(c.separatedAt)}</td>
+                    <td className="dim tnum" style={{ fontSize: 12 }} title={fmtReqStampTitle(c.deliveredAt)}>{fmtReqStamp(c.deliveredAt)}</td>
                     <td><span className="badge" data-tone={tone}>{lbl}</span></td>
                     <td>
                       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
@@ -667,24 +700,24 @@ function Requests({ scope }) {
                       title="Clique para abrir os detalhes da requisição">
                     <td>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        <span style={{ width: 6, height: 6, borderRadius: 50, background: isShared ? "#94a3b8" : op.color }} />
-                        {isShared ? "🔗 Uso compartilhado" : op.name}
+                        <span style={{ width: 8, height: 8, borderRadius: "50%", background: isShared ? "var(--fg-4)" : op.color }} />
+                        {isShared ? "Uso compartilhado" : op.name}
                       </span>
                     </td>
                     <td className="dim">
                       {r.by}
                       {memberNames[r.requestedBy] && memberNames[r.requestedBy] !== r.by && (
-                        <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", marginTop: 2 }}>
+                        <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", marginTop: 2 }}>
                           {memberNames[r.requestedBy]}
                         </div>
                       )}
                     </td>
                     <td className="num">{r.itemsCount}</td>
                     <td className="num">{r.total}</td>
-                    <td className="dim mono" style={{ fontSize: 11 }}>{r.age}</td>
-                    <td className="dim mono" style={{ fontSize: 11 }} title={fmtReqStampTitle(r.requestedAt)}>{fmtReqStamp(r.requestedAt)}</td>
-                    <td className="dim mono" style={{ fontSize: 11 }} title={fmtReqStampTitle(r.separatedAt)}>{fmtReqStamp(r.separatedAt)}</td>
-                    <td className="dim mono" style={{ fontSize: 11 }} title={fmtReqStampTitle(r.deliveredAt)}>{fmtReqStamp(r.deliveredAt)}</td>
+                    <td className="dim tnum" style={{ fontSize: 12 }}>{r.age}</td>
+                    <td className="dim tnum" style={{ fontSize: 12 }} title={fmtReqStampTitle(r.requestedAt)}>{fmtReqStamp(r.requestedAt)}</td>
+                    <td className="dim tnum" style={{ fontSize: 12 }} title={fmtReqStampTitle(r.separatedAt)}>{fmtReqStamp(r.separatedAt)}</td>
+                    <td className="dim tnum" style={{ fontSize: 12 }} title={fmtReqStampTitle(r.deliveredAt)}>{fmtReqStamp(r.deliveredAt)}</td>
                     <td><span className="badge" data-tone={tone}>{lbl}</span></td>
                     <td onClick={(e) => e.stopPropagation()}>
                       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
@@ -709,6 +742,7 @@ function Requests({ scope }) {
               })}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
@@ -771,6 +805,58 @@ function Requests({ scope }) {
         />
       )}
     </div>
+  );
+}
+
+// Aba Histórico · requisições entregues, com o tempo de separação
+// (Pendente → Separada). Usa a mesma lista já filtrada por operação.
+function _reqDur(fromIso, toIso) {
+  if (!fromIso || !toIso) return null;
+  const min = Math.round((new Date(toIso) - new Date(fromIso)) / 60000);
+  if (!(min >= 0)) return null;
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)}h${String(min % 60).padStart(2, "0")}`;
+}
+
+function RequestsHistoryTable({ requests, memberNames, onOpen }) {
+  const [q, setQ] = useState("");
+  const norm = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const qq = norm(q.trim());
+  const done = requests
+    .filter((r) => r.status === "delivered")
+    .sort((a, b) => String(b.deliveredAt || b.requestedAt || "").localeCompare(String(a.deliveredAt || a.requestedAt || "")));
+  const rows = done.filter((r) => {
+    if (!qq) return true;
+    const op = MOCK.opById(r.op);
+    return norm(r.by).includes(qq) || norm(memberNames[r.requestedBy]).includes(qq) || norm(op?.name).includes(qq) || norm(r.code || r.id).includes(qq);
+  });
+  return (
+    <CkTableCard
+      title="Requisições entregues"
+      sub="Separação = tempo de Pendente até Separada · clique para ver os itens"
+      right={<CkSearch value={q} onChange={setQ} placeholder="Buscar operação ou quem pediu…" width={260} />}
+      cols="minmax(0,1.3fr) minmax(0,1.2fr) 70px 120px 100px 120px 110px"
+      minWidth={860}
+      head={[{ label: "Operação" }, { label: "Pediu" }, { label: "Itens", align: "right" }, { label: "Criada" }, { label: "Separação", align: "right" }, { label: "Entregue" }, { label: "Total", align: "right" }]}
+      empty={done.length ? "Nada encontrado." : "Nenhuma requisição entregue ainda."}
+      rows={rows.map((r) => {
+        const isShared = !!(r.isShared || (r.splits && r.splits.length > 1));
+        const op = MOCK.opById(r.op);
+        const sep = _reqDur(r.requestedAt, r.separatedAt);
+        return {
+          key: r.id,
+          onClick: () => onOpen(r),
+          cells: [
+            <CkDotName color={isShared ? "var(--fg-4)" : op?.color} name={isShared ? "Uso compartilhado" : op?.name || "—"} />,
+            <CkCell2 main={r.by || "—"} sub={memberNames[r.requestedBy] && memberNames[r.requestedBy] !== r.by ? memberNames[r.requestedBy] : null} />,
+            <span className="tnum" style={{ display: "block", textAlign: "right" }}>{r.itemsCount}</span>,
+            <span className="tnum" style={{ color: "var(--fg-2)" }} title={fmtReqStampTitle(r.requestedAt)}>{fmtReqStamp(r.requestedAt)}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right", color: sep ? "var(--fg-0)" : "var(--fg-3)" }}>{sep || "—"}</span>,
+            <span className="tnum" style={{ color: "var(--fg-2)" }} title={fmtReqStampTitle(r.deliveredAt)}>{fmtReqStamp(r.deliveredAt)}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right", fontWeight: 600 }}>{r.total}</span>,
+          ],
+        };
+      })}
+    />
   );
 }
 
@@ -905,17 +991,17 @@ function RequestsHistoryModal({ requests = [], onClose }) {
         <div style={{ display: "grid", gridTemplateColumns: `repeat(${opsWithShared.length + 1}, 1fr)`, gap: 8 }}>
           <div style={{
             padding: "10px 12px", background: "var(--bg-2)",
-            border: "1px solid var(--accent-line)", borderRadius: 4,
+            border: "1px solid var(--accent-line)", borderRadius: 8,
           }}>
-            <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>Total</div>
+            <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" }}>Total</div>
             <div style={{ fontSize: 20, color: "var(--fg-0)", fontWeight: 500, marginTop: 2 }}>{totals.grand}</div>
           </div>
           {opsWithShared.map((op) => (
             <div key={op.id} style={{
               padding: "10px 12px", background: "var(--bg-2)",
-              border: "1px solid var(--line)", borderRadius: 4,
+              border: "1px solid var(--line)", borderRadius: 8,
             }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" }}>
                 <span style={{ width: 6, height: 6, borderRadius: 50, background: op.color }} />
                 {op.short || op.name}
               </div>
@@ -925,20 +1011,20 @@ function RequestsHistoryModal({ requests = [], onClose }) {
         </div>
 
         {/* Heatmap mês × operação */}
-        <div style={{ overflow: "auto", border: "1px solid var(--line-soft)", borderRadius: 4 }}>
+        <div style={{ overflow: "auto", border: "1px solid var(--line-soft)", borderRadius: 8 }}>
           <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0 }}>
             <thead>
               <tr>
-                <th style={{ padding: "8px 12px", textAlign: "left", fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", fontWeight: 400, background: "var(--bg-2)" }}>Mês</th>
+                <th style={{ padding: "8px 12px", textAlign: "left", fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", fontWeight: 400, background: "var(--bg-2)" }}>Mês</th>
                 {opsWithShared.map((op) => (
-                  <th key={op.id} style={{ padding: "8px 12px", textAlign: "center", fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase", fontWeight: 400, background: "var(--bg-2)" }}>
+                  <th key={op.id} style={{ padding: "8px 12px", textAlign: "center", fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", fontWeight: 400, background: "var(--bg-2)" }}>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                       <span style={{ width: 6, height: 6, borderRadius: 50, background: op.color }} />
                       {op.short || op.name}
                     </span>
                   </th>
                 ))}
-                <th style={{ padding: "8px 12px", textAlign: "right", fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", fontWeight: 400, background: "var(--bg-2)" }}>Total</th>
+                <th style={{ padding: "8px 12px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", fontWeight: 400, background: "var(--bg-2)" }}>Total</th>
               </tr>
             </thead>
             <tbody>
@@ -953,12 +1039,12 @@ function RequestsHistoryModal({ requests = [], onClose }) {
                       <td key={op.id} style={{
                         padding: "8px 12px", borderTop: "1px solid var(--line-soft)",
                         textAlign: "center", background: cellBg(v),
-                        fontFamily: "var(--mono)", fontSize: 12,
+                        fontVariantNumeric: "tabular-nums", fontSize: 12,
                         color: v > 0 ? "var(--fg-0)" : "var(--fg-3)", fontWeight: v > 0 ? 500 : 400,
                       }}>{v}</td>
                     );
                   })}
-                  <td className="mono" style={{ padding: "8px 12px", borderTop: "1px solid var(--line-soft)", textAlign: "right", fontSize: 12, color: "var(--fg-0)", fontWeight: 500 }}>{row.total}</td>
+                  <td className="tnum" style={{ padding: "8px 12px", borderTop: "1px solid var(--line-soft)", textAlign: "right", fontSize: 12, color: "var(--fg-0)", fontWeight: 500 }}>{row.total}</td>
                 </tr>
               ))}
             </tbody>
@@ -1063,11 +1149,11 @@ function ProductionRequestEditModal({ card, stockItems, onClose, onSaved }) {
                   placeholder="Selecione um insumo…"
                   disabledIds={lines.map((x) => x.itemId).filter(Boolean)}
                   onChange={(id) => setLine(i, { itemId: id })} />
-                <input className="input mono" inputMode="decimal" value={l.qty}
+                <input className="input tnum" inputMode="decimal" value={l.qty}
                   placeholder={`Qtd${item ? ` (${item.unit})` : ""}`}
                   onChange={(e) => setLine(i, { qty: e.target.value })}
                   style={{ textAlign: "right", borderColor: cut ? "var(--warn-line)" : undefined }} />
-                <span style={{ fontSize: 10.5, fontFamily: "var(--mono)", textAlign: "right", color: "var(--fg-3)" }}
+                <span style={{ fontSize: 12, fontVariantNumeric: "tabular-nums", textAlign: "right", color: "var(--fg-3)" }}
                       title={item ? `Saldo em estoque: ${(item.qty || 0).toLocaleString("pt-BR")} ${item.unit}` : undefined}>
                   {item ? `saldo ${(item.qty || 0).toLocaleString("pt-BR")}` : "—"}
                 </span>
@@ -1083,7 +1169,7 @@ function ProductionRequestEditModal({ card, stockItems, onClose, onSaved }) {
         </button>
 
         {overStock.length > 0 && (
-          <div style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "9px 12px", borderRadius: 4,
+          <div style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "9px 12px", borderRadius: 8,
                         background: "var(--warn-soft)", border: "1px solid var(--warn-line)" }}>
             <I.AlertTriangle size={14} style={{ color: "var(--warn)", flexShrink: 0, marginTop: 1 }} />
             <div style={{ fontSize: 11.5, color: "var(--fg-1)", lineHeight: 1.5 }}>
@@ -1094,7 +1180,7 @@ function ProductionRequestEditModal({ card, stockItems, onClose, onSaved }) {
         )}
 
         {willRescale && (
-          <div style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "9px 12px", borderRadius: 4,
+          <div style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "9px 12px", borderRadius: 8,
                         background: "var(--bg-2)", border: "1px solid var(--line)" }}>
             <I.Check size={14} style={{ color: "var(--fg-3)", flexShrink: 0, marginTop: 1 }} />
             <div style={{ fontSize: 11.5, color: "var(--fg-2)", lineHeight: 1.5 }}>
@@ -1108,7 +1194,7 @@ function ProductionRequestEditModal({ card, stockItems, onClose, onSaved }) {
 
         <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, paddingTop: 4, borderTop: "1px solid var(--line-soft)" }}>
           <span style={{ color: "var(--fg-2)" }}>Custo estimado dos insumos</span>
-          <span style={{ fontFamily: "var(--mono)", color: "var(--fg-0)", fontWeight: 600 }}>
+          <span style={{ fontVariantNumeric: "tabular-nums", color: "var(--fg-0)", fontWeight: 600 }}>
             R$ {total.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </span>
         </div>
@@ -1122,37 +1208,37 @@ function ProductionRequestEditModal({ card, stockItems, onClose, onSaved }) {
 // — quem monta a lista é a tela de Produção, aqui só se separa e entrega.
 function ProductionRequestCard({ c, onAdvance, advancing, onRevert, reverting, onPrint, printed, onEdit }) {
   return (
-    <div style={{ background: "var(--bg-2)", border: "1px solid var(--accent-line, var(--line))", borderLeft: "2px solid var(--accent-bright)", borderRadius: 4, padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+    <div style={{ background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 12, padding: 14, display: "flex", flexDirection: "column", gap: 12, borderColor: "var(--accent-line)" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-0)" }}>🏭 Produção</span>
-        <span className="mono" style={{ fontSize: 11, color: "var(--fg-3)" }}>{c.code}</span>
+        <span style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: "var(--accent-soft)", color: "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>Produção</span>
+        <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{c.code}</span>
         <span style={{ flex: 1 }} />
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
         {c.items.slice(0, 3).map((it, i) => (
-          <div key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
-            <span style={{ color: "var(--fg-1)" }}>{it[0]}</span>
-            <span className="mono" style={{ color: "var(--fg-2)" }}>{it[1]}</span>
+          <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13 }}>
+            <span style={{ color: "var(--fg-1)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{it[0]}</span>
+            <span className="tnum" style={{ color: "var(--fg-2)", whiteSpace: "nowrap" }}>{it[1]}</span>
           </div>
         ))}
-        {c.items.length > 3 && <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>+{c.items.length - 3} itens</div>}
+        {c.items.length > 3 && <div style={{ fontSize: 12, color: "var(--fg-3)" }}>+{c.items.length - 3} itens</div>}
       </div>
       {c.notes && (
         <div style={{
-          padding: "6px 8px", borderRadius: 3,
-          background: "var(--bg-1)", border: "1px solid var(--line-soft)",
-          fontSize: 11, color: "var(--fg-1)", fontStyle: "italic",
+          padding: "8px 10px", borderRadius: 8,
+          background: "var(--bg-2)", border: "1px solid var(--line)",
+          fontSize: 12.5, color: "var(--fg-1)", fontStyle: "italic",
           whiteSpace: "pre-wrap", wordBreak: "break-word",
         }}>
           “{c.notes}”
         </div>
       )}
-      <div style={{ display: "flex", alignItems: "center", gap: 8, paddingTop: 8, borderTop: "1px solid var(--line-soft)" }}>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, paddingTop: 10, borderTop: "1px solid var(--line)" }}>
+        <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>
           {fmtReqStamp(c.requestedAt)}
         </span>
         <span style={{ flex: 1 }} />
-        <span className="mono" style={{ fontSize: 11.5, color: "var(--fg-0)", fontWeight: 500 }}>{c.total}</span>
+        <span className="tnum" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 600 }}>{c.total}</span>
       </div>
       {(onAdvance || onRevert || onPrint || onEdit) && (
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -1189,7 +1275,7 @@ function ProductionRequestCard({ c, onAdvance, advancing, onRevert, reverting, o
         </div>
       )}
       {c.status === "separated" && (
-        <div style={{ fontSize: 10, color: "var(--fg-3)", lineHeight: 1.4 }}>
+        <div style={{ fontSize: 12, color: "var(--fg-3)", lineHeight: 1.45 }}>
           A entrega baixa os insumos e manda o lote para a fila de devolução da Produção.
         </div>
       )}
@@ -1201,14 +1287,14 @@ function RequestCard({ r, userName, onAdvance, canAdvance, advancing, onRevert, 
   const isShared = !!(r.isShared || (r.splits && r.splits.length > 1));
   const op = MOCK.opById(r.op);
   return (
-    <div style={{ background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 4, padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ width: 6, height: 6, borderRadius: 50, background: isShared ? "#94a3b8" : op.color }} />
-        <span style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-0)" }}>
-          {isShared ? "🔗 Uso compartilhado" : op.name}
+    <div style={{ background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 12, padding: 14, display: "flex", flexDirection: "column", gap: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+        <span style={{ width: 9, height: 9, borderRadius: "50%", flex: "none", background: isShared ? "var(--fg-4)" : op.color }} />
+        <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)", whiteSpace: "nowrap" }}>
+          {isShared ? "Uso compartilhado" : op.name}
         </span>
         {r.by && (
-          <span style={{ fontSize: 11.5, color: "var(--fg-2)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <span style={{ fontSize: 12.5, color: "var(--fg-2)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             <span style={{ color: "var(--fg-3)" }}>·</span> {r.by}
             {userName && userName !== r.by && <span style={{ color: "var(--fg-3)" }}> · {userName}</span>}
           </span>
@@ -1217,32 +1303,29 @@ function RequestCard({ r, userName, onAdvance, canAdvance, advancing, onRevert, 
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
         {r.items.slice(0, 3).map((it, i) => (
-          <div key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
-            <span style={{ color: "var(--fg-1)" }}>{it[0]}</span>
-            <span className="mono" style={{ color: "var(--fg-2)" }}>{it[1]}</span>
+          <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13 }}>
+            <span style={{ color: "var(--fg-1)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{it[0]}</span>
+            <span className="tnum" style={{ color: "var(--fg-2)", whiteSpace: "nowrap" }}>{it[1]}</span>
           </div>
         ))}
-        {r.items.length > 3 && <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>+{r.items.length - 3} itens</div>}
+        {r.items.length > 3 && <div style={{ fontSize: 12, color: "var(--fg-3)" }}>+{r.items.length - 3} itens</div>}
       </div>
       {r.splits && r.splits.length > 1 && (
         <div style={{
-          paddingTop: 8, borderTop: "1px solid var(--line-soft)",
-          display: "flex", flexDirection: "column", gap: 4,
+          paddingTop: 10, borderTop: "1px solid var(--line)",
+          display: "flex", flexDirection: "column", gap: 6,
         }}>
-          <div style={{
-            fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)",
-            letterSpacing: "0.06em", textTransform: "uppercase",
-          }}>
+          <div style={{ fontSize: 12, color: "var(--fg-3)" }}>
             Rateado entre {r.splits.length} operações
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, fontSize: 10.5 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, fontSize: 12 }}>
             {r.splits.map((s) => {
               const sop = MOCK.opById(s.op);
               return (
                 <span key={s.op} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                  <span style={{ width: 5, height: 5, borderRadius: 50, background: sop.color }} />
+                  <span style={{ width: 7, height: 7, borderRadius: "50%", background: sop.color }} />
                   <span style={{ color: "var(--fg-2)" }}>{sop.short}</span>
-                  <span className="mono" style={{ color: "var(--fg-0)" }}>{s.pct}%</span>
+                  <span className="tnum" style={{ color: "var(--fg-0)" }}>{s.pct}%</span>
                 </span>
               );
             })}
@@ -1251,18 +1334,18 @@ function RequestCard({ r, userName, onAdvance, canAdvance, advancing, onRevert, 
       )}
       {r.notes && (
         <div style={{
-          padding: "6px 8px", borderRadius: 3,
-          background: "var(--bg-1)", border: "1px solid var(--line-soft)",
-          fontSize: 11, color: "var(--fg-1)", fontStyle: "italic",
+          padding: "8px 10px", borderRadius: 8,
+          background: "var(--bg-2)", border: "1px solid var(--line)",
+          fontSize: 12.5, color: "var(--fg-1)", fontStyle: "italic",
           whiteSpace: "pre-wrap", wordBreak: "break-word",
         }}>
           “{r.notes}”
         </div>
       )}
-      <div style={{ display: "flex", alignItems: "center", gap: 8, paddingTop: 8, borderTop: "1px solid var(--line-soft)" }}>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em" }}>{r.at} · {r.age}</span>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, paddingTop: 10, borderTop: "1px solid var(--line)" }}>
+        <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{r.at} · {r.age}</span>
         <span style={{ flex: 1 }} />
-        <span className="mono" style={{ fontSize: 11.5, color: "var(--fg-0)", fontWeight: 500 }}>{r.total}</span>
+        <span className="tnum" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 600 }}>{r.total}</span>
       </div>
       {(canAdvance || onEdit || onPrint || onRevert) && (
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -1447,11 +1530,11 @@ function EditRequestModal({ request, userName, onCancel, onSubmit, onDelete, sto
         <span style={{ color: "var(--fg-0)", fontWeight: 500 }}>
           {isShared ? "🔗 Uso compartilhado" : op.name}
         </span>
-        <span className="mono" style={{ fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+        <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>
           {request.by}{userName && userName !== request.by ? ` · ${userName}` : ""} · {request.at}
         </span>
         <span style={{ flex: 1 }} />
-        <span className="mono" style={{ color: "var(--fg-0)" }}>{request.total}</span>
+        <span className="tnum" style={{ color: "var(--fg-0)" }}>{request.total}</span>
       </div>
 
       <StockLinesEditor
@@ -1618,7 +1701,7 @@ function StockItemPicker({ items, value, onChange, onPicked, openSignal, disable
           bottom: pos.openUp ? `calc(100vh - ${pos.top}px)` : "auto",
           left: pos.left, width: pos.width,
           background: "var(--bg-2)", border: "1px solid var(--line-strong)",
-          borderRadius: 4, zIndex: 400,
+          borderRadius: 8, zIndex: 400,
           boxShadow: "0 12px 32px -8px rgba(0,0,0,0.55)",
           display: "flex", flexDirection: "column",
         }}>
@@ -1667,14 +1750,14 @@ function StockItemPicker({ items, value, onChange, onPicked, openSignal, disable
                       {it.name}
                     </span>
                     {isDisabled && (
-                      <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.04em" }}>
+                      <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" }}>
                         já adicionado
                       </span>
                     )}
                   </span>
                   <span style={{
-                    fontFamily: "var(--mono)", fontSize: 9.5,
-                    color: "var(--fg-3)", letterSpacing: "0.04em",
+                    fontVariantNumeric: "tabular-nums", fontSize: 11.5,
+                    color: "var(--fg-3)",
                   }}>
                     {it.cat} · {it.unit}
                   </span>
@@ -1684,8 +1767,7 @@ function StockItemPicker({ items, value, onChange, onPicked, openSignal, disable
           </div>
           <div style={{
             padding: "5px 10px", borderTop: "1px solid var(--line-soft)",
-            fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)",
-            letterSpacing: "0.04em", display: "flex", justifyContent: "space-between",
+            fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)", display: "flex", justifyContent: "space-between",
           }}>
             <span>↑↓ navegar · enter selecionar · esc fechar</span>
             <span>{filtered.length} {filtered.length === 1 ? "item" : "itens"}</span>
@@ -1792,7 +1874,7 @@ function StockLinesEditor({ lines, setLines, allowAdd, emptyHint, stockItems = M
                 unmatchedHint={unmatched ? ln.legacyName : null}
               />
               <input ref={(el) => { qtyRefs.current[i] = el; }}
-                     className="input mono" value={ln.qty} placeholder="0"
+                     className="input tnum" value={ln.qty} placeholder="0"
                      inputMode="decimal"
                      onChange={(e) => setLine(i, "qty", e.target.value)}
                      onKeyDown={(e) => handleQtyEnter(e, i)}
@@ -1801,14 +1883,14 @@ function StockLinesEditor({ lines, setLines, allowAdd, emptyHint, stockItems = M
                      style={{ textAlign: "right", padding: "4px 8px" }}
                      disabled={!item} />
               <span style={{
-                fontFamily: "var(--mono)", fontSize: 11,
+                fontVariantNumeric: "tabular-nums", fontSize: 12,
                 color: item ? "var(--fg-2)" : "var(--fg-3)",
                 textAlign: "center",
               }}>
                 {item?.unit || "—"}
               </span>
-              <span className="mono" style={{
-                fontSize: 11.5,
+              <span className="tnum" style={{
+                fontSize: 12.5,
                 color: estCost > 0 ? "var(--fg-1)" : "var(--fg-3)",
                 textAlign: "right",
               }}>
@@ -1831,7 +1913,7 @@ function StockLinesEditor({ lines, setLines, allowAdd, emptyHint, stockItems = M
         {lines.length === 0 && (
           <div style={{
             padding: "16px 12px", textAlign: "center", fontSize: 11.5,
-            color: "var(--warn)", background: "var(--bg-2)", border: "1px dashed var(--line)", borderRadius: 4,
+            color: "var(--warn)", background: "var(--bg-2)", border: "1px dashed var(--line)", borderRadius: 8,
           }}>
             {emptyHint || "Nenhum item · selecione um insumo do estoque"}
           </div>
@@ -1840,10 +1922,10 @@ function StockLinesEditor({ lines, setLines, allowAdd, emptyHint, stockItems = M
 
       <div style={{
         marginTop: 16, padding: "10px 14px", display: "flex", justifyContent: "space-between", alignItems: "center",
-        background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 4,
+        background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 8,
       }}>
         <span className="h-eyebrow">Total estimado</span>
-        <span className="mono" style={{ fontSize: 16, fontWeight: 500, color: "var(--fg-0)" }}>
+        <span className="tnum" style={{ fontSize: 16, fontWeight: 500, color: "var(--fg-0)" }}>
           R$ {totalEst.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
         </span>
       </div>
@@ -2060,7 +2142,7 @@ function NewRequestModal({ defaultOp, onCancel, onSubmit, stockItems = MOCK.STOC
       {splitMode && (
         <div style={{
           marginBottom: 16, padding: "12px 14px",
-          background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 4,
+          background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 8,
         }}>
           <div style={{ display: "flex", alignItems: "center", marginBottom: 10, gap: 8 }}>
             <span className="h-eyebrow">Divisão de custo</span>
@@ -2103,7 +2185,7 @@ function NewRequestModal({ defaultOp, onCancel, onSubmit, stockItems = MOCK.STOC
                   </span>
                   <div style={{ position: "relative" }}>
                     <input
-                      className="input mono"
+                      className="input tnum"
                       type="text" inputMode="decimal"
                       value={checked ? pct : ""}
                       placeholder="0"
@@ -2113,10 +2195,10 @@ function NewRequestModal({ defaultOp, onCancel, onSubmit, stockItems = MOCK.STOC
                     />
                     <span style={{
                       position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)",
-                      fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)",
+                      fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--fg-3)",
                     }}>%</span>
                   </div>
-                  <span className="mono" style={{
+                  <span className="tnum" style={{
                     fontSize: 12, color: checked ? "var(--fg-0)" : "var(--fg-4)",
                     textAlign: "right", fontWeight: 500,
                   }}>
@@ -2130,7 +2212,7 @@ function NewRequestModal({ defaultOp, onCancel, onSubmit, stockItems = MOCK.STOC
           <div style={{
             marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--line-soft)",
             display: "flex", justifyContent: "space-between", alignItems: "center",
-            fontFamily: "var(--mono)", fontSize: 11.5,
+            fontVariantNumeric: "tabular-nums", fontSize: 12.5,
           }}>
             <span style={{
               color: Math.abs(splitSum - 100) < 0.5 ? "var(--ok)" : "var(--crit)",

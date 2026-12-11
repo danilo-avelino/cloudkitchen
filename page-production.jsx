@@ -188,7 +188,7 @@ function ProductionReturnModal({ order, stockItems, onClose, onSaved }) {
           </div>
         ) : (
           <div>
-            <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 8 }}>
+            <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", marginBottom: 8 }}>
               Quantas porções voltaram
             </div>
             {fromRecipe && (
@@ -207,7 +207,7 @@ function ProductionReturnModal({ order, stockItems, onClose, onSaved }) {
                     onChange={(e) => setLines((cur) => cur.map((x, k) => k === i ? { ...x, qty: e.target.value } : x))} />
                 );
                 const prevCell = (
-                  <span style={{ fontSize: 11, color: "var(--fg-2)", fontFamily: "var(--mono)", textAlign: "right" }}>
+                  <span style={{ fontSize: 11, color: "var(--fg-2)", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
                     {prev != null && isFinite(prev) ? `≈ ${_prodFmtBRL(prev)}/porção` : ""}
                   </span>
                 );
@@ -219,7 +219,7 @@ function ProductionReturnModal({ order, stockItems, onClose, onSaved }) {
                         <div style={{ fontSize: 12.5, color: "var(--fg-1)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {item?.name || l.name}
                         </div>
-                        <div style={{ fontSize: 10.5, fontFamily: "var(--mono)", color: portion ? "var(--fg-3)" : "var(--warn)" }}>
+                        <div style={{ fontSize: 10.5, fontVariantNumeric: "tabular-nums", color: portion ? "var(--fg-3)" : "var(--warn)" }}>
                           {portion ? `porção ${portion}` : "porção não cadastrada"}
                         </div>
                       </div>
@@ -283,7 +283,7 @@ function ProductionReturnModal({ order, stockItems, onClose, onSaved }) {
 // ---------------------------------------------------------------------
 function ProductionOrderDetail({ order, onClose, onReturn, onCancelOrder, onDelete, busy }) {
   const m = _PROD_STATUS_META[order.status] || _PROD_STATUS_META.draft;
-  const th = { fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", textAlign: "left", padding: "6px 8px", borderBottom: "1px solid var(--line)" };
+  const th = { fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textAlign: "left", padding: "6px 8px", borderBottom: "1px solid var(--line)" };
   const td = { fontSize: 12.5, color: "var(--fg-1)", padding: "7px 8px", borderBottom: "1px solid var(--line-soft)" };
 
   return (
@@ -335,21 +335,21 @@ function ProductionOrderDetail({ order, onClose, onReturn, onCancelOrder, onDele
         </div>
 
         <div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 6 }}>Insumos</div>
+          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", marginBottom: 6 }}>Insumos</div>
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead><tr><th style={th}>Insumo</th><th style={{ ...th, textAlign: "right" }}>Qtd</th><th style={{ ...th, textAlign: "right" }}>Custo un.</th><th style={{ ...th, textAlign: "right" }}>Total</th></tr></thead>
             <tbody>
               {order.inputs.map((l) => (
                 <tr key={l.id}>
                   <td style={td}>{l.name}</td>
-                  <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)" }}>{l.qty.toLocaleString("pt-BR")} {l.unit}</td>
-                  <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)" }}>{order.status === "draft" ? "—" : _prodFmtBRL(l.unitCost)}</td>
-                  <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)" }}>{order.status === "draft" ? "—" : _prodFmtBRL(l.lineCost)}</td>
+                  <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{l.qty.toLocaleString("pt-BR")} {l.unit}</td>
+                  <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{order.status === "draft" ? "—" : _prodFmtBRL(l.unitCost)}</td>
+                  <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{order.status === "draft" ? "—" : _prodFmtBRL(l.lineCost)}</td>
                 </tr>
               ))}
               <tr>
                 <td style={{ ...td, fontWeight: 600, color: "var(--fg-0)" }} colSpan={3}>Custo total dos insumos</td>
-                <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)", fontWeight: 600, color: "var(--fg-0)" }}>
+                <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 600, color: "var(--fg-0)" }}>
                   {_prodFmtBRL(order.totalInputCost != null ? order.totalInputCost : order.estCost)}
                 </td>
               </tr>
@@ -363,16 +363,16 @@ function ProductionOrderDetail({ order, onClose, onReturn, onCancelOrder, onDele
           </div>
         ) : order.outputs.length > 0 && (
           <div>
-            <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 6 }}>Transformados devolvidos</div>
+            <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", marginBottom: 6 }}>Transformados devolvidos</div>
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead><tr><th style={th}>Transformado</th><th style={{ ...th, textAlign: "right" }}>Devolvido</th><th style={{ ...th, textAlign: "right" }}>Custo/porção</th><th style={{ ...th, textAlign: "right" }}>Custo total</th></tr></thead>
               <tbody>
                 {order.outputs.map((l) => (
                   <tr key={l.id}>
                     <td style={td}>{l.name}</td>
-                    <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)" }}>{l.returnedQty != null ? l.returnedQty.toLocaleString("pt-BR") : "—"}</td>
-                    <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)" }}>{l.unitCost != null ? _prodFmtBRL(l.unitCost) : "—"}</td>
-                    <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)" }}>{l.costShare != null ? _prodFmtBRL(l.costShare) : "—"}</td>
+                    <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{l.returnedQty != null ? l.returnedQty.toLocaleString("pt-BR") : "—"}</td>
+                    <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{l.unitCost != null ? _prodFmtBRL(l.unitCost) : "—"}</td>
+                    <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{l.costShare != null ? _prodFmtBRL(l.costShare) : "—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -537,7 +537,7 @@ function ProductionRequestModal({ tid, stockItems, recipes, nextCode, initialRec
   };
 
   const lineStyle = { display: "grid", gridTemplateColumns: "1fr 110px 90px 28px", gap: 8, alignItems: "center" };
-  const secLabel = { fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 8 };
+  const secLabel = { fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", marginBottom: 8 };
 
   return (
     <Modal
@@ -564,7 +564,7 @@ function ProductionRequestModal({ tid, stockItems, recipes, nextCode, initialRec
               </select>
             </FormRow>
             <FormRow label="Lotes">
-              <input className="input mono" value={batches} inputMode="decimal"
+              <input className="input tnum" value={batches} inputMode="decimal"
                 onChange={(e) => setBatchCount(e.target.value)} style={{ textAlign: "right" }}
                 disabled={!recipeId} />
             </FormRow>
@@ -590,14 +590,14 @@ function ProductionRequestModal({ tid, stockItems, recipes, nextCode, initialRec
                   <div key={i} style={{ ...lineStyle, padding: "7px 10px", background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 4 }}>
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontSize: 12.5, color: "var(--fg-0)" }}>{item?.name || "—"}</div>
-                      <div style={{ fontSize: 10.5, color: "var(--fg-3)", fontFamily: "var(--mono)" }}>
+                      <div style={{ fontSize: 10.5, color: "var(--fg-3)", fontVariantNumeric: "tabular-nums" }}>
                         saldo {(item?.qty ?? 0).toLocaleString("pt-BR")} {item?.unit}
                       </div>
                     </div>
-                    <span className="mono" style={{ fontSize: 12.5, color: qtyN > (item?.qty || 0) ? "var(--crit)" : "var(--fg-0)", textAlign: "right" }}>
+                    <span className="tnum" style={{ fontSize: 12.5, color: qtyN > (item?.qty || 0) ? "var(--crit)" : "var(--fg-0)", textAlign: "right" }}>
                       {qtyN.toLocaleString("pt-BR", { maximumFractionDigits: 3 })} {item?.unit}
                     </span>
-                    <span style={{ fontSize: 11.5, color: "var(--fg-2)", fontFamily: "var(--mono)", textAlign: "right" }}>
+                    <span style={{ fontSize: 11.5, color: "var(--fg-2)", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
                       {item && qtyN > 0 ? _prodFmtBRL(qtyN * (item.cost || 0)) : "—"}
                     </span>
                     <I.Lock size={11} style={{ color: "var(--fg-4)", justifySelf: "center" }} />
@@ -611,9 +611,9 @@ function ProductionRequestModal({ tid, stockItems, recipes, nextCode, initialRec
                     placeholder="Selecione um insumo…"
                     disabledIds={inputs.map((x) => x.itemId).filter(Boolean)}
                     onChange={(id) => setLine(i, { itemId: id })} />
-                  <input className="input mono" placeholder={`Qtd${item ? ` (${item.unit})` : ""}`} value={l.qty}
+                  <input className="input tnum" placeholder={`Qtd${item ? ` (${item.unit})` : ""}`} value={l.qty}
                     onChange={(e) => setLine(i, { qty: e.target.value })} inputMode="decimal" style={{ textAlign: "right" }} />
-                  <span style={{ fontSize: 11.5, color: "var(--fg-2)", fontFamily: "var(--mono)", textAlign: "right" }}>
+                  <span style={{ fontSize: 11.5, color: "var(--fg-2)", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
                     {item && qtyN > 0 ? _prodFmtBRL(qtyN * (item.cost || 0)) : "—"}
                   </span>
                   <button type="button" className="btn" data-variant="ghost" data-size="sm" title="Remover linha"
@@ -649,7 +649,7 @@ function ProductionRequestModal({ tid, stockItems, recipes, nextCode, initialRec
                   {_portionLabel(l.item) && (
                     <span style={{ fontSize: 10.5, color: "var(--fg-3)" }}>porção {_portionLabel(l.item)}</span>
                   )}
-                  <span style={{ fontFamily: "var(--mono)", fontSize: 12.5, color: "var(--fg-0)", fontWeight: 600 }}>
+                  <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12.5, color: "var(--fg-0)", fontWeight: 600 }}>
                     {l.expected.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}
                   </span>
                 </div>
@@ -711,7 +711,7 @@ function ProductionRequestModal({ tid, stockItems, recipes, nextCode, initialRec
                 value={variance.inPct == null ? "—" : `${variance.inPct > 0 ? "+" : ""}${variance.inPct.toFixed(1)}%`}
                 tone={variance.inPct == null || Math.abs(variance.inPct) < 2 ? undefined : "warn"} />
               {variance.inPct != null && (
-                <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>
+                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)" }}>
                   {variance.inBRL >= 0 ? "+" : "−"}{_prodFmtBRL(Math.abs(variance.inBRL))} vs. receita
                 </span>
               )}
@@ -725,7 +725,7 @@ function ProductionRequestModal({ tid, stockItems, recipes, nextCode, initialRec
                 label="Custo/porção teórico"
                 value={expectedPortions > 0 ? _prodFmtBRL(estCost / expectedPortions) : "—"} />
               {expectedPortions > 0 && (
-                <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>
+                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)" }}>
                   se voltarem {expectedPortions.toLocaleString("pt-BR")} porções
                 </span>
               )}
@@ -831,7 +831,7 @@ function ProduceTodayPanel({ stockItems, recipes, orders, onProduce, onReturn, o
 
   const { rows, toProduce, ok, noPar } = prodPlanRows(stockItems, recipes);
 
-  const th = { fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", textAlign: "left", padding: "6px 8px", borderBottom: "1px solid var(--line)" };
+  const th = { fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textAlign: "left", padding: "6px 8px", borderBottom: "1px solid var(--line)" };
   const td = { fontSize: 12.5, color: "var(--fg-1)", padding: "8px 8px", borderBottom: "1px solid var(--line-soft)" };
 
   if (rows.length === 0 && open.length === 0) {
@@ -869,7 +869,7 @@ function ProduceTodayPanel({ stockItems, recipes, orders, onProduce, onReturn, o
                 return (
                   <tr key={o.id}>
                     <td style={td}>
-                      <div className="row-strong" style={{ fontFamily: "var(--mono)" }}>{o.code}</div>
+                      <div className="row-strong" style={{ fontVariantNumeric: "tabular-nums" }}>{o.code}</div>
                       <div style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 2 }}>
                         {o.inputs.length} {o.inputs.length === 1 ? "insumo" : "insumos"}
                         {o.notes ? ` · ${o.notes}` : ""}
@@ -882,7 +882,7 @@ function ProduceTodayPanel({ stockItems, recipes, orders, onProduce, onReturn, o
                             {separated ? "separada · aguarda entrega" : "aguardando separação"}
                           </span>}
                     </td>
-                    <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)", width: 120, color: "var(--fg-2)" }}>
+                    <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", width: 120, color: "var(--fg-2)" }}>
                       {isWaiting ? _prodFmtBRL(o.totalInputCost) : ""}
                     </td>
                     <td style={{ ...td, textAlign: "right", width: 200 }}>
@@ -962,7 +962,7 @@ function ProduceTodayPanel({ stockItems, recipes, orders, onProduce, onReturn, o
               {[...ok, ...noPar].map(({ item, plan }) => (
                 <tr key={item.id}>
                   <td style={{ ...td, width: "22%" }}>{item.name}</td>
-                  <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-2)", width: 110 }}>
+                  <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--fg-2)", width: 110 }}>
                     {(item.qty || 0).toLocaleString("pt-BR")} {item.unit}
                   </td>
                   <td style={{ ...td, minWidth: 160 }}>
@@ -1048,18 +1048,18 @@ function ProduceTodayRow({ item, recipe, plan, byId, td, onProduce, inFlight }) 
       <tr>
         <td style={td}>
           <div className="row-strong">{item.name}</div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", marginTop: 2 }}>{item.cat}</div>
+          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)", marginTop: 2 }}>{item.cat}</div>
         </td>
-        <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)", color: pct <= 0.25 ? "var(--crit)" : pct <= 0.6 ? "var(--warn)" : "var(--fg-1)" }}>
+        <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", color: pct <= 0.25 ? "var(--crit)" : pct <= 0.6 ? "var(--warn)" : "var(--fg-1)" }}>
           {(item.qty || 0).toLocaleString("pt-BR")} {item.unit}
         </td>
-        <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)", color: "var(--warn)" }}>
+        <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--warn)" }}>
           {plan.min.toLocaleString("pt-BR")}
         </td>
-        <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-3)" }}>
+        <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--fg-3)" }}>
           {plan.max != null ? plan.max.toLocaleString("pt-BR") : "—"}
         </td>
-        <td style={{ ...td, textAlign: "right", fontFamily: "var(--mono)" }}>
+        <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
           <div style={{ fontWeight: 600, color: "var(--fg-0)" }}>{fmt(plan.produce)} {item.unit}</div>
           {plan.batches != null && (
             <div style={{ fontSize: 9.5, color: "var(--fg-3)", marginTop: 2 }}>
@@ -1105,14 +1105,14 @@ function ProduceTodayRow({ item, recipe, plan, byId, td, onProduce, inFlight }) 
       {open && inputs.length > 0 && (
         <tr>
           <td style={{ ...td, padding: "0 8px 10px", background: "var(--bg-2)" }} colSpan={7}>
-            <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", padding: "8px 0 6px" }}>
+            <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", padding: "8px 0 6px" }}>
               Insumos para {plan.batches} {plan.batches === 1 ? "lote" : "lotes"}
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               {inputs.map((l) => (
                 <div key={l.itemId} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 11.5 }}>
                   <span style={{ color: "var(--fg-2)" }}>{l.ing ? l.ing.name : l.itemId}</span>
-                  <span style={{ fontFamily: "var(--mono)", color: l.short ? "var(--crit)" : "var(--fg-1)", flexShrink: 0 }}>
+                  <span style={{ fontVariantNumeric: "tabular-nums", color: l.short ? "var(--crit)" : "var(--fg-1)", flexShrink: 0 }}>
                     {fmt(l.qty)} {l.unit || l.ing?.unit || ""}
                     <span style={{ color: "var(--fg-3)" }}>
                       {" "}· saldo {l.ing ? fmt(l.ing.qty || 0) : "—"}
@@ -1259,40 +1259,29 @@ function Production({ scope }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div style={{ padding: "20px 28px 0" }}>
-        <div style={{ display: "flex", alignItems: "flex-start", gap: 16 }}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="h-eyebrow" style={{ marginBottom: 6 }}>Central de produção</div>
-            <h1 className="h-title">Produção & Porcionamento</h1>
-          </div>
-          {/* Solicitação avulsa: produção que não veio da lista de mín/máx
-              (pedido extra, evento, reposição fora de hora). */}
-          <button className="btn" data-variant="primary" data-size="sm"
+      <CkPageHead
+        eyebrow="Central de produção"
+        title="Produção & Porcionamento"
+        actions={
+          /* Solicitação avulsa: produção que não veio da lista de mín/máx
+             (pedido extra, evento, reposição fora de hora). */
+          <button className="btn" data-variant="primary"
                   onClick={() => setBatchModal({ recipeId: "", batches: null })}>
             <I.Plus size={13} />Solicitar insumo para produção
           </button>
-        </div>
-        <div style={{ display: "flex", gap: 2, borderBottom: "1px solid var(--line)", marginTop: 14 }}>
-          {_PROD_VIEWS.map((v) => (
-            <button key={v.id} onClick={() => setView(v.id)}
-              style={{
-                background: "none", border: "none", cursor: "pointer",
-                padding: "8px 14px", fontSize: 13, marginBottom: -1,
-                color: view === v.id ? "var(--fg-0)" : "var(--fg-3)",
-                fontWeight: view === v.id ? 600 : 400,
-                borderBottom: view === v.id ? "2px solid var(--accent-bright)" : "2px solid transparent",
-                display: "inline-flex", alignItems: "center", gap: 6,
-              }}>
-              {v.label}
-              {v.id === "orders" && waitingCount > 0 && (
-                <span style={{ fontFamily: "var(--mono)", fontSize: 10, padding: "1px 6px", background: "var(--accent-bright)", color: "var(--accent-fg)", borderRadius: 8, fontWeight: 500 }}>{waitingCount}</span>
-              )}
-            </button>
-          ))}
-        </div>
-      </div>
+        }
+      />
+      <CkTabs
+        value={view}
+        onChange={setView}
+        tabs={_PROD_VIEWS.map((v) => (
+          v.id === "orders" && waitingCount > 0
+            ? { id: v.id, label: v.label, count: waitingCount, tone: "crit" }
+            : { id: v.id, label: v.label }
+        ))}
+      />
 
-      <div style={{ flex: 1, overflow: "auto", padding: "20px 28px 32px" }}>
+      <div style={{ flex: 1, overflow: "auto", padding: "20px 32px 32px" }}>
         {view === "today" && (
           <ProduceTodayPanel
             stockItems={stockItems} recipes={recipes} orders={orders}
@@ -1409,7 +1398,7 @@ function Production({ scope }) {
                   return (
                     <button key={c.id} onClick={() => setStatusFilter(c.id)} className="btn" data-size="sm"
                       style={active ? { background: "var(--bg-3)", color: "var(--fg-0)", borderColor: "var(--line-strong)" } : undefined}>
-                      {c.label} {n > 0 && <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: active ? "var(--fg-1)" : "var(--fg-3)" }}>{n}</span>}
+                      {c.label} {n > 0 && <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: active ? "var(--fg-1)" : "var(--fg-3)" }}>{n}</span>}
                     </button>
                   );
                 })}
@@ -1439,8 +1428,8 @@ function Production({ scope }) {
                     {filtered.map((o) => (
                       <tr key={o.id} onClick={() => setDetail(o)} style={{ cursor: "pointer" }}>
                         <td>
-                          <div className="row-strong" style={{ fontFamily: "var(--mono)", fontSize: 12 }}>{o.code}</div>
-                          <div style={{ fontSize: 10.5, color: "var(--fg-3)", fontFamily: "var(--mono)" }}>{o.createdAt ? new Date(o.createdAt).toLocaleDateString("pt-BR") : ""}</div>
+                          <div className="row-strong" style={{ fontVariantNumeric: "tabular-nums", fontSize: 12 }}>{o.code}</div>
+                          <div style={{ fontSize: 10.5, color: "var(--fg-3)", fontVariantNumeric: "tabular-nums" }}>{o.createdAt ? new Date(o.createdAt).toLocaleDateString("pt-BR") : ""}</div>
                         </td>
                         <td className="dim">{o.inputs.map((l) => `${l.name} (${l.qty.toLocaleString("pt-BR")} ${l.unit})`).join(", ") || "—"}</td>
                         <td className="dim">

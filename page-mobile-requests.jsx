@@ -231,7 +231,7 @@ function MobileRequests({ user, onLogout, canOpenApp = true }) {
         <div style={{ padding: "14px 16px 10px", borderBottom: "1px solid var(--line)", position: "relative" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
             <div>
-              <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>
+              <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" }}>
                 Requisição · mobile
               </div>
               <div style={{ fontSize: 18, fontWeight: 600, color: "var(--fg-0)", letterSpacing: "-0.01em" }}>Nova requisição</div>
@@ -366,7 +366,7 @@ function MobileRequests({ user, onLogout, canOpenApp = true }) {
 // ---- subcomponentes (mesmo arquivo) ----
 function SectionLabel({ children }) {
   return (
-    <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>
+    <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--fg-2)" }}>
       {children}
     </span>
   );
@@ -377,13 +377,13 @@ function ItemRow({ it, cartQty, fav, favAvailable, onPick, onToggleFav }) {
   return (
     <div style={{
       display: "flex", alignItems: "center", gap: 8,
-      padding: "10px 10px 10px 12px", borderRadius: 8,
-      background: inCart ? "var(--accent-soft)" : "var(--bg-2)",
+      padding: "10px 10px 10px 14px", borderRadius: 12,
+      background: inCart ? "var(--accent-soft)" : "var(--bg-1)",
       border: `1px solid ${inCart ? "var(--accent-line)" : "var(--line)"}`,
     }}>
       <button onClick={onPick} style={{ flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", padding: 0, color: "inherit" }}>
         <div style={{ fontSize: 15, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.name}</div>
-        <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 1 }}>
+        <div className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)", marginTop: 2 }}>
           {it.cat} · {it.unit}{it.cost ? ` · R$ ${Number(it.cost).toFixed(2)}` : ""}
         </div>
       </button>
@@ -403,8 +403,8 @@ function ItemRow({ it, cartQty, fav, favAvailable, onPick, onToggleFav }) {
         </button>
       )}
       <button onClick={onPick} aria-label="Adicionar" style={{
-        width: 40, height: 40, borderRadius: 8, flexShrink: 0,
-        background: inCart ? "var(--accent-bright)" : "var(--bg-3)",
+        width: 40, height: 40, borderRadius: 10, flexShrink: 0,
+        background: inCart ? "var(--accent-bright)" : "var(--bg-2)",
         color: inCart ? "var(--accent-fg, #07080a)" : "var(--fg-1)",
         border: "1px solid var(--line)", display: "grid", placeItems: "center",
       }}>
@@ -441,7 +441,7 @@ function QtyModal({ it, initialQty, fav, favAvailable, onToggleFav, onClose, onC
         padding: "16px 18px calc(18px + env(safe-area-inset-bottom))",
         width: "100%", maxWidth: 520, margin: "0 auto",
       }}>
-        <div style={{ width: 38, height: 4, borderRadius: 2, background: "var(--line-strong)", margin: "0 auto 14px" }} />
+        <div style={{ width: 38, height: 4, borderRadius: 6, background: "var(--line-strong)", margin: "0 auto 14px" }} />
         <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 17, fontWeight: 600, color: "var(--fg-0)" }}>{it.name}</div>
@@ -587,7 +587,7 @@ function CartSheet({ cart, byId, opName, hasOp, notes, onNotesChange, submitting
           )}
           {total > 0 && (
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: "var(--fg-2)", marginBottom: 8 }}>
-              <span>Custo estimado</span><span className="mono" style={{ color: "var(--fg-0)" }}>R$ {total.toFixed(2)}</span>
+              <span>Custo estimado</span><span className="tnum" style={{ color: "var(--fg-0)" }}>R$ {total.toFixed(2)}</span>
             </div>
           )}
           {!hasOp && cart.length > 0 && (

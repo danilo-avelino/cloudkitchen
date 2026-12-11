@@ -6,7 +6,7 @@
 import React, { useState, useEffect } from "react";
 
 const TWEAK_DEFAULS = /*EDITMODE-BEGIN*/{
-  "theme": "dark",
+  "theme": "light",
   "density": "default"
 }/*EDITMODE-END*/;
 

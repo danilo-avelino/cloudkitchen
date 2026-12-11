@@ -232,16 +232,16 @@ function MobileRequestsBoard({ scope = "all" }) {
             Nenhuma requisição {tab === "pending" ? "pendente" : tab === "separated" ? "separada" : "entregue"}.
           </div>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {prodList.map((c) => (
               <MobileCard key={c.id} onClick={() => setDetail(c)}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ fontSize: 13.5, color: "var(--fg-0)", fontWeight: 600 }}>🏭 Produção</span>
-                  <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" }}>{c.code}</span>
+                  <span style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: "var(--accent-soft)", color: "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>Produção</span>
+                  <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)" }}>{c.code}</span>
                   <span style={{ flex: 1 }} />
-                  <span style={{ fontFamily: "var(--mono)", fontSize: 12.5, color: "var(--fg-0)", fontWeight: 600 }}>{c.total}</span>
+                  <span className="tnum" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 600 }}>{c.total}</span>
                 </div>
-                <div style={{ fontSize: 11.5, color: "var(--fg-2)", marginTop: 4 }}>
+                <div style={{ fontSize: 12.5, color: "var(--fg-2)", marginTop: 6 }}>
                   {c.itemsCount} {c.itemsCount === 1 ? "insumo" : "insumos"}
                   {c.notes ? ` · ${c.notes}` : ""}
                 </div>
@@ -306,20 +306,17 @@ function _reqOpName(r) {
 }
 
 function RequestCard({ r, onTap }) {
-  const m = _reqStatusMeta[r.status] || _reqStatusMeta.pending;
+  const shared = !!(r.splits && r.splits.length > 1);
+  const color = shared ? "var(--fg-4)" : ((typeof MOCK !== "undefined" && MOCK.opById ? MOCK.opById(r.op)?.color : null) || "var(--fg-4)");
   return (
     <MobileCard onClick={onTap}>
-      <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--fg-0)", fontWeight: 600 }}>{r.code || r.id}</span>
-            <span style={{ fontSize: 12, color: "var(--fg-2)" }}>· {_reqOpName(r)}</span>
-          </div>
-          <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 3 }}>
-            {(r.items?.length || 0)} {(r.items?.length || 0) === 1 ? "item" : "itens"} · {r.by || "—"} · {_reqTime(r)}
-          </div>
-        </div>
-        <MBadge tone={m.t}>{m.l}</MBadge>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+        <span style={{ width: 9, height: 9, borderRadius: "50%", flex: "none", background: color }} />
+        <span style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 600, flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{_reqOpName(r)}</span>
+        {r.total && <span className="tnum" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 600 }}>{r.total}</span>}
+      </div>
+      <div className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)", marginTop: 6, paddingLeft: 17 }}>
+        {r.code || r.id} · {(r.items?.length || 0)} {(r.items?.length || 0) === 1 ? "item" : "itens"} · {r.by || "—"} · {_reqTime(r)}
       </div>
     </MobileCard>
   );
@@ -392,12 +389,12 @@ function ProdRequestEditSheet({ card, stockItems, onClose, onSaved }) {
                 <input value={l.qty} inputMode="decimal"
                   onChange={(e) => setLines((cur) => cur.map((x, k) => (k === i ? { ...x, qty: e.target.value } : x)))}
                   style={{ ...mInput, height: 42, textAlign: "right", borderColor: cut ? "var(--warn-line)" : "var(--line)" }} />
-                <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--fg-3)", width: 110, textAlign: "right", flexShrink: 0 }}>
+                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12.5, color: "var(--fg-3)", width: 110, textAlign: "right", flexShrink: 0 }}>
                   {item ? `saldo ${(item.qty || 0).toLocaleString("pt-BR")} ${item.unit}` : "—"}
                 </span>
               </div>
               {l.original != null && (
-                <div style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", marginTop: 6 }}>
+                <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--fg-3)", marginTop: 6 }}>
                   pedido: {l.original.toLocaleString("pt-BR")}
                 </div>
               )}
@@ -462,7 +459,7 @@ function RequestDetailSheet({ r, busy, onClose, onAdvance, onRevert, onEdit }) {
           return (
             <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "9px 0", borderBottom: "1px solid var(--line-soft)", fontSize: 13.5 }}>
               <span style={{ color: "var(--fg-0)", flex: 1, minWidth: 0 }}>{name}</span>
-              <span style={{ color: "var(--fg-2)", fontFamily: "var(--mono)", whiteSpace: "nowrap" }}>{qtyText}</span>
+              <span style={{ color: "var(--fg-2)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{qtyText}</span>
             </div>
           );
         })}

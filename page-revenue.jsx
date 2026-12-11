@@ -44,6 +44,331 @@ const _parseNum = (raw) => {
   return Number.isFinite(n) ? n : 0;
 };
 
+// ============= Redesign 2026-12 · período, comparação e visão geral =============
+// Usado também pelo celular (page-mobile-revenue.jsx lê via window).
+
+const RV_MONTHS_LONG = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const RV_DOW_LONG = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
+// revenue_entries.source → rótulo do canal
+const RV_SOURCE_LABEL = {
+  ifood: "iFood", rappi: "Rappi", anota_ai: "Anota AI", beefood: "BeeFood",
+  pdv: "PDV", balcao: "Balcão", manual: "Manual", outro: "Outros",
+};
+const RV_SOURCE_COLORS = ["var(--accent-bright)", "#F47230", "#00B894", "#F2A600", "#7A5AF8", "#9A968E"];
+
+const _rvIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const _rvDate = (iso) => new Date(String(iso).slice(0, 10) + "T12:00:00");
+// Mesma data no mês anterior (31/03 → 28 ou 29/02).
+const _rvPrevMonthIso = (iso) => {
+  const d = _rvDate(iso);
+  const day = d.getDate();
+  const last = new Date(d.getFullYear(), d.getMonth(), 0).getDate();
+  return _rvIso(new Date(d.getFullYear(), d.getMonth() - 1, Math.min(day, last), 12));
+};
+
+// period: "7d" | "mtd" | "lm" | "YYYY-MM". Comparação = mesmas datas no mês anterior.
+function revenueRange(period, now = new Date()) {
+  const today = _rvIso(now);
+  let from, to;
+  if (period === "7d") { const d = new Date(now); d.setDate(d.getDate() - 6); from = _rvIso(d); to = today; }
+  else if (period === "mtd") { from = today.slice(0, 8) + "01"; to = today; }
+  else {
+    const ym = period === "lm" ? _rvIso(new Date(now.getFullYear(), now.getMonth() - 1, 1, 12)).slice(0, 7) : period;
+    const [y, m] = ym.split("-").map(Number);
+    from = `${ym}-01`; to = _rvIso(new Date(y, m, 0, 12));
+  }
+  const days = [];
+  for (let d = _rvDate(from); _rvIso(d) <= to; d.setDate(d.getDate() + 1)) days.push(_rvIso(d));
+  const cmpFrom = _rvPrevMonthIso(from);
+  // Mês fechado compara com o mês anterior inteiro.
+  const fullMonth = period !== "7d" && period !== "mtd";
+  const cmpTo = fullMonth ? _rvIso(new Date(_rvDate(from).getFullYear(), _rvDate(from).getMonth(), 0, 12)) : _rvPrevMonthIso(to);
+  return { from, to, days, cmpFrom, cmpTo, isMtd: period === "mtd" };
+}
+
+// "1–18 dez" / "25 nov – 1 dez"
+function revenueRangeLabel(from, to) {
+  const a = _rvDate(from), b = _rvDate(to);
+  const mon = (d) => RV_MONTHS_LONG[d.getMonth()].slice(0, 3);
+  if (from === to) return `${a.getDate()} ${mon(a)}`;
+  if (a.getMonth() === b.getMonth()) return `${a.getDate()}–${b.getDate()} ${mon(b)}`;
+  return `${a.getDate()} ${mon(a)} – ${b.getDate()} ${mon(b)}`;
+}
+
+function revenueOverview(entries, period, methods = []) {
+  const r = revenueRange(period);
+  const inR = (e, a, b) => { const d = String(e.date || "").slice(0, 10); return d >= a && d <= b; };
+  const cur = entries.filter((e) => inR(e, r.from, r.to));
+  const prev = entries.filter((e) => inR(e, r.cmpFrom, r.cmpTo));
+  const sum = (arr, k) => arr.reduce((s, e) => s + (Number(e[k]) || 0), 0);
+  const total = sum(cur, "revenue"), orders = sum(cur, "orders");
+  const pTotal = sum(prev, "revenue"), pOrders = sum(prev, "orders");
+  const ticket = orders > 0 ? total / orders : 0;
+  const pTicket = pOrders > 0 ? pTotal / pOrders : 0;
+  const pct = (a, b) => (b > 0 ? (a / b - 1) * 100 : null);
+
+  const byDate = {};
+  cur.forEach((e) => { const k = String(e.date).slice(0, 10); const x = byDate[k] || (byDate[k] = { v: 0, o: 0 }); x.v += e.revenue || 0; x.o += e.orders || 0; });
+  const pByDate = {};
+  prev.forEach((e) => { const k = String(e.date).slice(0, 10); pByDate[k] = (pByDate[k] || 0) + (e.revenue || 0); });
+  const days = r.days.map((iso) => {
+    const p = _rvPrevMonthIso(iso);
+    return { iso, v: byDate[iso]?.v || 0, o: byDate[iso]?.o || 0, pIso: p, pv: pByDate[p] || 0 };
+  });
+  const daysElapsed = r.days.length;
+  const avgDay = daysElapsed > 0 ? total / daysElapsed : 0;
+  let projection = null;
+  if (r.isMtd && daysElapsed > 0 && total > 0) {
+    const d = _rvDate(r.to);
+    const dim = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    const prevMonthTotal = entries.filter((e) => inR(e, _rvPrevMonthIso(r.from), _rvIso(new Date(d.getFullYear(), d.getMonth(), 0, 12)))).reduce((s, e) => s + (e.revenue || 0), 0);
+    projection = { v: avgDay * dim, vsPrev: pct(avgDay * dim, prevMonthTotal) };
+  }
+
+  const group = (arr, keyFn) => { const g = {}; arr.forEach((e) => { const k = keyFn(e); const x = g[k] || (g[k] = { v: 0, o: 0 }); x.v += e.revenue || 0; x.o += e.orders || 0; }); return g; };
+  const sCur = group(cur, (e) => e.source || "outro"), sPrev = group(prev, (e) => e.source || "outro");
+  const channels = Object.entries(sCur).sort((a, b) => b[1].v - a[1].v).map(([k, x], i) => ({
+    id: k, label: RV_SOURCE_LABEL[k] || k, color: RV_SOURCE_COLORS[Math.min(i, RV_SOURCE_COLORS.length - 1)],
+    v: x.v, o: x.o, share: total > 0 ? x.v / total * 100 : 0, delta: pct(x.v, sPrev[k]?.v || 0),
+  }));
+  const oCur = group(cur, (e) => e.op), oPrev = group(prev, (e) => e.op);
+  const ops = Object.entries(oCur).sort((a, b) => b[1].v - a[1].v).map(([k, x]) => {
+    const op = (typeof MOCK !== "undefined" && MOCK.opById?.(k)) || {};
+    return { id: k, name: op.name || k, color: op.color || "var(--fg-3)", v: x.v, o: x.o, ticket: x.o > 0 ? x.v / x.o : 0, delta: pct(x.v, oPrev[k]?.v || 0) };
+  });
+  const byMethod = methods.map((m) => {
+    const v = cur.reduce((s, e) => s + (e.methods?.[m.id] || 0), 0);
+    return { id: m.id, label: m.label, color: m.color, v, share: total > 0 ? v / total * 100 : 0 };
+  }).filter((m) => m.v > 0).sort((a, b) => b.v - a.v);
+
+  return {
+    range: r, label: revenueRangeLabel(r.from, r.to), cmpLabel: revenueRangeLabel(r.cmpFrom, r.cmpTo),
+    total, orders, ticket, pTotal, avgDay, projection, entriesCount: cur.length,
+    dTotal: pct(total, pTotal), dOrders: pct(orders, pOrders), dTicket: pct(ticket, pTicket),
+    days, channels, ops, byMethod,
+  };
+}
+
+// Escala "bonita" para o eixo (1-2-5).
+function _rvNiceMax(v) {
+  if (!(v > 0)) return 1000;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 1.2, 1.6, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * p >= v) return m * p;
+  return 10 * p;
+}
+const _rvAxis = (v) => v >= 1000 ? `${(v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} mil` : String(Math.round(v));
+
+// Detalhe do dia clicado no gráfico.
+function revenueDayDetail(d) {
+  const dt = _rvDate(d.iso);
+  const dPct = d.pv > 0 ? (d.v / d.pv - 1) * 100 : null;
+  return {
+    title: `${RV_DOW_LONG[dt.getDay()].slice(0, 3)}, ${dt.getDate()} de ${RV_MONTHS_LONG[dt.getMonth()]}`,
+    v: _fmtBRLShort(d.v), ped: `${d.o.toLocaleString("pt-BR")} pedidos`, tk: d.o > 0 ? `ticket ${_fmtBRL(d.v / d.o)}` : "sem pedidos",
+    dTxt: dPct == null ? "sem lançamento no mesmo dia do mês anterior" : `${ckDeltaText(dPct)} vs ${_isoToBR(d.pIso)}`,
+    dFg: dPct == null ? "var(--fg-3)" : dPct >= 0 ? "var(--ok)" : "var(--crit)",
+  };
+}
+
+// Opções de período: 7 dias, este mês, mês anterior e meses com lançamento.
+function revenuePeriodOptions(entries, now = new Date()) {
+  const lmDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const seg = [
+    { id: "7d", label: "7 dias" },
+    { id: "mtd", label: "Este mês" },
+    { id: "lm", label: RV_MONTHS_LONG[lmDate.getMonth()][0].toUpperCase() + RV_MONTHS_LONG[lmDate.getMonth()].slice(1) },
+  ];
+  const skip = new Set([_rvIso(now).slice(0, 7), _rvIso(lmDate).slice(0, 7)]);
+  const months = [...new Set(entries.map((e) => String(e.date || "").slice(0, 7)).filter((m) => m.length === 7 && !skip.has(m)))]
+    .sort().reverse()
+    .map((m) => ({ id: m, label: `${RV_MONTHS_LONG[Number(m.slice(5, 7)) - 1]} de ${m.slice(0, 4)}` }));
+  return { seg, months };
+}
+
+function RevenueDailyChart({ days, selected, onPick, height = 200, compact }) {
+  const max = _rvNiceMax(Math.max(...days.map((d) => Math.max(d.v, d.pv)), 0));
+  const ticks = [1, 0.75, 0.5, 0.25, 0].map((f) => max * f);
+  const gap = days.length > 20 ? 3 : 6;
+  const bars = (
+    <div role="img" aria-label="Faturamento por dia no período, com o mesmo dia do mês anterior marcado" style={{
+      position: "relative", height, display: "flex", alignItems: "flex-end", gap, borderBottom: "1px solid var(--line)",
+      background: compact ? undefined : `repeating-linear-gradient(to top, transparent 0, transparent ${height / 4 - 1}px, var(--line-soft) ${height / 4 - 1}px, var(--line-soft) ${height / 4}px)`,
+    }}>
+      {days.map((d) => {
+        const on = selected === d.iso;
+        return (
+          <button key={d.iso} type="button" title={`${_isoToBR(d.iso)} · ${_fmtBRLShort(d.v)}`} aria-label={`${_isoToBR(d.iso)} · ${_fmtBRLShort(d.v)}`}
+            onClick={() => onPick(on ? null : d.iso)} className="rv-bar"
+            style={{ position: "relative", flex: 1, height: "100%", display: "flex", alignItems: "flex-end", background: "none", border: 0, padding: 0, cursor: "pointer" }}>
+            <span style={{ display: "block", width: "100%", height: `${(d.v / max * 100).toFixed(1)}%`, background: on ? "var(--fg-0)" : "var(--accent-bright)", borderRadius: compact ? "3px 3px 0 0" : "4px 4px 0 0" }} />
+            {!compact && d.pv > 0 && <span style={{ position: "absolute", left: -2, right: -2, bottom: `${(d.pv / max * 100).toFixed(1)}%`, height: 2, background: "var(--fg-0)" }} />}
+          </button>
+        );
+      })}
+    </div>
+  );
+  if (compact) return bars;
+  return (
+    <>
+      <div style={{ display: "grid", gridTemplateColumns: "44px minmax(0,1fr)", gap: 8 }}>
+        <div className="tnum" aria-hidden="true" style={{ height, display: "flex", flexDirection: "column", justifyContent: "space-between", fontSize: 11, color: "var(--fg-3)", textAlign: "right" }}>
+          {ticks.map((t, i) => <span key={i}>{_rvAxis(t)}</span>)}
+        </div>
+        {bars}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "44px minmax(0,1fr)", gap: 8, marginTop: -6 }}>
+        <span />
+        <div style={{ display: "flex", gap }}>
+          {days.map((d, i) => (
+            <span key={d.iso} className="tnum" style={{ flex: 1, textAlign: "center", fontSize: 11, color: selected === d.iso ? "var(--fg-0)" : "var(--fg-3)", visibility: days.length > 20 && i % 2 ? "hidden" : "visible" }}>
+              {_rvDate(d.iso).getDate()}
+            </span>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+// Linha de barra de participação dentro das tabelas.
+function _RvShareBar({ w, color }) {
+  return (
+    <span style={{ display: "block", marginTop: 5, height: 4, background: "var(--bg-3)", borderRadius: 2, overflow: "hidden" }}>
+      <span style={{ display: "block", height: "100%", width: `${Math.max(0, Math.min(100, w)).toFixed(1)}%`, background: color }} />
+    </span>
+  );
+}
+
+function RevenueOverview({ ov, prevMonthName }) {
+  const [day, setDay] = useState(null);
+  useEffect(() => { setDay(null); }, [ov.range.from, ov.range.to]);
+  const dd = day ? ov.days.find((d) => d.iso === day) : null;
+  const det = dd ? revenueDayDetail(dd) : null;
+  const opMax = ov.ops[0]?.v || 0;
+  const th = { fontSize: 12, color: "var(--fg-3)", fontWeight: 400 };
+  const gridHead = { display: "grid", gap: 10, padding: "8px 20px", background: "var(--bg-2)", borderTop: "1px solid var(--line)", borderBottom: "1px solid var(--line)" };
+  const gridRow = { display: "grid", gap: 10, alignItems: "center", padding: "11px 20px", borderBottom: "1px solid var(--line-soft)", fontSize: 13 };
+  const kv = (label, value, extra) => (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+      <span style={{ color: "var(--fg-2)" }}>{label}</span>
+      <span className="tnum">{value}{extra}</span>
+    </div>
+  );
+  const dl = (p) => p == null ? null : <span style={{ color: p >= 0 ? "var(--ok)" : "var(--crit)" }}> {ckDeltaText(p)}</span>;
+
+  return (
+    <>
+      <div className="rv-grid-2" style={{ padding: "20px 32px 0", display: "grid", gridTemplateColumns: "minmax(0,1.6fr) minmax(0,1fr)", gap: 16, alignItems: "stretch" }}>
+        <CkCard title="Faturamento por dia"
+          sub={`Barra = ${ov.label} · traço = mesmo dia em ${prevMonthName} · clique num dia`}
+          right={<span style={{ display: "flex", gap: 12, fontSize: 12, color: "var(--fg-2)", flexShrink: 0 }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "var(--accent-bright)" }} />Período</span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 2, background: "var(--fg-0)" }} />{prevMonthName}</span>
+          </span>}
+          bodyStyle={{ gap: 12 }}>
+          <RevenueDailyChart days={ov.days} selected={day} onPick={setDay} />
+          {det && (
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14, padding: "10px 14px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)", fontSize: 13 }}>
+              <strong style={{ fontWeight: 600 }}>{det.title}</strong>
+              <span className="tnum" style={{ fontWeight: 600 }}>{det.v}</span>
+              <span className="tnum" style={{ color: "var(--fg-2)" }}>{det.ped} · {det.tk}</span>
+              <span className="tnum" style={{ fontWeight: 600, color: det.dFg }}>{det.dTxt}</span>
+              <button type="button" className="btn" data-variant="ghost" data-size="sm" aria-label="Fechar" onClick={() => setDay(null)} style={{ marginLeft: "auto", padding: "3px 7px" }}><I.X size={13} /></button>
+            </div>
+          )}
+        </CkCard>
+
+        <CkCard title="Faturamento bruto" right={<span style={{ fontSize: 12, color: "var(--fg-3)" }}>{ov.label}</span>} bodyStyle={{ gap: 14 }}>
+          <div>
+            <span className="tnum" style={{ fontSize: 32, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.1, color: "var(--fg-0)" }}>{_fmtBRLShort(ov.total)}</span>
+            <div style={{ marginTop: 4, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              {ov.dTotal != null && <CkPill tone={ckDeltaTone(ov.dTotal)}>{ckDeltaText(ov.dTotal)}</CkPill>}
+              <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)" }}>vs {ov.cmpLabel} · {_fmtBRLShort(ov.pTotal)}</span>
+            </div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 9, paddingTop: 12, borderTop: "1px solid var(--line)", fontSize: 13 }}>
+            {kv("Pedidos", <strong style={{ fontWeight: 600 }}>{ov.orders.toLocaleString("pt-BR")}</strong>, dl(ov.dOrders))}
+            {kv("Ticket médio", <strong style={{ fontWeight: 600 }}>{_fmtBRL(ov.ticket)}</strong>, dl(ov.dTicket))}
+            {kv("Média por dia", <strong style={{ fontWeight: 600 }}>{_fmtBRLShort(ov.avgDay)}</strong>)}
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center" }}>
+              <span style={{ color: "var(--fg-2)" }}>Taxas dos canais</span>
+              <CkPill tone="neutral">em breve</CkPill>
+            </div>
+          </div>
+          {ov.projection && (
+            <div style={{ marginTop: "auto", padding: "10px 12px", background: "var(--bg-2)", borderRadius: 10, fontSize: 12.5, color: "var(--fg-2)" }}>
+              Projeção do mês <strong className="tnum" style={{ fontWeight: 600, color: "var(--fg-0)" }}>{_fmtBRLShort(ov.projection.v)}</strong>
+              {ov.projection.vsPrev != null && <> · {ckDeltaText(ov.projection.vsPrev)} sobre {prevMonthName}</>}
+            </div>
+          )}
+        </CkCard>
+      </div>
+
+      <div className="rv-grid-2" style={{ padding: "16px 32px 0", display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 16, alignItems: "stretch" }}>
+        <CkCard title="Por canal" sub="Origem do lançamento (integração ou manual)" flush>
+          <div style={{ ...gridHead, gridTemplateColumns: "minmax(0,1fr) 100px 70px 64px" }}>
+            <span style={th}>Canal</span><span style={{ ...th, textAlign: "right" }}>Bruto</span><span style={{ ...th, textAlign: "right" }}>Pedidos</span><span style={{ ...th, textAlign: "right" }}>vs ant.</span>
+          </div>
+          {ov.channels.length === 0 && <div style={{ padding: 20, fontSize: 12.5, color: "var(--fg-3)" }}>Sem lançamentos no período.</div>}
+          {ov.channels.map((c) => (
+            <div key={c.id} style={{ ...gridRow, gridTemplateColumns: "minmax(0,1fr) 100px 70px 64px" }}>
+              <span style={{ minWidth: 0 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 500 }}>
+                  <span style={{ width: 8, height: 8, borderRadius: 2, background: c.color }} />{c.label}
+                  <span className="tnum" style={{ fontWeight: 400, color: "var(--fg-3)" }}>{c.share.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%</span>
+                </span>
+                <_RvShareBar w={c.share} color={c.color} />
+              </span>
+              <span className="tnum" style={{ textAlign: "right", fontWeight: 600 }}>{_fmtBRLShort(c.v)}</span>
+              <span className="tnum" style={{ textAlign: "right", color: "var(--fg-2)" }}>{c.o.toLocaleString("pt-BR")}</span>
+              <span className="tnum" style={{ textAlign: "right", fontWeight: 600, color: c.delta == null ? "var(--fg-3)" : c.delta >= 0 ? "var(--ok)" : "var(--crit)" }}>{ckDeltaText(c.delta)}</span>
+            </div>
+          ))}
+        </CkCard>
+
+        <CkCard title="Por operação" sub={`Variação contra ${ov.cmpLabel}`} flush>
+          <div style={{ ...gridHead, gridTemplateColumns: "minmax(0,1fr) 96px 64px 80px 64px" }}>
+            <span style={th}>Operação</span><span style={{ ...th, textAlign: "right" }}>Bruto</span><span style={{ ...th, textAlign: "right" }}>Pedidos</span><span style={{ ...th, textAlign: "right" }}>Ticket</span><span style={{ ...th, textAlign: "right" }}>vs ant.</span>
+          </div>
+          {ov.ops.length === 0 && <div style={{ padding: 20, fontSize: 12.5, color: "var(--fg-3)" }}>Sem lançamentos no período.</div>}
+          {ov.ops.map((o) => (
+            <div key={o.id} style={{ ...gridRow, gridTemplateColumns: "minmax(0,1fr) 96px 64px 80px 64px" }}>
+              <span style={{ minWidth: 0 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 500 }}><span style={{ width: 8, height: 8, borderRadius: "50%", background: o.color }} />{o.name}</span>
+                <_RvShareBar w={opMax > 0 ? o.v / opMax * 100 : 0} color={o.color} />
+              </span>
+              <span className="tnum" style={{ textAlign: "right", fontWeight: 600 }}>{_fmtBRLShort(o.v)}</span>
+              <span className="tnum" style={{ textAlign: "right", color: "var(--fg-2)" }}>{o.o.toLocaleString("pt-BR")}</span>
+              <span className="tnum" style={{ textAlign: "right", color: "var(--fg-2)" }}>{_fmtBRL(o.ticket)}</span>
+              <span className="tnum" style={{ textAlign: "right", fontWeight: 600, color: o.delta == null ? "var(--fg-3)" : o.delta >= 0 ? "var(--ok)" : "var(--crit)" }}>{ckDeltaText(o.delta)}</span>
+            </div>
+          ))}
+        </CkCard>
+      </div>
+
+      <div style={{ padding: "16px 32px 28px" }}>
+        <CkCard title="Por forma de pagamento" sub={`${ov.label} · soma dos fechamentos`}>
+          {ov.byMethod.length === 0 ? (
+            <div style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Sem lançamentos no período.</div>
+          ) : (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 10 }}>
+              {ov.byMethod.map((m) => (
+                <div key={m.id} style={{ padding: "12px 14px", border: "1px solid var(--line)", borderRadius: 12, display: "flex", flexDirection: "column", gap: 4 }}>
+                  <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ width: 6, height: 6, borderRadius: "50%", background: m.color || "var(--fg-3)" }} />{m.share.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%
+                  </span>
+                  <span style={{ fontSize: 13.5, fontWeight: 600 }}>{m.label}</span>
+                  <span className="tnum" style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em" }}>{_fmtBRLShort(m.v)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </CkCard>
+      </div>
+    </>
+  );
+}
+
 function Revenue({ scope }) {
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
   // Quando online, começa vazio pra evitar flash de MOCK; offline usa MOCK
@@ -56,10 +381,8 @@ function Revenue({ scope }) {
     dbStatus.isOnline ? [] : MOCK.PAYMENT_METHODS
   );
   const [pageLoading, setPageLoading] = useState(true);
-  const [view,      setView]      = useState("daily"); // daily | byop | list
-  const _now = new Date();
-  const [filterYear,  setFilterYear]  = useState(String(_now.getFullYear()));
-  const [filterMonth, setFilterMonth] = useState(String(_now.getMonth() + 1).padStart(2, "0")); // "01".."12" | "all"
+  const [view,      setView]      = useState("geral"); // geral | daily | byop | list
+  const [period,    setPeriod]    = useState("mtd");   // 7d | mtd | lm | YYYY-MM
   const [editing,   setEditing]   = useState(null);    // entry sendo editada
   const [creating,  setCreating]  = useState(false);
   const [shifts,    setShifts]    = useState([]);      // turnos de todas as operações do tenant
@@ -108,34 +431,14 @@ function Revenue({ scope }) {
   const ops = MOCK.OPERATIONS.filter((o) => o.id !== "all");
   const methods = methodsState;
 
-  // Anos presentes nos dados — usado nas opções do filtro. Inclui o ano atual mesmo sem dados.
-  const yearsAvailable = useMemo(() => {
-    const set = new Set(entries.map((e) => String(e.date || "").slice(0, 4)).filter(Boolean));
-    set.add(String(_now.getFullYear()));
-    return [...set].sort().reverse();
-  }, [entries]);
-
-  // Aplica filtro de escopo (operação) + período (ano + mês opcional)
-  const visible = useMemo(() => {
-    let list = scope === "all" ? entries : entries.filter((e) => e.op === scope);
-    if (filterYear)  list = list.filter((e) => String(e.date || "").slice(0, 4) === filterYear);
-    if (filterMonth !== "all") list = list.filter((e) => String(e.date || "").slice(5, 7) === filterMonth);
-    return list;
-  }, [entries, scope, filterYear, filterMonth]);
-
-  const MONTH_PT = ["Jan","Fev","Mar","Abr","Mai","Jun","Jul","Ago","Set","Out","Nov","Dez"];
-  const periodLabel = filterMonth === "all"
-    ? `Ano ${filterYear}`
-    : `${MONTH_PT[Number(filterMonth) - 1]}/${filterYear}`;
-
-  // Totais consolidados
-  const totalRevenue = visible.reduce((s, e) => s + (e.revenue || 0), 0);
-  const totalOrders  = visible.reduce((s, e) => s + (e.orders  || 0), 0);
-  const avgTicket    = totalOrders > 0 ? totalRevenue / totalOrders : 0;
-  const totalByMethod = methods.reduce((acc, m) => {
-    acc[m.id] = visible.reduce((s, e) => s + (e.methods?.[m.id] || 0), 0);
-    return acc;
-  }, {});
+  // Escopo (operação) + período. A visão geral compara com as mesmas datas do mês anterior.
+  const scoped = useMemo(() => scope === "all" ? entries : entries.filter((e) => e.op === scope), [entries, scope]);
+  const range = useMemo(() => revenueRange(period), [period]);
+  const visible = useMemo(() => scoped.filter((e) => { const d = String(e.date || "").slice(0, 10); return d >= range.from && d <= range.to; }), [scoped, range]);
+  const ov = useMemo(() => revenueOverview(scoped, period, methods), [scoped, period, methods]);
+  const periodOpts = useMemo(() => revenuePeriodOptions(entries), [entries]);
+  const prevMonthName = RV_MONTHS_LONG[_rvDate(range.cmpFrom).getMonth()];
+  const opsCount = new Set(visible.map((e) => e.op)).size;
 
   const upsert = async (draft) => {
     const revenue = methods.reduce((s, m) => s + (Number(draft.methods[m.id]) || 0), 0);
@@ -214,82 +517,62 @@ function Revenue({ scope }) {
     window.showToast("Lançamento removido", { tone: "warn" });
   };
 
+  const exportCsv = () => {
+    const head = ["Data", "Operação", "Origem", "Turno", ...methods.map((m) => m.label), "Pedidos", "Total"];
+    const num = (v) => (Number(v) || 0).toFixed(2).replace(".", ",");
+    const rows = [...visible].sort((a, b) => a.date.localeCompare(b.date)).map((e) => [
+      _isoToBRFull(e.date), MOCK.opById(e.op)?.name || "", RV_SOURCE_LABEL[e.source] || e.source || "", e.shiftName || "",
+      ...methods.map((m) => num(e.methods?.[m.id])), e.orders || 0, num(e.revenue),
+    ]);
+    ckDownloadCsv(`faturamento-${range.from}-a-${range.to}.csv`, head, rows);
+    window.showToast?.("Faturamento exportado.", { tone: "ok" });
+  };
+
   if (pageLoading) return <PageLoading label="Carregando faturamento…" variant="table" />;
 
+  const isMonthPick = /^\d{4}-\d{2}$/.test(period);
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      {/* Header */}
-      <div style={{ padding: "20px 28px 14px", display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16 }}>
-        <div>
-          <div className="h-eyebrow" style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 10 }}>
-            {scope === "all" ? "Consolidado · todas as operações" : `Operação · ${MOCK.opById(scope).name}`}
-          </div>
-          <h1 className="h-title">Faturamento · {periodLabel}</h1>
-          <p className="h-sub">Registre o fechamento de caixa por dia e operação. A receita alimenta a DRE automaticamente.</p>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <select className="select" data-size="sm"
-                  value={filterMonth}
-                  onChange={(e) => setFilterMonth(e.target.value)}
-                  style={{ padding: "4px 8px", fontSize: 12 }}
-                  title="Mês">
-            <option value="all">Todos os meses</option>
-            {MONTH_PT.map((m, i) => (
-              <option key={i} value={String(i + 1).padStart(2, "0")}>{m}</option>
-            ))}
-          </select>
-          <select className="select" data-size="sm"
-                  value={filterYear}
-                  onChange={(e) => setFilterYear(e.target.value)}
-                  style={{ padding: "4px 8px", fontSize: 12 }}
-                  title="Ano">
-            {yearsAvailable.map((y) => <option key={y} value={y}>{y}</option>)}
-          </select>
-          <RevenueViewTabs value={view} onChange={setView} />
-          <button className="btn" data-variant="primary" data-size="sm" onClick={() => setCreating(true)}>
-            <I.Plus size={13} />Lançar venda
+    <div style={{ height: "100%", overflow: "auto" }}>
+      <CkPageHead
+        eyebrow={`${ov.label} · comparado a ${ov.cmpLabel} · ${scope === "all" ? `${opsCount} ${opsCount === 1 ? "operação" : "operações"}` : MOCK.opById(scope).name}`}
+        title="Faturamento"
+        actions={<>
+          <CkSeg ariaLabel="Período" options={periodOpts.seg} value={isMonthPick ? null : period} onChange={setPeriod} />
+          {periodOpts.months.length > 0 && (
+            <select className="select" aria-label="Outro mês" value={isMonthPick ? period : ""} onChange={(e) => e.target.value && setPeriod(e.target.value)}
+              style={{ height: 38, borderRadius: 10, fontSize: 13, background: isMonthPick ? "var(--fg-0)" : undefined, color: isMonthPick ? "var(--bg-1)" : undefined }}>
+              <option value="">Outro mês…</option>
+              {periodOpts.months.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+            </select>
+          )}
+          <CkBusyButton onClick={exportCsv} disabled={visible.length === 0} style={{ height: 38, borderRadius: 10 }}>Exportar</CkBusyButton>
+          <button className="btn" data-variant="primary" onClick={() => setCreating(true)} style={{ height: 38, borderRadius: 10 }}>
+            <I.Plus size={14} />Lançar venda
           </button>
-        </div>
-      </div>
+        </>}
+      />
+      <CkTabs value={view} onChange={setView} tabs={[
+        { id: "geral", label: "Visão geral" },
+        { id: "daily", label: "Por dia" },
+        { id: "byop",  label: "Por operação" },
+        { id: "list",  label: "Lançamentos", count: visible.length },
+      ]} />
 
-      {/* KPI strip — total + ticket + breakdown por método */}
-      <div style={{ padding: "0 28px 14px" }}>
-        <div style={{
-          display: "grid",
-          gridTemplateColumns: `1.6fr repeat(${methods.length}, 1fr)`,
-          gap: 1, background: "var(--line)",
-          border: "1px solid var(--line-strong)", borderRadius: 4, overflow: "hidden",
-        }}>
-          <KpiCell
-            label="Faturamento total"
-            value={_fmtBRL(totalRevenue)}
-            sub={`${totalOrders} pedidos · ticket médio ${_fmtBRL(avgTicket)} · ${visible.length} fechamentos`}
-            accent
-          />
-          {methods.map((m) => (
-            <KpiCell
-              key={m.id}
-              dotColor={m.color}
-              label={m.label}
-              value={_fmtBRLShort(totalByMethod[m.id])}
-              sub={totalRevenue > 0 ? `${((totalByMethod[m.id] / totalRevenue) * 100).toFixed(1)}%` : "—"}
-            />
-          ))}
+      {view === "geral" ? (
+        <RevenueOverview ov={ov} prevMonthName={prevMonthName} />
+      ) : visible.length === 0 ? (
+        <RevenueEmpty onCreate={() => setCreating(true)} />
+      ) : (
+        <div style={{ paddingBottom: 28 }}>
+          {view === "daily" ? (
+            <ByDayView entries={visible} range={range} />
+          ) : view === "byop" ? (
+            <ByOpView entries={visible} />
+          ) : (
+            <FlatView entries={visible} methods={methods} onEdit={setEditing} />
+          )}
         </div>
-      </div>
-
-      {/* Conteúdo */}
-      <div style={{ flex: 1, overflow: "auto" }}>
-        {visible.length === 0 ? (
-          <RevenueEmpty onCreate={() => setCreating(true)} />
-        ) : view === "daily" ? (
-          <ByDayView entries={visible} methods={methods} onEdit={setEditing} />
-        ) : view === "byop" ? (
-          <ByOpView entries={visible} methods={methods} ops={ops} shifts={shifts} />
-        ) : (
-          <FlatView entries={visible} methods={methods} onEdit={setEditing} />
-        )}
-      </div>
+      )}
 
       {(creating || editing) && (
         <RevenueModal
@@ -304,57 +587,6 @@ function Revenue({ scope }) {
           onDelete={editing ? () => remove(editing.id) : null}
         />
       )}
-    </div>
-  );
-}
-
-// ===== KPI cell =====
-function KpiCell({ label, value, sub, accent, dotColor }) {
-  return (
-    <div style={{ background: "var(--bg-1)", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-      <div style={{
-        display: "flex", alignItems: "center", gap: 6,
-        fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)",
-        letterSpacing: "0.08em", textTransform: "uppercase",
-        whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
-      }}>
-        {dotColor && <span style={{ width: 5, height: 5, borderRadius: 50, background: dotColor, flexShrink: 0 }} />}
-        {label}
-      </div>
-      <div className="mono" style={{
-        fontSize: accent ? 18 : 14, fontWeight: 500,
-        color: accent ? "var(--accent-bright)" : "var(--fg-0)",
-        letterSpacing: "-0.018em",
-        whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
-      }}>{value}</div>
-      <div style={{
-        fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)",
-        whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
-      }}>{sub}</div>
-    </div>
-  );
-}
-
-// ===== View tabs =====
-function RevenueViewTabs({ value, onChange }) {
-  const opts = [
-    { id: "daily", label: "Por dia" },
-    { id: "byop",  label: "Por operação" },
-    { id: "list",  label: "Lista" },
-  ];
-  return (
-    <div style={{ display: "flex", padding: 2, background: "var(--bg-2)", borderRadius: 4, border: "1px solid var(--line)" }}>
-      {opts.map((o) => {
-        const active = o.id === value;
-        return (
-          <button key={o.id} onClick={() => onChange(o.id)} style={{
-            padding: "5px 12px", background: active ? "var(--bg-3)" : "transparent",
-            border: "none", borderRadius: 2,
-            fontSize: 12, color: active ? "var(--fg-0)" : "var(--fg-2)",
-            fontWeight: active ? 500 : 400,
-          }}>{o.label}</button>
-        );
-      })}
     </div>
   );
 }
@@ -376,262 +608,203 @@ function RevenueEmpty({ onCreate }) {
   );
 }
 
-// ===== Por dia =====
-function ByDayView({ entries, methods, onEdit }) {
-  const byDate = {};
-  entries.forEach((e) => {
-    if (!byDate[e.date]) byDate[e.date] = [];
-    byDate[e.date].push(e);
+// ===== Por dia · dia × operação =====
+const _rvShort = (v) => _fmtBRLShort(v);
+function _rvOpsOf(entries) {
+  return [...new Set(entries.map((e) => e.op))].map((id) => {
+    const o = MOCK.opById(id) || {};
+    return { id, name: o.name || String(id), color: o.color };
   });
-  const dates = Object.keys(byDate).sort((a, b) => b.localeCompare(a));
-
-  return (
-    <div style={{ padding: "8px 28px 32px", display: "flex", flexDirection: "column", gap: 14 }}>
-      {dates.map((d) => {
-        const dayEntries = byDate[d];
-        const dayTotal   = dayEntries.reduce((s, e) => s + (e.revenue || 0), 0);
-        const dayOrders  = dayEntries.reduce((s, e) => s + (e.orders  || 0), 0);
-        const byMethod   = methods.reduce((acc, m) => {
-          acc[m.id] = dayEntries.reduce((s, e) => s + (e.methods?.[m.id] || 0), 0);
-          return acc;
-        }, {});
-        return (
-          <div key={d} className="card">
-            <div className="card-header" style={{ display: "flex", alignItems: "center", gap: 16 }}>
-              <div>
-                <span className="h-eyebrow">{_isoToBR(d)} · {_dayName(d)}</span>
-                <div className="card-sub" style={{ display: "block", marginTop: 4 }}>
-                  {dayEntries.length} {dayEntries.length === 1 ? "operação lançada" : "operações lançadas"} · {dayOrders} pedidos
-                </div>
-              </div>
-              <span style={{ flex: 1 }} />
-              <span className="mono" style={{ fontSize: 16, fontWeight: 500, color: "var(--accent-bright)", letterSpacing: "-0.018em" }}>
-                {_fmtBRL(dayTotal)}
-              </span>
-            </div>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th style={{ width: "18%" }}>Operação</th>
-                  {methods.map((m) => <th key={m.id} className="num" style={{ minWidth: 78 }}>{m.short}</th>)}
-                  <th className="num">Pedidos</th>
-                  <th className="num">Ticket médio</th>
-                  <th className="num">Total dia</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {dayEntries.map((e) => <EntryRow key={e.id} e={e} methods={methods} onEdit={onEdit} />)}
-                <tr style={{ background: "var(--bg-2)", borderTop: "1px solid var(--line-strong)" }}>
-                  <td style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-2)", letterSpacing: "0.08em", textTransform: "uppercase" }}>Σ Soma do dia</td>
-                  {methods.map((m) => (
-                    <td key={m.id} className="num" style={{ color: "var(--fg-0)", fontWeight: 500 }}>{_fmtBRLShort(byMethod[m.id])}</td>
-                  ))}
-                  <td className="num" style={{ color: "var(--fg-0)", fontWeight: 500 }}>{dayOrders}</td>
-                  <td className="num" style={{ color: "var(--fg-0)", fontWeight: 500 }}>{dayOrders > 0 ? _fmtBRL(dayTotal / dayOrders) : "—"}</td>
-                  <td className="num" style={{ color: "var(--accent-bright)", fontWeight: 500, fontSize: 13 }}>{_fmtBRL(dayTotal)}</td>
-                  <td />
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        );
-      })}
-    </div>
-  );
 }
 
-// Linha reutilizável de lançamento (op + métodos + pedidos + total)
-function EntryRow({ e, methods, onEdit }) {
-  const op = MOCK.opById(e.op);
-  return (
-    <tr style={{ cursor: "pointer" }} onClick={() => onEdit(e)}>
-      <td>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-          <span style={{ width: 6, height: 6, borderRadius: 50, background: op.color }} />
-          <span style={{ color: "var(--fg-0)", fontWeight: 500 }}>{op.name}</span>
-          {e.shiftName && (
-            <span className="mono" style={{
-              fontSize: 9.5, padding: "1px 6px", borderRadius: 99, letterSpacing: "0.06em", textTransform: "uppercase",
-              color: "var(--fg-2)", background: "var(--bg-3)", border: "1px solid var(--line)",
-            }}>{e.shiftName}</span>
-          )}
-        </span>
-      </td>
-      {methods.map((m) => (
-        <td key={m.id} className="num" style={{ color: e.methods?.[m.id] ? "var(--fg-0)" : "var(--fg-4)" }}>
-          {e.methods?.[m.id] ? _fmtBRLShort(e.methods[m.id]) : "—"}
-        </td>
-      ))}
-      <td className="num">{e.orders}</td>
-      <td className="num" style={{ color: "var(--fg-1)" }}>{e.orders > 0 ? _fmtBRL(e.revenue / e.orders) : "—"}</td>
-      <td className="num" style={{ color: "var(--fg-0)", fontWeight: 500 }}>{_fmtBRL(e.revenue)}</td>
-      <td>
-        <button className="btn" data-variant="ghost" data-size="sm" style={{ padding: "3px 7px" }}
-                onClick={(ev) => { ev.stopPropagation(); onEdit(e); }} title="Editar">
-          <I.More size={12} />
-        </button>
-      </td>
-    </tr>
-  );
-}
-
-// ===== Por operação · consolidado por turno =====
-function ByOpView({ entries, methods, ops, shifts = [] }) {
-  const grouped = {};
-  entries.forEach((e) => {
-    if (!grouped[e.op]) grouped[e.op] = [];
-    grouped[e.op].push(e);
+// Dados do "Por dia": todos os dias do período até hoje (mais recente primeiro).
+function revenueByDay(entries, range) {
+  const today = _todayISO();
+  const last = range.to < today ? range.to : today;
+  const days = [];
+  for (let d = last; d >= range.from; d = _addDaysISO(d, -1)) days.push(d);
+  const rows = days.map((d) => {
+    const es = entries.filter((e) => e.date === d);
+    const byOp = {};
+    es.forEach((e) => { byOp[e.op] = (byOp[e.op] || 0) + (e.revenue || 0); });
+    const tot = es.reduce((s, e) => s + (e.revenue || 0), 0);
+    const ped = es.reduce((s, e) => s + (e.orders || 0), 0);
+    return { d, byOp, tot, ped, dow: _rvDate(d).getDay() };
   });
+  const withSales = rows.filter((r) => r.tot > 0);
+  const total = rows.reduce((s, r) => s + r.tot, 0);
+  const orders = rows.reduce((s, r) => s + r.ped, 0);
+  const best = withSales.reduce((a, r) => (!a || r.tot > a.tot ? r : a), null);
+  const worst = withSales.reduce((a, r) => (!a || r.tot < a.tot ? r : a), null);
+  const dayLbl = (r) => r ? `${_dayName(r.d).toLowerCase()}, ${_isoToBR(r.d)}` : "—";
+  const n = days.length;
+  return {
+    rows, total, orders, ops: _rvOpsOf(entries),
+    kpis: [
+      { label: "Média por dia", value: _rvShort(n ? total / n : 0), sub: `${n} ${n === 1 ? "dia" : "dias"}` },
+      { label: "Melhor dia", value: best ? _rvShort(best.tot) : "—", sub: dayLbl(best) },
+      { label: "Pior dia", value: worst ? _rvShort(worst.tot) : "—", sub: dayLbl(worst) },
+      { label: "Pedidos", value: orders.toLocaleString("pt-BR"), sub: `${n ? Math.round(orders / n) : 0} por dia` },
+    ],
+  };
+}
 
+function ByDayView({ entries, range }) {
+  const { rows, total, orders, ops, kpis } = revenueByDay(entries, range);
+  const cols = `90px repeat(${ops.length}, minmax(0, 1fr)) 110px 80px`;
   return (
-    <div style={{ padding: "8px 28px 32px", display: "flex", flexDirection: "column", gap: 14 }}>
-      {Object.entries(grouped).map(([opId, arr]) => {
-        const op = MOCK.opById(opId);
-        const total  = arr.reduce((s, e) => s + (e.revenue || 0), 0);
-        const orders = arr.reduce((s, e) => s + (e.orders  || 0), 0);
-        const days   = new Set(arr.map((e) => e.date)).size;
-        const byMethod = methods.reduce((acc, m) => {
-          acc[m.id] = arr.reduce((s, e) => s + (e.methods?.[m.id] || 0), 0);
-          return acc;
-        }, {});
-
-        // Consolida os lançamentos por turno (ordenados pelo sort_order do turno).
-        const opUuid = arr[0]?.operationId || op?.id;
-        const groups = {};
-        arr.forEach((e) => {
-          const k = e.shiftId || "__none__";
-          (groups[k] = groups[k] || []).push(e);
-        });
-        const shiftRows = [];
-        shifts.filter((s) => s.operation_id === opUuid).forEach((s) => {
-          if (groups[s.id]) { shiftRows.push({ key: s.id, name: s.name, entries: groups[s.id] }); delete groups[s.id]; }
-        });
-        Object.entries(groups).forEach(([k, ents]) => {
-          shiftRows.push({ key: k, name: k === "__none__" ? "Sem turno" : (ents[0].shiftName || "Turno"), entries: ents });
-        });
-        return (
-          <div key={opId} className="card">
-            <div className="card-header" style={{ display: "flex", alignItems: "center", gap: 16 }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-                <span style={{ width: 8, height: 8, borderRadius: 50, background: op.color }} />
-                <h3 className="card-title">{op.name}</h3>
-                <span className="card-sub">{days} {days === 1 ? "dia" : "dias"} · {orders} pedidos · ticket médio {_fmtBRL(orders > 0 ? total / orders : 0)}</span>
-              </span>
-              <span style={{ flex: 1 }} />
-              <span className="mono" style={{ fontSize: 16, fontWeight: 500, color: "var(--accent-bright)", letterSpacing: "-0.018em" }}>{_fmtBRL(total)}</span>
-            </div>
-
-            {/* Barra empilhada por método */}
-            <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-soft)" }}>
-              <div style={{ display: "flex", height: 6, borderRadius: 3, overflow: "hidden", background: "var(--bg-3)" }}>
-                {methods.map((m) => {
-                  const pct = total > 0 ? (byMethod[m.id] / total) * 100 : 0;
-                  if (pct < 0.1) return null;
-                  return <div key={m.id} title={`${m.label} ${pct.toFixed(1)}%`} style={{ width: `${pct}%`, background: m.color }} />;
-                })}
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 14, marginTop: 10 }}>
-                {methods.map((m) => {
-                  const v = byMethod[m.id] || 0;
-                  const pct = total > 0 ? (v / total) * 100 : 0;
-                  return (
-                    <span key={m.id} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5 }}>
-                      <span style={{ width: 6, height: 6, borderRadius: 50, background: m.color }} />
-                      <span style={{ color: "var(--fg-2)" }}>{m.label}</span>
-                      <span className="mono" style={{ color: "var(--fg-0)" }}>{_fmtBRLShort(v)}</span>
-                      <span className="mono" style={{ color: "var(--fg-3)" }}>· {pct.toFixed(1)}%</span>
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
-
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Turno</th>
-                  {methods.map((m) => <th key={m.id} className="num" style={{ minWidth: 70 }}>{m.short}</th>)}
-                  <th className="num">Dias</th>
-                  <th className="num">Pedidos</th>
-                  <th className="num">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shiftRows.map((row) => {
-                  const rBy     = methods.reduce((acc, m) => { acc[m.id] = row.entries.reduce((s, e) => s + (e.methods?.[m.id] || 0), 0); return acc; }, {});
-                  const rOrders = row.entries.reduce((s, e) => s + (e.orders  || 0), 0);
-                  const rTotal  = row.entries.reduce((s, e) => s + (e.revenue || 0), 0);
-                  const rDays   = new Set(row.entries.map((e) => e.date)).size;
-                  return (
-                    <tr key={row.key}>
-                      <td style={{ fontSize: 12.5, color: "var(--fg-1)" }}>{row.name}</td>
-                      {methods.map((m) => (
-                        <td key={m.id} className="num" style={{ color: rBy[m.id] ? "var(--fg-1)" : "var(--fg-4)" }}>
-                          {rBy[m.id] ? _fmtBRLShort(rBy[m.id]) : "—"}
-                        </td>
-                      ))}
-                      <td className="num mono" style={{ color: "var(--fg-2)" }}>{rDays}</td>
-                      <td className="num">{rOrders}</td>
-                      <td className="num" style={{ color: "var(--fg-0)", fontWeight: 500 }}>{_fmtBRL(rTotal)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        );
-      })}
-    </div>
+    <>
+      <CkKpiRow items={kpis} />
+      <CkTableCard
+        title="Faturamento por dia"
+        sub="Fim de semana em cinza · valores brutos"
+        cols={cols}
+        minWidth={300 + ops.length * 110}
+        head={[{ label: "Dia" }, ...ops.map((o) => ({ label: o.name, align: "right" })), { label: "Total", align: "right" }, { label: "Pedidos", align: "right" }]}
+        rows={rows.map((r) => ({
+          key: r.d,
+          bg: r.dow === 0 || r.dow === 6 ? "var(--bg-2)" : undefined,
+          cells: [
+            <CkCell2 main={_isoToBR(r.d)} sub={_dayName(r.d)} tnum />,
+            ...ops.map((o) => <span className="tnum" style={{ color: r.byOp[o.id] ? "var(--fg-1)" : "var(--fg-4)" }}>{r.byOp[o.id] ? _rvShort(r.byOp[o.id]) : "—"}</span>),
+            <span className="tnum" style={{ fontWeight: 600 }}>{r.tot ? _rvShort(r.tot) : "—"}</span>,
+            <span className="tnum" style={{ color: "var(--fg-2)" }}>{r.ped || "—"}</span>,
+          ],
+        }))}
+        footer={`Total do período ${_rvShort(total)} · ${orders.toLocaleString("pt-BR")} pedidos`}
+      />
+      <div style={{ height: 28 }} />
+    </>
   );
 }
 
-// ===== Lista plana =====
+// ===== Por operação · participação + turnos =====
+// Dados do "Por operação": totais por operação e por operação × turno.
+function revenueByOp(entries) {
+  const ops = _rvOpsOf(entries);
+  const total = entries.reduce((s, e) => s + (e.revenue || 0), 0);
+  const orders = entries.reduce((s, e) => s + (e.orders || 0), 0);
+  const opRows = ops.map((o) => {
+    const es = entries.filter((e) => e.op === o.id);
+    const tot = es.reduce((s, e) => s + (e.revenue || 0), 0);
+    const ped = es.reduce((s, e) => s + (e.orders || 0), 0);
+    return { ...o, tot, ped, share: total > 0 ? (tot / total) * 100 : 0 };
+  }).sort((a, b) => b.tot - a.tot);
+  const shiftNames = [...new Set(entries.map((e) => e.shiftName || "Sem turno"))];
+  const turnRows = [];
+  opRows.forEach((o) => {
+    shiftNames.forEach((sn) => {
+      const es = entries.filter((e) => e.op === o.id && (e.shiftName || "Sem turno") === sn);
+      if (!es.length) return;
+      turnRows.push({
+        key: o.id + "|" + sn, o, sn,
+        tot: es.reduce((s, e) => s + (e.revenue || 0), 0),
+        ped: es.reduce((s, e) => s + (e.orders || 0), 0),
+      });
+    });
+  });
+  return { total, orders, opRows, shiftNames, turnRows };
+}
+
+function ByOpView({ entries }) {
+  const [shiftF, setShiftF] = useState("all");
+  const { total, orders, opRows, shiftNames, turnRows } = revenueByOp(entries);
+  const turnVisible = shiftF === "all" ? turnRows : turnRows.filter((r) => r.sn === shiftF);
+  const tk = (t, p) => p > 0 ? _fmtBRL(t / p) : "—";
+  return (
+    <>
+      <CkTableCard
+        title="Por operação"
+        sub="Participação no faturamento bruto"
+        cols="minmax(0, 1.4fr) 120px 90px 100px minmax(160px, 1fr)"
+        minWidth={640}
+        head={[{ label: "Operação" }, { label: "Total", align: "right" }, { label: "Pedidos", align: "right" }, { label: "Ticket", align: "right" }, { label: "Participação", align: "right" }]}
+        rows={opRows.map((o) => ({
+          key: o.id,
+          cells: [
+            <CkDotName color={o.color} name={o.name} />,
+            <span className="tnum" style={{ fontWeight: 600 }}>{_rvShort(o.tot)}</span>,
+            <span className="tnum" style={{ color: "var(--fg-2)" }}>{o.ped.toLocaleString("pt-BR")}</span>,
+            <span className="tnum" style={{ color: "var(--fg-2)" }}>{tk(o.tot, o.ped)}</span>,
+            <CkShare pct={o.share} color={o.color} />,
+          ],
+        }))}
+        footer={`Total ${_rvShort(total)} · ${orders.toLocaleString("pt-BR")} pedidos · ticket médio ${tk(total, orders)}`}
+      />
+      <CkTableCard
+        title="Por turno"
+        sub="Mesma divisão, separada por turno"
+        right={shiftNames.length > 1 && (
+          <CkSeg ariaLabel="Turno" value={shiftF} onChange={setShiftF}
+            options={[{ id: "all", label: "Todos" }, ...shiftNames.map((n) => ({ id: n, label: n }))]} />
+        )}
+        cols="minmax(0, 1.4fr) minmax(0, 1fr) 120px 90px 100px"
+        minWidth={600}
+        head={[{ label: "Operação" }, { label: "Turno" }, { label: "Total", align: "right" }, { label: "Pedidos", align: "right" }, { label: "Ticket", align: "right" }]}
+        rows={turnVisible.map((r) => ({
+          key: r.key,
+          cells: [
+            <CkDotName color={r.o.color} name={r.o.name} />,
+            <span style={{ color: "var(--fg-2)" }}>{r.sn}</span>,
+            <span className="tnum" style={{ fontWeight: 600 }}>{_rvShort(r.tot)}</span>,
+            <span className="tnum" style={{ color: "var(--fg-2)" }}>{r.ped.toLocaleString("pt-BR")}</span>,
+            <span className="tnum" style={{ color: "var(--fg-2)" }}>{tk(r.tot, r.ped)}</span>,
+          ],
+        }))}
+      />
+      <div style={{ height: 28 }} />
+    </>
+  );
+}
+
+// ===== Lançamentos =====
+function revenuePayLabel(e, methods) {
+  const used = methods.filter((m) => (e.methods?.[m.id] || 0) > 0);
+  if (used.length === 0) return "—";
+  if (used.length <= 2) return used.map((m) => m.label).join(" + ");
+  return `${used.length} formas`;
+}
+
 function FlatView({ entries, methods, onEdit }) {
+  const [src, setSrc] = useState("all");
+  const [q, setQ] = useState("");
+  const sources = [...new Set(entries.map((e) => e.source || "outro"))];
+  const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const nq = norm(q.trim());
+  const rows = [...entries]
+    .filter((e) => src === "all" || (e.source || "outro") === src)
+    .filter((e) => !nq || norm(MOCK.opById(e.op)?.name).includes(nq) || norm(RV_SOURCE_LABEL[e.source] || e.source).includes(nq))
+    .sort((a, b) => b.date.localeCompare(a.date));
   return (
-    <table className="table">
-      <thead>
-        <tr>
-          <th style={{ width: 90 }}>Data</th>
-          <th>Operação</th>
-          {methods.map((m) => <th key={m.id} className="num" style={{ minWidth: 70 }}>{m.short}</th>)}
-          <th className="num">Pedidos</th>
-          <th className="num">Total</th>
-          <th>Status</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        {[...entries].sort((a, b) => b.date.localeCompare(a.date)).map((e) => {
-          const op = MOCK.opById(e.op);
-          return (
-            <tr key={e.id} style={{ cursor: "pointer" }} onClick={() => onEdit(e)}>
-              <td className="mono" style={{ fontSize: 11.5, color: "var(--fg-1)" }}>{_isoToBR(e.date)}</td>
-              <td>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ width: 6, height: 6, borderRadius: 50, background: op.color }} />
-                  <span style={{ color: "var(--fg-0)", fontWeight: 500 }}>{op.name}</span>
-                </span>
-              </td>
-              {methods.map((m) => (
-                <td key={m.id} className="num" style={{ color: e.methods?.[m.id] ? "var(--fg-1)" : "var(--fg-4)" }}>
-                  {e.methods?.[m.id] ? _fmtBRLShort(e.methods[m.id]) : "—"}
-                </td>
-              ))}
-              <td className="num">{e.orders}</td>
-              <td className="num" style={{ color: "var(--fg-0)", fontWeight: 500 }}>{_fmtBRL(e.revenue)}</td>
-              <td><span className="badge" data-tone={e.status === "confirmed" ? "ok" : "warn"}>{e.status === "confirmed" ? "Conf." : "Pend."}</span></td>
-              <td>
-                <button className="btn" data-variant="ghost" data-size="sm" style={{ padding: "3px 7px" }}
-                        onClick={(ev) => { ev.stopPropagation(); onEdit(e); }}>
-                  <I.More size={12} />
-                </button>
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <CkTableCard
+      title="Lançamentos de venda"
+      sub="Clique em Editar para corrigir valor, canal ou turno"
+      right={<>
+        {sources.length > 1 && (
+          <CkSeg ariaLabel="Origem" value={src} onChange={setSrc}
+            options={[{ id: "all", label: "Todos" }, ...sources.map((s) => ({ id: s, label: RV_SOURCE_LABEL[s] || s }))]} />
+        )}
+        <CkSearch value={q} onChange={setQ} placeholder="Buscar operação ou canal" />
+      </>}
+      cols="80px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 70px 110px 90px"
+      minWidth={900}
+      head={[{ label: "Data" }, { label: "Operação" }, { label: "Origem / canal" }, { label: "Pagamento" }, { label: "Pedidos", align: "right" }, { label: "Valor", align: "right" }, { label: "", align: "right" }]}
+      rows={rows.map((e) => {
+        const op = MOCK.opById(e.op);
+        return {
+          key: e.id,
+          cells: [
+            <CkCell2 main={_isoToBR(e.date)} sub={_dayName(e.date)} tnum />,
+            <CkDotName color={op?.color} name={op?.name || "—"} />,
+            <CkCell2 main={RV_SOURCE_LABEL[e.source] || e.source || "—"} sub={e.shiftName || ""} />,
+            <span style={{ color: "var(--fg-2)" }}>{revenuePayLabel(e, methods)}</span>,
+            <span className="tnum" style={{ color: "var(--fg-2)" }}>{e.orders || 0}</span>,
+            <span className="tnum" style={{ fontWeight: 600 }}>{_fmtBRL(e.revenue)}</span>,
+            <button className="btn" data-size="sm" onClick={() => onEdit(e)} style={{ borderRadius: 8 }}>Editar</button>,
+          ],
+        };
+      })}
+    />
   );
 }
 
@@ -1026,4 +1199,7 @@ function RevenueModal({ initial, methods, ops, shifts = [], entries = [], defaul
   );
 }
 
-window.Revenue = Revenue;
+Object.assign(window, {
+  Revenue, revenueRange, revenueOverview, revenuePeriodOptions, revenueDayDetail, RevenueDailyChart,
+  RV_MONTHS_LONG, RV_SOURCE_LABEL, revenueByDay, revenueByOp, revenuePayLabel,
+});

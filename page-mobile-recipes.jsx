@@ -193,7 +193,7 @@ function MobileRecipes({ scope = "all" }) {
                 display: "inline-flex", alignItems: "center", gap: 5,
               }}>
                 {c.label}
-                <span style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: active ? "var(--fg-2)" : "var(--fg-3)" }}>{c.count}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 10.5, color: active ? "var(--fg-2)" : "var(--fg-3)" }}>{c.count}</span>
               </button>
             );
           })}
@@ -261,9 +261,9 @@ function RecipeCard({ item, isPrep, onTap }) {
         </div>
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 5 }}>
           {isPrep ? (
-            <><span style={{ fontFamily: "var(--mono)", fontSize: 13, color: "var(--fg-0)", fontWeight: 600 }}>{_rcBRL(item.unitCost || 0)}</span><span style={{ fontSize: 10.5, color: "var(--fg-3)" }}>/{item.yieldUnit || "kg"}</span></>
+            <><span style={{ fontVariantNumeric: "tabular-nums", fontSize: 13, color: "var(--fg-0)", fontWeight: 600 }}>{_rcBRL(item.unitCost || 0)}</span><span style={{ fontSize: 10.5, color: "var(--fg-3)" }}>/{item.yieldUnit || "kg"}</span></>
           ) : (
-            <><span style={{ fontFamily: "var(--mono)", fontSize: 13, color: "var(--fg-0)", fontWeight: 600 }}>{_rcBRL(price)}</span><MBadge tone={cmvTone}>CMV {cmv.toFixed(0)}%</MBadge></>
+            <><span style={{ fontVariantNumeric: "tabular-nums", fontSize: 13, color: "var(--fg-0)", fontWeight: 600 }}>{_rcBRL(price)}</span><MBadge tone={cmvTone}>CMV {cmv.toFixed(0)}%</MBadge></>
           )}
         </div>
       </div>
@@ -378,13 +378,13 @@ function RecipeSheet({ item, isPrep, stockItems, preparations, onSaveItemWeight,
             <div key={i} style={{ padding: "10px 0", borderBottom: i < items.length - 1 ? "1px solid var(--line-soft)" : "none" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
-                <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--fg-3)" }}>{typeof qty === "number" ? qty.toLocaleString("pt-BR", { maximumFractionDigits: 3 }) : qty}</span>
-                <span style={{ fontFamily: "var(--mono)", fontSize: 13, color: "var(--fg-0)", fontWeight: 600, width: 74, textAlign: "right" }}>{_rcBRL(cost)}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" }}>{typeof qty === "number" ? qty.toLocaleString("pt-BR", { maximumFractionDigits: 3 }) : qty}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 13, color: "var(--fg-0)", fontWeight: 600, width: 74, textAlign: "right" }}>{_rcBRL(cost)}</span>
                 <button onClick={() => onRemoveIngredient(i)} aria-label="Remover" style={{ width: 30, height: 30, borderRadius: 7, flexShrink: 0, background: "transparent", border: "none", color: "var(--crit)", display: "grid", placeItems: "center" }}><I.Trash size={14} /></button>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 5 }}>
                 <div style={{ flex: 1, height: 4, borderRadius: 2, background: "var(--bg-3)", overflow: "hidden" }}><div style={{ height: "100%", width: `${Math.min(100, pct)}%`, background: "var(--accent-bright)" }} /></div>
-                <span style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", width: 42, textAlign: "right" }}>{pct.toFixed(1)}%</span>
+                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 10.5, color: "var(--fg-3)", width: 42, textAlign: "right" }}>{pct.toFixed(1)}%</span>
               </div>
             </div>
           );
@@ -643,7 +643,7 @@ function StockWeightSheet({ item, targetUnit, saving, onClose, onSubmit }) {
             borderTop: i === 0 ? "none" : "1px solid var(--line-soft)",
           }}>
             <span style={{ color: "var(--fg-3)" }}>{label}</span>
-            <span style={{ fontFamily: "var(--mono)", color: "var(--fg-0)", textAlign: "right" }}>{value}</span>
+            <span style={{ fontVariantNumeric: "tabular-nums", color: "var(--fg-0)", textAlign: "right" }}>{value}</span>
           </div>
         ))}
       </div>
@@ -664,7 +664,7 @@ function StockWeightSheet({ item, targetUnit, saving, onClose, onSubmit }) {
 function _RcTile({ label, value, sub, color }) {
   return (
     <div style={{ padding: "12px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)", minWidth: 0 }}>
-      <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", textTransform: "uppercase", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</div>
+      <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</div>
       <div style={{ fontSize: 16, fontWeight: 700, marginTop: 4, color: color || "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div>
       {sub && <div style={{ fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>{sub}</div>}
     </div>

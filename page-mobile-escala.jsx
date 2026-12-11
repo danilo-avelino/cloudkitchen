@@ -64,7 +64,7 @@ function MobileEscala() {
                   const on = iso === day;
                   return (
                     <button key={iso} onClick={() => setDay(iso)} style={{ height: 56, borderRadius: 8, border: `1px solid ${on ? "var(--accent-line)" : "var(--line)"}`, background: on ? "var(--accent-soft)" : "var(--bg-1)", color: on ? "var(--accent-bright)" : (iso === today ? "var(--warn)" : "var(--fg-1)"), display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2 }}>
-                      <span style={{ fontSize: 9.5, fontFamily: "var(--mono)" }}>{WEEKDAYS_SHORT[weekday(iso)]}</span>
+                      <span style={{ fontSize: 9.5, fontVariantNumeric: "tabular-nums" }}>{WEEKDAYS_SHORT[weekday(iso)]}</span>
                       <span style={{ fontSize: 16, fontWeight: 600 }}>{+iso.slice(8, 10)}</span>
                     </button>
                   );
@@ -97,7 +97,7 @@ function MobileEscala() {
                       return (
                         <div key={s.key} style={{ padding: 10, borderRadius: 10, background: low ? "var(--crit-soft)" : "var(--bg-1)", border: `1px solid ${low ? "var(--crit-line)" : "var(--line)"}` }}>
                           <div style={{ fontSize: 11, color: "var(--fg-3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{s.name}</div>
-                          <div style={{ fontFamily: "var(--mono)", fontSize: 20, fontWeight: 600, color: low ? "var(--crit)" : "var(--fg-0)" }}>{n}<span style={{ fontSize: 12, color: "var(--fg-4)" }}>{min ? `/${min}` : ""}</span></div>
+                          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 20, fontWeight: 600, color: low ? "var(--crit)" : "var(--fg-0)" }}>{n}<span style={{ fontSize: 12, color: "var(--fg-4)" }}>{min ? `/${min}` : ""}</span></div>
                         </div>
                       );
                     })}
@@ -139,7 +139,7 @@ function MobileEscala() {
                 {data.members.map((m) => (
                   <MobileCard key={m.id} onClick={() => setEditMember({ initial: m })} style={{ opacity: m.active ? 1 : 0.55 }}>
                     <div style={{ fontSize: 14.5, color: "var(--fg-0)", fontWeight: 500 }}>{m.name}{!m.active && <span style={{ fontSize: 11, color: "var(--fg-3)", marginLeft: 6 }}>inativo</span>}</div>
-                    <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 2 }}>{m.role_title || "—"} · {window.escSectorName(m, data.sectors)} · <span style={{ fontFamily: "var(--mono)" }}>{m.regime}</span></div>
+                    <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 2 }}>{m.role_title || "—"} · {window.escSectorName(m, data.sectors)} · <span style={{ fontVariantNumeric: "tabular-nums" }}>{m.regime}</span></div>
                     <div style={{ fontSize: 11.5, color: "var(--fg-2)", marginTop: 4 }}>{window.escRuleSummary(m)} · {window.escHoursLabel(m)}</div>
                   </MobileCard>
                 ))}
@@ -257,11 +257,11 @@ function MobileEscalaMemberSheet({ initial, sectors, onClose, onSave, onDelete }
       <div style={{ background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 10, padding: 10, marginBottom: 14 }}>
         <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 8 }}>
           <span style={{ color: "var(--fg-3)" }}>Próximas 4 semanas</span>
-          <span style={{ fontFamily: "var(--mono)", color: "var(--accent-bright)" }}>≈ {fmtHours(weekly)}/sem</span>
+          <span style={{ fontVariantNumeric: "tabular-nums", color: "var(--accent-bright)" }}>≈ {fmtHours(weekly)}/sem</span>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 3 }}>
-          {WEEKDAYS_SHORT.map((w) => <div key={w} style={{ textAlign: "center", fontSize: 9.5, color: "var(--fg-3)", fontFamily: "var(--mono)" }}>{w}</div>)}
-          {preview.map((p) => <div key={p.day} style={{ height: 24, borderRadius: 4, display: "grid", placeItems: "center", fontSize: 10, fontFamily: "var(--mono)", fontWeight: 600, background: TONE[p.status].bg, color: TONE[p.status].fg }}>{p.day.slice(8, 10)}</div>)}
+          {WEEKDAYS_SHORT.map((w) => <div key={w} style={{ textAlign: "center", fontSize: 9.5, color: "var(--fg-3)", fontVariantNumeric: "tabular-nums" }}>{w}</div>)}
+          {preview.map((p) => <div key={p.day} style={{ height: 24, borderRadius: 4, display: "grid", placeItems: "center", fontSize: 10, fontVariantNumeric: "tabular-nums", fontWeight: 600, background: TONE[p.status].bg, color: TONE[p.status].fg }}>{p.day.slice(8, 10)}</div>)}
         </div>
       </div>
 
@@ -321,8 +321,8 @@ function MobileEscalaSectors({ data }) {
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 3, marginTop: 8 }}>
                   {WEEKDAYS_SHORT.map((w, i) => (
                     <div key={w} style={{ textAlign: "center", padding: "4px 0", borderRadius: 6, background: "var(--bg-2)" }}>
-                      <div style={{ fontSize: 9, fontFamily: "var(--mono)", color: "var(--fg-3)" }}>{w}</div>
-                      <div style={{ fontSize: 13, fontFamily: "var(--mono)", fontWeight: 600, color: s.min_by_weekday?.[i] ? "var(--fg-0)" : "var(--fg-4)" }}>{s.min_by_weekday?.[i] || "—"}</div>
+                      <div style={{ fontSize: 9, fontVariantNumeric: "tabular-nums", color: "var(--fg-3)" }}>{w}</div>
+                      <div style={{ fontSize: 13, fontVariantNumeric: "tabular-nums", fontWeight: 600, color: s.min_by_weekday?.[i] ? "var(--fg-0)" : "var(--fg-4)" }}>{s.min_by_weekday?.[i] || "—"}</div>
                     </div>
                   ))}
                 </div>

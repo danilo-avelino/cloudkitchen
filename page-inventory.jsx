@@ -1,7 +1,7 @@
 // Inventário — contagens físicas, precisão, divergências e impacto financeiro.
 //
 // Estrutura:
-//   Inventory             → header + KPIs + gráfico + lista
+//   Inventory             → KPIs + lista + gráfico
 //   AccuracyChart         → gráfico de linha mês a mês (SVG)
 //   InventoriesList       → tabela do histórico
 //   InventoryDetailModal  → painel de leitura de um inventário finalizado
@@ -121,7 +121,7 @@ function buildInventoryHistory(inventories, limit = 8) {
 }
 
 // ===================== Componente principal =====================
-function Inventory() {
+function Inventory({ mobile = false } = {}) {
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
   const [inventories, setInventories] = useState(MOCK.INVENTORIES);
   const [stockItems, setStockItems] = useState(MOCK.STOCK_ITEMS);
@@ -311,93 +311,22 @@ function Inventory() {
 
   if (pageLoading) return <PageLoading label="Carregando inventário…" variant="dashboard" />;
 
-  return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "auto" }}>
-      {/* Header */}
-      <div style={{ padding: "20px 28px 16px", display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
-        <div>
-          <div className="h-eyebrow" style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 10 }}>
-            Contagens físicas · precisão e divergências
-          </div>
-          <h1 className="h-title">Inventário</h1>
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn" data-variant="primary" data-size="sm" onClick={() => setCreating(true)}>
-            <I.Plus size={13} />Novo Inventário
-          </button>
-        </div>
-      </div>
+  const kpiItems = [
+    { label: "Precisão média (últ. 4)", value: `${dashboardMetrics.avgAccuracy}%`, sub: "itens sem diferença", tone: _invTone(dashboardMetrics.avgAccuracy) },
+    { label: "Última precisão", value: `${dashboardMetrics.lastAccuracy}%`, sub: "último inventário finalizado", tone: _invTone(dashboardMetrics.lastAccuracy) },
+    { label: "Inventários no mês", value: String(dashboardMetrics.monthCount), sub: "competência atual" },
+    { label: "Divergências (último)", value: String(dashboardMetrics.lastDivergences), sub: "itens com diferença",
+      tone: dashboardMetrics.lastDivergences === 0 ? "ok" : dashboardMetrics.lastDivergences <= 2 ? "warn" : "crit" },
+    { label: "Pior categoria (último)",
+      value: dashboardMetrics.topDivergentCat ? dashboardMetrics.topDivergentCat.cat : "—",
+      sub: dashboardMetrics.topDivergentCat
+        ? `${dashboardMetrics.topDivergentCat.accuracy}% · ${dashboardMetrics.topDivergentCat.divergences} divergência(s)`
+        : "sem inventários",
+      tone: dashboardMetrics.topDivergentCat ? _invTone(dashboardMetrics.topDivergentCat.accuracy) : undefined },
+  ];
 
-      {/* KPIs */}
-      <div style={{ padding: "0 28px 18px", display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 10 }}>
-        <InvKpi
-          label="Precisão média (últ. 4)"
-          value={`${dashboardMetrics.avgAccuracy}%`}
-          tone={accuracyTone(dashboardMetrics.avgAccuracy)}
-          accent
-        />
-        <InvKpi
-          label="Última precisão"
-          value={`${dashboardMetrics.lastAccuracy}%`}
-          tone={accuracyTone(dashboardMetrics.lastAccuracy)}
-        />
-        <InvKpi
-          label="Inventários no mês"
-          value={dashboardMetrics.monthCount}
-          sub="competência atual"
-        />
-        <InvKpi
-          label="Divergências (último)"
-          value={dashboardMetrics.lastDivergences}
-          tone={dashboardMetrics.lastDivergences === 0 ? "ok"
-              : dashboardMetrics.lastDivergences <= 2 ? "warn"
-              : "crit"}
-        />
-        <InvKpi
-          label="Pior categoria (último)"
-          value={dashboardMetrics.topDivergentCat
-            ? `${dashboardMetrics.topDivergentCat.cat}`
-            : "—"}
-          sub={dashboardMetrics.topDivergentCat
-            ? `${dashboardMetrics.topDivergentCat.accuracy}% · ${dashboardMetrics.topDivergentCat.divergences} divergência(s)`
-            : "sem inventários"}
-          tone={dashboardMetrics.topDivergentCat ? accuracyTone(dashboardMetrics.topDivergentCat.accuracy) : "neutral"}
-          smallValue
-        />
-      </div>
-
-      {/* Gráfico de evolução · derivado dos inventários finalizados */}
-      {(() => {
-        const history = buildInventoryHistory(inventories);
-        if (history.length === 0) return null;
-        return (
-          <div style={{ padding: "0 28px 18px" }}>
-            <div className="card">
-              <div className="card-header">
-                <div>
-                  <h3 className="card-title">Precisão por inventário</h3>
-                  <span className="card-sub">últimos {history.length} {history.length === 1 ? "inventário" : "inventários"} finalizados</span>
-                </div>
-                <TrendBadge series={history} />
-              </div>
-              <div style={{ padding: "12px 16px 14px" }}>
-                <AccuracyChart data={history} />
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Histórico */}
-      <div style={{ padding: "0 28px 28px" }}>
-        <InventoriesList
-          inventories={inventories}
-          onView={(inv) => setViewing(inv)}
-          onResume={(inv) => setResuming(inv)}
-          onDelete={isOwner ? handleDeleteInventory : null}
-        />
-      </div>
-
+  const modals = (
+    <>
       {creating && (
         <NewInventoryModal
           stockItems={stockItems}
@@ -419,6 +348,80 @@ function Inventory() {
           onClose={() => setViewing(null)}
         />
       )}
+    </>
+  );
+
+  if (mobile) {
+    const sorted = [...inventories].sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""));
+    return (
+      <div style={{ paddingBottom: 16 }}>
+        <CkMKpis items={kpiItems.filter((_, i) => i !== 2)} />
+        <div style={{ padding: "12px 14px 0" }}>
+          <button className="btn" data-variant="primary" onClick={() => setCreating(true)}
+            style={{ width: "100%", height: 48, borderRadius: 12, fontSize: 15, justifyContent: "center" }}>
+            <I.Plus size={15} />Novo inventário
+          </button>
+        </div>
+        <CkMTitle>Histórico de inventários</CkMTitle>
+        <CkMList
+          empty="Nenhum inventário registrado ainda."
+          rows={sorted.map((inv) => {
+            const m = computeInvMetrics(inv.items);
+            const isOpen = inv.status === "in_progress";
+            const isCanceled = inv.status === "canceled";
+            const isFinalized = inv.status === "finalized";
+            return {
+              key: inv.id,
+              title: inv.name || _isoDateBRi(inv.started_at),
+              sub: `${inv.responsible || "—"} · ${m.items}/${inv.items.length} itens${isFinalized ? ` · ${m.divergences} diverg.` : ""}`,
+              value: isOpen || isCanceled ? undefined : `${m.accuracy}%`,
+              valueSub: <CkPill tone={isOpen ? "info" : isCanceled ? "neutral" : "ok"}>{isOpen ? "Em andamento" : isCanceled ? "Cancelado" : "Finalizado"}</CkPill>,
+              actions: [
+                isOpen ? { label: "Continuar", primary: true, onClick: () => setResuming(inv) }
+                  : isFinalized ? { label: "Ver detalhes", onClick: () => setViewing(inv) } : null,
+                { label: "Imprimir ficha", onClick: () => printInventorySheet(inv) },
+              ].filter(Boolean),
+            };
+          })}
+        />
+        {modals}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "auto" }}>
+      {/* KPIs */}
+      <CkKpiRow items={kpiItems} />
+
+      {/* Histórico */}
+      <InventoriesList
+        inventories={inventories}
+        onNew={() => setCreating(true)}
+        onView={(inv) => setViewing(inv)}
+        onResume={(inv) => setResuming(inv)}
+        onDelete={isOwner ? handleDeleteInventory : null}
+      />
+
+      {/* Gráfico de evolução · derivado dos inventários finalizados */}
+      {(() => {
+        const history = buildInventoryHistory(inventories);
+        if (history.length === 0) return null;
+        return (
+          <CkTableCard
+            title="Precisão por inventário"
+            sub={`Últimos ${history.length} ${history.length === 1 ? "inventário finalizado" : "inventários finalizados"}`}
+            right={<TrendBadge series={history} />}
+          >
+            <div style={{ padding: "4px 16px 14px" }}>
+              <AccuracyChart data={history} />
+            </div>
+          </CkTableCard>
+        );
+      })()}
+      <div style={{ height: 28, flexShrink: 0 }} />
+
+      {modals}
     </div>
   );
 }
@@ -579,30 +582,10 @@ function accuracyTone(pct) {
   return "crit";
 }
 
-// ===================== KPI cards =====================
-function InvKpi({ label, value, sub, tone, accent, smallValue }) {
-  return (
-    <div className="kpi" style={{
-      padding: "14px 16px",
-      ...(accent ? { borderColor: "var(--accent-line)", background: "linear-gradient(180deg, rgba(45,140,102,0.04), transparent 60%)" } : null),
-    }}>
-      <div className="label">{label}</div>
-      <div className="value" style={{
-        fontSize: smallValue ? 18 : 26,
-        color: tone === "ok"   ? "var(--ok)"
-             : tone === "info" ? "var(--info)"
-             : tone === "warn" ? "var(--warn)"
-             : tone === "crit" ? "var(--crit)"
-             : "var(--fg-0)",
-        whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
-      }}>{value}</div>
-      {sub && (
-        <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em", marginTop: 4 }}>
-          {sub}
-        </div>
-      )}
-    </div>
-  );
+// Tom do KPI de precisão no CkKpiRow (que não tem "info": 90–95% fica neutro).
+function _invTone(pct) {
+  const t = accuracyTone(pct);
+  return t === "info" ? undefined : t;
 }
 
 function TrendBadge({ series }) {
@@ -612,10 +595,10 @@ function TrendBadge({ series }) {
   const delta = last - prev;
   const tone = delta >= 0 ? "ok" : "crit";
   return (
-    <span className="badge" data-tone={tone}>
+    <CkPill tone={tone}>
       {delta >= 0 ? <I.ArrowUp size={10} /> : <I.ArrowDown size={10} />}
       {delta >= 0 ? "+" : ""}{delta.toFixed(1)} pp vs. mês anterior
-    </span>
+    </CkPill>
   );
 }
 
@@ -709,14 +692,14 @@ function AccuracyChart({ data }) {
           <line x1={padL} x2={W - padR} y1={t.y} y2={t.y}
                 stroke="var(--line-soft)" strokeWidth="1" strokeDasharray={i === 0 ? "" : "2 4"} />
           <text x={padL - 8} y={t.y + 3.5} textAnchor="end"
-                fontFamily="var(--mono)" fontSize="9.5" fill="var(--fg-3)">{t.v}%</text>
+                fontFamily="inherit" fontSize="9.5" fill="var(--fg-3)">{t.v}%</text>
         </g>
       ))}
 
       {/* Labels X */}
       {points.map((p, i) => (
         <text key={i} x={p.x} y={H - padB + 14} textAnchor="middle"
-              fontFamily="var(--mono)" fontSize="9.5" fill="var(--fg-3)">{p.m}</text>
+              fontFamily="inherit" fontSize="9.5" fill="var(--fg-3)">{p.m}</text>
       ))}
 
       {/* Área */}
@@ -740,11 +723,11 @@ function AccuracyChart({ data }) {
             <rect x={-50} y={-26} width={100} height={28} rx={4}
                   fill="var(--bg-2)" stroke="var(--line-strong)" />
             <text x={0} y={-13} textAnchor="middle"
-                  fontFamily="var(--mono)" fontSize="10" fill="var(--fg-3)" letterSpacing="0.04em">
+                  fontFamily="inherit" fontSize="10" fill="var(--fg-3)">
               {tt.m.toUpperCase()}
             </text>
             <text x={0} y={-1} textAnchor="middle"
-                  fontFamily="var(--mono)" fontSize="13" fontWeight="500" fill="var(--accent-bright)">
+                  fontFamily="inherit" fontSize="13" fontWeight="500" fill="var(--accent-bright)">
               {tt.v.toFixed(1)}%
             </text>
           </g>
@@ -755,124 +738,55 @@ function AccuracyChart({ data }) {
 }
 
 // ===================== Lista de inventários =====================
-function InventoriesList({ inventories, onView, onResume, onDelete }) {
+function InventoriesList({ inventories, onNew, onView, onResume, onDelete }) {
   const sorted = [...inventories].sort((a, b) =>
     (b.started_at || "").localeCompare(a.started_at || "")
   );
+  const accColor = (pct) => pct >= 95 ? "var(--ok)" : pct >= 90 ? "var(--info)" : pct >= 80 ? "var(--warn)" : "var(--crit)";
 
   return (
-    <div className="card">
-      <div className="card-header">
-        <div>
-          <h3 className="card-title">Histórico de inventários</h3>
-          <span className="card-sub">{sorted.length} {sorted.length === 1 ? "registro" : "registros"} · ordenado por data</span>
-        </div>
-      </div>
-      <table className="table">
-        <thead>
-          <tr>
-            <th>Data</th>
-            <th>Responsável</th>
-            <th className="num">Itens</th>
-            <th className="num">Divergências</th>
-            <th className="num">Precisão</th>
-            <th>Status</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {sorted.length === 0 ? (
-            <tr>
-              <td colSpan={7} className="dim" style={{ textAlign: "center", padding: 32 }}>
-                Nenhum inventário registrado ainda. Comece em <strong>Novo Inventário</strong>.
-              </td>
-            </tr>
-          ) : sorted.map((inv) => {
-            const m = computeInvMetrics(inv.items);
-            const isOpen = inv.status === "in_progress";
-            const isCanceled = inv.status === "canceled";
-            const isFinalized = inv.status === "finalized";
-            return (
-              <tr key={inv.id} onClick={() => onView(inv)} style={{ cursor: "pointer" }}>
-                <td>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                    <span style={{ color: "var(--fg-0)", fontSize: 12.5, fontWeight: 500 }}>
-                      {inv.name || _isoDateBRi(inv.started_at)}
-                    </span>
-                    <span className="mono" style={{ fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em" }}>
-                      {_isoDateBRi(inv.started_at)} · {_isoTimeBRi(inv.started_at)}
-                      {inv.finished_at ? ` → ${_isoTimeBRi(inv.finished_at)}` : ""}
-                    </span>
-                  </div>
-                </td>
-                <td>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                    <span style={{ color: "var(--fg-1)", fontSize: 12.5 }}>{inv.responsible}</span>
-                    {inv.role && <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>{inv.role}</span>}
-                  </div>
-                </td>
-                <td className="num">{m.items} <span style={{ color: "var(--fg-3)" }}>/ {inv.items.length}</span></td>
-                <td className="num">
-                  <span style={{ color: m.divergences > 0 ? "var(--warn)" : "var(--fg-2)", fontWeight: 500 }}>
-                    {isOpen ? "—" : m.divergences}
-                  </span>
-                </td>
-                <td className="num">
-                  {isOpen ? (
-                    <span className="dim">em andamento</span>
-                  ) : isCanceled ? (
-                    <span className="dim">—</span>
-                  ) : (
-                    <span className="mono" style={{ fontSize: 12, fontWeight: 500, color:
-                      m.accuracy >= 95 ? "var(--ok)"
-                    : m.accuracy >= 90 ? "var(--info)"
-                    : m.accuracy >= 80 ? "var(--warn)"
-                    : "var(--crit)" }}>
-                      {m.accuracy}%
-                    </span>
-                  )}
-                </td>
-                <td>
-                  <span className="badge" data-tone={
-                    isOpen ? "info" : isCanceled ? "neutral" : "ok"
-                  }>
-                    {isOpen ? "Em andamento" : isCanceled ? "Cancelado" : "Finalizado"}
-                  </span>
-                </td>
-                <td onClick={(e) => e.stopPropagation()}>
-                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                    {isOpen ? (
-                      <button className="btn" data-variant="primary" data-size="sm" onClick={() => onResume(inv)}>
-                        Continuar
-                      </button>
-                    ) : isFinalized ? (
-                      <button className="btn" data-size="sm" onClick={() => onView(inv)}>
-                        Ver detalhes
-                      </button>
-                    ) : (
-                      <span className="dim" style={{ fontSize: 11 }}>—</span>
-                    )}
-                    <button className="btn" data-size="sm" data-variant="ghost"
-                            title="Imprimir ficha de conferência"
-                            onClick={() => printInventorySheet(inv)}>
-                      Imprimir ficha
-                    </button>
-                    {onDelete && !isFinalized && (
-                      <button className="btn" data-size="sm" data-variant="ghost"
-                              title="Excluir inventário"
-                              style={{ color: "var(--crit)" }}
-                              onClick={() => onDelete(inv)}>
-                        <I.Trash size={12} />
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <CkTableCard
+      title="Histórico de inventários"
+      sub={`${sorted.length} ${sorted.length === 1 ? "registro" : "registros"} · a diferença vira ajuste de estoque quando a contagem é finalizada`}
+      right={<button className="btn" data-variant="primary" data-size="sm" onClick={onNew}><I.Plus size={13} />Novo inventário</button>}
+      cols="minmax(0,1.4fr) minmax(0,1.2fr) 90px 110px 120px 130px 300px"
+      minWidth={1000}
+      head={[{ label: "Data" }, { label: "Responsável" }, { label: "Itens", align: "right" }, { label: "Divergências", align: "right" }, { label: "Precisão", align: "right" }, { label: "Situação" }, { label: "" }]}
+      empty={<>Nenhum inventário registrado ainda. Comece em <strong>Novo inventário</strong>.</>}
+      rows={sorted.map((inv) => {
+        const m = computeInvMetrics(inv.items);
+        const isOpen = inv.status === "in_progress";
+        const isCanceled = inv.status === "canceled";
+        const isFinalized = inv.status === "finalized";
+        return {
+          key: inv.id,
+          onClick: () => onView(inv),
+          cells: [
+            <CkCell2 main={inv.name || _isoDateBRi(inv.started_at)} sub={`${_isoTimeBRi(inv.started_at)}${inv.finished_at ? ` → ${_isoTimeBRi(inv.finished_at)}` : ""}`} strong />,
+            <CkCell2 main={inv.responsible} sub={inv.role} />,
+            <span className="tnum" style={{ display: "block", textAlign: "right" }}>{m.items} <span style={{ color: "var(--fg-3)" }}>/ {inv.items.length}</span></span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right", fontWeight: 600, color: !isOpen && m.divergences > 0 ? "var(--warn)" : "var(--fg-2)" }}>{isOpen ? "—" : m.divergences}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right", fontWeight: 600, color: isOpen || isCanceled ? "var(--fg-3)" : accColor(m.accuracy) }}>
+              {isOpen ? "em andamento" : isCanceled ? "—" : `${m.accuracy}%`}
+            </span>,
+            <CkPill tone={isOpen ? "info" : isCanceled ? "neutral" : "ok"}>{isOpen ? "Em andamento" : isCanceled ? "Cancelado" : "Finalizado"}</CkPill>,
+            <span style={{ display: "flex", gap: 6, alignItems: "center", justifyContent: "flex-end" }} onClick={(e) => e.stopPropagation()}>
+              {isOpen ? (
+                <button className="btn" data-variant="primary" data-size="sm" onClick={() => onResume(inv)}>Continuar</button>
+              ) : isFinalized ? (
+                <button className="btn" data-size="sm" onClick={() => onView(inv)}>Ver detalhes</button>
+              ) : null}
+              <button className="btn" data-size="sm" data-variant="ghost" title="Imprimir ficha de conferência" onClick={() => printInventorySheet(inv)}>Imprimir ficha</button>
+              {onDelete && !isFinalized && (
+                <button className="btn" data-size="sm" data-variant="ghost" title="Excluir inventário" style={{ color: "var(--crit)" }} onClick={() => onDelete(inv)}>
+                  <I.Trash size={12} />
+                </button>
+              )}
+            </span>,
+          ],
+        };
+      })}
+    />
   );
 }
 

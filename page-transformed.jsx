@@ -393,7 +393,6 @@ function _trLastProdByItem(orders) {
 }
 
 function TransformedAnalytics({ orders, stockItems }) {
-  const Tabs = window.Tabs;                 // lazy · page-stock.jsx carrega antes
   const [period, setPeriod] = useState("30");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
@@ -415,9 +414,7 @@ function TransformedAnalytics({ orders, stockItems }) {
     <div className="stagger" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {/* Filtros de transformado e período — escopam KPIs e a tabela. */}
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
-          Transformado
-        </span>
+        <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Transformado</span>
         <select className="select" value={activeItemId} onChange={(e) => setItemId(e.target.value)}
           style={{ minWidth: 240, maxWidth: "100%" }}>
           <option value="">Todos os transformados</option>
@@ -425,10 +422,8 @@ function TransformedAnalytics({ orders, stockItems }) {
             <option key={t.itemId} value={t.itemId}>{t.name}</option>
           ))}
         </select>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase", marginLeft: 6 }}>
-          Período
-        </span>
-        <Tabs value={period} onChange={setPeriod} options={_TR_ANALYTICS_PERIODS} />
+        <span style={{ fontSize: 12.5, color: "var(--fg-3)", marginLeft: 6 }}>Período</span>
+        <CkSeg value={period} onChange={setPeriod} options={_TR_ANALYTICS_PERIODS} />
         {period === "custom" && (
           <>
             <span style={{ fontSize: 12, color: "var(--fg-2)" }}>de</span>
@@ -468,75 +463,31 @@ function TransformedAnalytics({ orders, stockItems }) {
         </div>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 12 }}>
-        <div className="kpi">
-          <span className="label">Produções concluídas</span>
-          <span className="value">{a.completedCount}</span>
-          <span className="delta">{periodLabel}</span>
-        </div>
-        <div className="kpi">
-          <span className="label">Custo produzido</span>
-          <span className="value">{_trFmtBRL(a.totalCost)}</span>
-          <span className="delta">convertido em porções</span>
-        </div>
-        <div className="kpi">
-          <span className="label">Aproveitamento médio</span>
-          <span className="value" style={a.avgYield != null && a.avgYield < 90 ? { color: "var(--warn)" } : undefined}>
-            {a.avgYield != null ? `${a.avgYield.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%` : "—"}
-          </span>
-          <span className="delta">peso devolvido ÷ peso enviado</span>
-        </div>
-        <div className="kpi">
-          <span className="label">Desperdício</span>
-          <span className="value" style={a.totalWaste > 0 ? { color: "var(--warn)" } : undefined}>
-            {a.totalWaste > 0 ? `${a.totalWaste.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} kg` : "—"}
-          </span>
-          <span className="delta" data-tone={a.totalWaste > 0 ? "warn" : undefined}>
-            {a.totalWaste > 0 ? `≈ ${_trFmtBRL(a.wasteCostEst)} absorvidos no custo` : "sem desperdício no período"}
-          </span>
-        </div>
-      </div>
+      <CkKpiRow style={{ padding: 0 }} items={[
+        { label: "Produções concluídas", value: String(a.completedCount), sub: periodLabel },
+        { label: "Custo produzido", value: _trFmtBRL(a.totalCost), sub: "convertido em porções" },
+        { label: "Aproveitamento médio", value: a.avgYield != null ? `${a.avgYield.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%` : "—", sub: "peso devolvido ÷ peso enviado", tone: a.avgYield != null && a.avgYield < 90 ? "warn" : undefined },
+        { label: "Desperdício", value: a.totalWaste > 0 ? `${a.totalWaste.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} kg` : "—", sub: a.totalWaste > 0 ? `≈ ${_trFmtBRL(a.wasteCostEst)} absorvidos no custo` : "sem desperdício no período", tone: a.totalWaste > 0 ? "warn" : undefined },
+      ]} />
 
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h3 className="card-title">Por transformado</h3>
-            <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-              custo médio e último custo da porção · base: devoluções concluídas · {periodLabel}
-            </span>
-          </div>
-        </div>
-        {a.items.length === 0 ? (
-          <div className="card-body" style={{ padding: "36px 20px", textAlign: "center", fontSize: 12.5, color: "var(--fg-3)" }}>
-            Nenhuma produção concluída no período — as análises aparecem após a primeira devolução lançada.
-          </div>
-        ) : (
-          <table className="table" data-density="compact">
-            <thead>
-              <tr>
-                <th>Transformado</th>
-                <th className="num">Produções</th>
-                <th className="num">Porções devolvidas</th>
-                <th className="num">Custo total</th>
-                <th className="num">Custo médio/porção</th>
-                <th className="num">Último custo/porção</th>
-              </tr>
-            </thead>
-            <tbody>
-              {a.items.map((r) => (
-                <tr key={r.itemId}>
-                  <td className="row-strong">{r.name}</td>
-                  <td className="num">{r.ordersCount}</td>
-                  <td className="num">{r.portions.toLocaleString("pt-BR")}</td>
-                  <td className="num">{_trFmtBRL(r.cost)}</td>
-                  <td className="num">{r.avgUnitCost != null ? _trFmtBRL(r.avgUnitCost) : "—"}</td>
-                  <td className="num">{r.lastUnitCost != null ? _trFmtBRL(r.lastUnitCost) : "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+      <CkTableCard style={{ padding: 0 }}
+        title="Por transformado"
+        sub={`Custo médio e último custo da porção · base: devoluções concluídas · ${periodLabel}`}
+        cols="minmax(0,2fr) 100px 130px 130px 140px 140px"
+        head={[{ label: "Transformado" }, { label: "Produções", align: "right" }, { label: "Porções devolvidas", align: "right" }, { label: "Custo total", align: "right" }, { label: "Custo médio/porção", align: "right" }, { label: "Último custo/porção", align: "right" }]}
+        empty="Nenhuma produção concluída no período — as análises aparecem após a primeira devolução lançada."
+        rows={a.items.map((r) => ({
+          key: r.itemId,
+          cells: [
+            <span style={{ fontWeight: 600, color: "var(--fg-0)" }}>{r.name}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right" }}>{r.ordersCount}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right" }}>{r.portions.toLocaleString("pt-BR")}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right", fontWeight: 600 }}>{_trFmtBRL(r.cost)}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right" }}>{r.avgUnitCost != null ? _trFmtBRL(r.avgUnitCost) : "—"}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right" }}>{r.lastUnitCost != null ? _trFmtBRL(r.lastUnitCost) : "—"}</span>,
+          ],
+        }))}
+      />
     </div>
   );
 }
@@ -627,7 +578,6 @@ function _trNetworkRows(transfers, tid, range) {
 }
 
 function TransformedConsumption({ tid, isCentral, transfers, stockItems }) {
-  const Tabs = window.Tabs;                              // lazy · page-stock.jsx carrega antes
   const [period, setPeriod] = useState("30");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
@@ -682,19 +632,11 @@ function TransformedConsumption({ tid, isCentral, transfers, stockItems }) {
     [isCentral, transfers, tid, range.from, range.to]);
   const netTotal = netList.reduce((s, r) => s + r.value, 0);
 
-  const emptyBody = (text) => (
-    <div className="card-body" style={{ padding: "36px 20px", textAlign: "center", fontSize: 12.5, color: "var(--fg-3)" }}>
-      {text}
-    </div>
-  );
-
   return (
     <div className="stagger" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
-          Período
-        </span>
-        <Tabs value={period} onChange={setPeriod} options={_TR_ANALYTICS_PERIODS} />
+        <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Período</span>
+        <CkSeg value={period} onChange={setPeriod} options={_TR_ANALYTICS_PERIODS} />
         {period === "custom" && (
           <>
             <span style={{ fontSize: 12, color: "var(--fg-2)" }}>de</span>
@@ -710,79 +652,50 @@ function TransformedConsumption({ tid, isCentral, transfers, stockItems }) {
         )}
       </div>
 
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h3 className="card-title">Por operação</h3>
-            <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-              transformados baixados no consumo da própria unidade e faltas de inventário (a custo) · {_trFmtBRL(opTotal)} · {periodLabel}
-            </span>
-          </div>
-        </div>
-        {loadError ? emptyBody(`Erro ao carregar as saídas: ${loadError}`)
-          : byOp == null ? emptyBody("Carregando consumo…")
-          : byOp.length === 0 ? emptyBody("Nenhum transformado consumido no período — as baixas por requisição e os ajustes de inventário alimentam esta tabela.")
-          : (
-          <table className="table" data-density="compact">
-            <thead>
-              <tr>
-                <th>Operação</th>
-                <th>Transformado</th>
-                <th className="num">Porções</th>
-                <th className="num">Valor (a custo)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {byOp.map((r, i) => (
-                <tr key={i}>
-                  <td className="row-strong">
-                    {r.isInventory
-                      ? <span className="badge" data-tone="warn" data-flat title="Falta apurada na contagem física — saiu do estoque sem marca">{r.op}</span>
-                      : r.op}
-                  </td>
-                  <td className="dim">{r.item}</td>
-                  <td className="num">{r.qty.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}</td>
-                  <td className="num">{_trFmtBRL(r.value)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+      <CkKpiRow style={{ padding: 0 }} items={[
+        { label: "Consumo nas operações", value: byOp ? _trFmtBRL(opTotal) : "—", sub: periodLabel },
+        { label: "Transformados com saída", value: byOp ? String(new Set(byOp.map((r) => r.item)).size) : "—", sub: "itens diferentes" },
+        { label: "Faltas de inventário", value: byOp ? _trFmtBRL(byOp.filter((r) => r.isInventory).reduce((x, r) => x + r.value, 0)) : "—", sub: "saíram sem marca", tone: byOp && byOp.some((r) => r.isInventory) ? "warn" : undefined },
+        ...(isCentral ? [{ label: "Enviado à rede", value: _trFmtBRL(netTotal), sub: "transferências recebidas" }] : []),
+      ]} />
+
+      <CkTableCard style={{ padding: 0 }}
+        title="Por operação"
+        sub={`Transformados baixados no consumo da própria unidade e faltas de inventário (a custo) · ${periodLabel}`}
+        cols="minmax(0,1.2fr) minmax(0,1.6fr) 110px 130px minmax(0,1fr)"
+        head={[{ label: "Operação" }, { label: "Transformado" }, { label: "Porções", align: "right" }, { label: "Valor (a custo)", align: "right" }, { label: "Parte do consumo", align: "right" }]}
+        empty={loadError ? `Erro ao carregar as saídas: ${loadError}` : byOp == null ? "Carregando consumo…" : "Nenhum transformado consumido no período — as baixas por requisição e os ajustes de inventário alimentam esta tabela."}
+        rows={loadError || !byOp ? [] : byOp.map((r, i) => ({
+          key: i,
+          cells: [
+            r.isInventory
+              ? <span title="Falta apurada na contagem física — saiu do estoque sem marca"><CkPill tone="warn">{r.op}</CkPill></span>
+              : <span style={{ fontWeight: 600, color: "var(--fg-0)" }}>{r.op}</span>,
+            <span style={{ color: "var(--fg-2)" }}>{r.item}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right" }}>{r.qty.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right", fontWeight: 600 }}>{_trFmtBRL(r.value)}</span>,
+            <CkShare pct={opTotal > 0 ? (r.value / opTotal) * 100 : 0} color={r.isInventory ? "var(--warn)" : undefined} />,
+          ],
+        }))}
+      />
 
       {isCentral && (
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h3 className="card-title">Por unidade da rede</h3>
-              <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-                transformados enviados e recebidos pelas unidades (a custo) · {_trFmtBRL(netTotal)} · {periodLabel}
-              </span>
-            </div>
-          </div>
-          {netList.length === 0 ? emptyBody("Nenhum transformado transferido para a rede no período.") : (
-            <table className="table" data-density="compact">
-              <thead>
-                <tr>
-                  <th>Unidade</th>
-                  <th>Transformado</th>
-                  <th className="num">Porções</th>
-                  <th className="num">Valor (a custo)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {netList.map((r, i) => (
-                  <tr key={i}>
-                    <td className="row-strong">{r.unidade}</td>
-                    <td className="dim">{r.item}</td>
-                    <td className="num">{r.qty.toLocaleString("pt-BR")}</td>
-                    <td className="num">{_trFmtBRL(r.value)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
+        <CkTableCard style={{ padding: 0 }}
+          title="Por unidade da rede"
+          sub={`Transformados enviados e recebidos pelas unidades (a custo) · ${_trFmtBRL(netTotal)} · ${periodLabel}`}
+          cols="minmax(0,1.2fr) minmax(0,1.6fr) 110px 130px"
+          head={[{ label: "Unidade" }, { label: "Transformado" }, { label: "Porções", align: "right" }, { label: "Valor (a custo)", align: "right" }]}
+          empty="Nenhum transformado transferido para a rede no período."
+          rows={netList.map((r, i) => ({
+            key: i,
+            cells: [
+              <span style={{ fontWeight: 600, color: "var(--fg-0)" }}>{r.unidade}</span>,
+              <span style={{ color: "var(--fg-2)" }}>{r.item}</span>,
+              <span className="tnum" style={{ display: "block", textAlign: "right" }}>{r.qty.toLocaleString("pt-BR")}</span>,
+              <span className="tnum" style={{ display: "block", textAlign: "right", fontWeight: 600 }}>{_trFmtBRL(r.value)}</span>,
+            ],
+          }))}
+        />
       )}
     </div>
   );
@@ -817,66 +730,29 @@ function TransformedCatalog({ tid, stockItems, categories, orders, onChanged }) 
   };
 
   return (
-    <div className="stagger" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h3 className="card-title">Catálogo de transformados</h3>
-            <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-              {transformedItems.length} {transformedItems.length === 1 ? "item ativo" : "itens ativos"} · o custo da porção vem da última devolução da produção
-            </span>
-          </div>
-          <button className="btn" data-variant="primary" data-size="sm" onClick={() => setItemModal("new")}>
-            <I.Plus size={12} /> Novo transformado
-          </button>
-        </div>
-        {transformedItems.length === 0 ? (
-          <div className="card-body" style={{ padding: "40px 20px", textAlign: "center" }}>
-            <div style={{ fontSize: 13, color: "var(--fg-2)", marginBottom: 6 }}>Nenhum transformado cadastrado.</div>
-            <div style={{ fontSize: 12, color: "var(--fg-3)", maxWidth: 480, margin: "0 auto", lineHeight: 1.6 }}>
-              Cadastre aqui o que a produção devolve porcionado (ex.: "Calabresa porcionada 100g") — as ordens de saída ficam na aba Ordens.
-            </div>
-          </div>
-        ) : (
-          <table className="table" data-density="compact">
-            <thead>
-              <tr>
-                <th>Transformado</th>
-                <th>Categoria</th>
-                <th className="num">Porção</th>
-                <th className="num">Custo/porção</th>
-                <th className="num">Em estoque</th>
-                <th>Última produção</th>
-                <th style={{ width: 78 }}></th>
-              </tr>
-            </thead>
-            <tbody>
-              {transformedItems.map((it) => (
-                <tr key={it.id}>
-                  <td className="row-strong">{it.name}</td>
-                  <td className="dim">{it.cat}</td>
-                  <td className="num">
-                    {it.portionQty != null
-                      ? <span className="badge" data-tone="neutral" data-flat>{_trPortionLabel(it)}</span>
-                      : <span style={{ color: "var(--fg-4)" }}>—</span>}
-                  </td>
-                  <td className="num">{it.cost > 0 ? _trFmtBRL(it.cost) : "—"}</td>
-                  <td className="num" style={it.status === "crit" ? { color: "var(--crit)" } : it.status === "warn" ? { color: "var(--warn)" } : undefined}>
-                    {it.qty.toLocaleString("pt-BR")} un
-                  </td>
-                  <td className="dim" style={{ fontFamily: "var(--mono)", fontSize: 11.5 }}>
-                    {lastProdByItem[it.id] ? new Date(lastProdByItem[it.id]).toLocaleDateString("pt-BR") : "—"}
-                  </td>
-                  <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                    <button className="btn" data-variant="ghost" data-size="sm" title="Editar" onClick={() => setItemModal(it)}><I.Edit size={12} /></button>
-                    <button className="btn" data-variant="ghost" data-size="sm" title="Desativar" onClick={() => setConfirm(it)}><I.Trash size={12} /></button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <CkTableCard style={{ padding: 0 }}
+        title="Catálogo de transformados"
+        sub={`${transformedItems.length} ${transformedItems.length === 1 ? "item ativo" : "itens ativos"} · o custo da porção vem da última devolução da produção`}
+        right={<button className="btn" data-variant="primary" data-size="sm" onClick={() => setItemModal("new")}><I.Plus size={12} /> Novo transformado</button>}
+        cols="minmax(0,2fr) 110px 120px 120px 130px 80px"
+        head={[{ label: "Transformado" }, { label: "Porção", align: "right" }, { label: "Custo/porção", align: "right" }, { label: "Em estoque", align: "right" }, { label: "Última produção" }, { label: "" }]}
+        empty={<>Nenhum transformado cadastrado.<br />Cadastre aqui o que a produção devolve porcionado (ex.: "Calabresa porcionada 100g") — as ordens de saída ficam na aba Ordens.</>}
+        rows={transformedItems.map((it) => ({
+          key: it.id,
+          cells: [
+            <CkCell2 main={it.name} sub={it.cat} strong />,
+            <span className="tnum" style={{ display: "block", textAlign: "right" }}>{it.portionQty != null ? _trPortionLabel(it) : "—"}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right" }}>{it.cost > 0 ? _trFmtBRL(it.cost) : "—"}</span>,
+            <span className="tnum" style={{ display: "block", textAlign: "right", fontWeight: 600, color: it.status === "crit" ? "var(--crit)" : it.status === "warn" ? "var(--warn)" : "var(--fg-0)" }}>{it.qty.toLocaleString("pt-BR")} un</span>,
+            <span className="tnum" style={{ color: "var(--fg-2)" }}>{lastProdByItem[it.id] ? new Date(lastProdByItem[it.id]).toLocaleDateString("pt-BR") : "—"}</span>,
+            <span style={{ display: "flex", justifyContent: "flex-end", whiteSpace: "nowrap" }}>
+              <button className="btn" data-variant="ghost" data-size="sm" title="Editar" onClick={() => setItemModal(it)}><I.Edit size={12} /></button>
+              <button className="btn" data-variant="ghost" data-size="sm" title="Desativar" onClick={() => setConfirm(it)}><I.Trash size={12} /></button>
+            </span>,
+          ],
+        }))}
+      />
 
       {itemModal && (
         <TransformedItemModal
@@ -927,52 +803,27 @@ function ProductionRecipesPanel({ tid, stockItems, recipes, onChanged }) {
   };
 
   return (
-    <div className="stagger" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h3 className="card-title">Receitas de produção</h3>
-            <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-              templates de lote (insumos → porções esperadas) que pré-preenchem as ordens de saída
-            </span>
-          </div>
-          <button className="btn" data-variant="primary" data-size="sm" onClick={() => setRecipeModal("new")}>
-            <I.Plus size={12} /> Nova receita
-          </button>
-        </div>
-        {(recipes || []).length === 0 ? (
-          <div className="card-body" style={{ padding: "40px 20px", textAlign: "center" }}>
-            <div style={{ fontSize: 13, color: "var(--fg-2)", marginBottom: 6 }}>Nenhuma receita de produção.</div>
-            <div style={{ fontSize: 12, color: "var(--fg-3)", maxWidth: 480, margin: "0 auto", lineHeight: 1.6 }}>
-              Ex.: "Porcionamento de calabresa (lote 10 kg)" — ao criar a ordem de saída, escolha a receita e os insumos entram preenchidos.
-            </div>
-          </div>
-        ) : (
-          <table className="table" data-density="compact">
-            <thead>
-              <tr>
-                <th>Receita</th>
-                <th>Insumos</th>
-                <th>Saídas esperadas</th>
-                <th style={{ width: 78 }}></th>
-              </tr>
-            </thead>
-            <tbody>
-              {recipes.map((r) => (
-                <tr key={r.id}>
-                  <td className="row-strong">{r.name}</td>
-                  <td className="dim">{r.inputs.map((l) => `${itemNameById[l.itemId] || "?"} (${l.qty.toLocaleString("pt-BR")} ${l.unit})`).join(", ")}</td>
-                  <td className="dim">{r.outputs.map((l) => `${itemNameById[l.itemId] || "?"}${l.expectedQty ? ` · ${l.expectedQty.toLocaleString("pt-BR")} porções` : ""}`).join(", ")}</td>
-                  <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                    <button className="btn" data-variant="ghost" data-size="sm" title="Editar" onClick={() => setRecipeModal(r)}><I.Edit size={12} /></button>
-                    <button className="btn" data-variant="ghost" data-size="sm" title="Excluir" onClick={() => setConfirm(r)}><I.Trash size={12} /></button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <CkTableCard style={{ padding: 0 }}
+        title="Receitas de produção"
+        sub="Templates de lote (insumos → porções esperadas) que pré-preenchem as ordens de saída"
+        right={<button className="btn" data-variant="primary" data-size="sm" onClick={() => setRecipeModal("new")}><I.Plus size={12} /> Nova receita</button>}
+        cols="minmax(0,1.3fr) minmax(0,2fr) minmax(0,1.5fr) 80px"
+        head={[{ label: "Receita" }, { label: "Insumos" }, { label: "Saídas esperadas" }, { label: "" }]}
+        empty={<>Nenhuma receita de produção.<br />Ex.: "Porcionamento de calabresa (lote 10 kg)" — ao criar a ordem de saída, escolha a receita e os insumos entram preenchidos.</>}
+        rows={(recipes || []).map((r) => ({
+          key: r.id,
+          cells: [
+            <CkCell2 main={r.name} sub={`${r.inputs.length} ${r.inputs.length === 1 ? "insumo" : "insumos"}`} strong />,
+            <span style={{ color: "var(--fg-2)" }}>{r.inputs.map((l) => `${itemNameById[l.itemId] || "?"} (${l.qty.toLocaleString("pt-BR")} ${l.unit})`).join(", ")}</span>,
+            <span style={{ color: "var(--fg-2)" }}>{r.outputs.map((l) => `${itemNameById[l.itemId] || "?"}${l.expectedQty ? ` · ${l.expectedQty.toLocaleString("pt-BR")} porções` : ""}`).join(", ")}</span>,
+            <span style={{ display: "flex", justifyContent: "flex-end", whiteSpace: "nowrap" }}>
+              <button className="btn" data-variant="ghost" data-size="sm" title="Editar" onClick={() => setRecipeModal(r)}><I.Edit size={12} /></button>
+              <button className="btn" data-variant="ghost" data-size="sm" title="Excluir" onClick={() => setConfirm(r)}><I.Trash size={12} /></button>
+            </span>,
+          ],
+        }))}
+      />
 
       {recipeModal && (
         <ProductionRecipeModal

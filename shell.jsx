@@ -54,8 +54,6 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
   const has = (id) => allowed.includes(id);
 
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false };
-  const [stockCrit, setStockCrit] = useState(0);
-  const [stockOut,  setStockOut]  = useState(0);
   const [pendingReq, setPendingReq] = useState(0);
   // Checklist financeiro: itens vencidos / próximos do vencimento neste mês.
   const [financeOverdue, setFinanceOverdue] = useState(0);
@@ -70,7 +68,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
 
   useEffect(() => {
     if (!dbStatus.isOnline || !user?.tenantId) {
-      setStockCrit(0); setStockOut(0); setPendingReq(0);
+      setPendingReq(0);
       setFinanceOverdue(0); setFinanceSoon(0);
       setSupplyVis({ distribution: false, supply: false });
       setProdPending(0);
@@ -80,24 +78,15 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     (async () => {
       try {
         const currentPeriod = new Date().toISOString().slice(0, 7);
-        const [stockRes, reqRes, checkRes, entriesRes] = await Promise.all([
-          dbListStockItems(user.tenantId),
+        const [reqRes, checkRes, entriesRes] = await Promise.all([
           dbListKitchenRequests(user.tenantId),
           typeof dbListClosingChecklist === "function" ? dbListClosingChecklist(user.tenantId) : Promise.resolve({ data: [] }),
           typeof dbListFinanceEntries  === "function" ? dbListFinanceEntries(user.tenantId, currentPeriod)  : Promise.resolve({ data: [] }),
         ]);
         if (cancelled) return;
-        const stockItems = stockRes?.data || [];
         const requests   = reqRes?.data   || [];
         const checklist  = checkRes?.data || [];
         const entries    = entriesRes?.data || [];
-        // Badge do sidebar respeita a flag da categoria: itens em categoria
-        // com alertas desligados não devem aparecer no contador.
-        const alertable = stockItems.filter((i) => i.catAlertsEnabled !== false);
-        const out  = alertable.filter((i) => (i.qty || 0) <= 0).length;
-        const crit = alertable.filter((i) => (i.qty || 0) > 0 && (i.qty || 0) < (i.reorder || 0)).length;
-        setStockOut(out);
-        setStockCrit(out + crit);
         // Somado logo abaixo com as solicitações da produção — as duas filas
         // moram na mesma tela, então o alerta do menu é um só.
         const kitchenPending = requests.filter((r) => r.status === "pending").length;
@@ -157,7 +146,9 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
   const allNav = [
     { id: "dashboard",  label: "Dashboard",      icon: I.Dashboard },
     { id: "requests",   label: "Requisições",     icon: I.Request,     pulse: pendingReq || null },
-    { id: "stock",      label: "Estoque",         icon: I.Stock,       badge: stockCrit || null, badgeTone: stockOut > 0 ? "crit" : "warn" },
+    // Sem contador de zerados/abaixo do mín: com dezenas de itens nesse estado o
+    // número não ajudava. Os avisos agora são eventos datados no sino.
+    { id: "stock",      label: "Estoque",         icon: I.Stock },
     { id: "production", label: "Produção",        icon: I.Play,        badge: prodPending || null, badgeTone: prodPendingTone },
     { id: "supply",       label: "Cadeia de suprimentos", icon: I.Truck },
     { id: "distribution", label: "Central",       icon: I.Truck },
@@ -183,109 +174,135 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
 
   const initials = user?.name?.split(" ").map((n) => n[0]).slice(0, 2).join("") || "?";
   const tenantName = isPureSuper
-    ? "StockKitchen · Plataforma"
+    ? "Cloud Kitchen · Plataforma"
     : (user?.tenantName || "Cloud Kitchen");
+  const opsCount = (window.MOCK?.OPERATIONS || []).filter((o) => o.id !== "all").length;
+
+  // Agrupamento do menu (visual 2026-12). Itens sem acesso somem; grupo vazio some.
+  const NAV_GROUPS = [
+    { title: null,         ids: ["dashboard"] },
+    { title: "Operação",   ids: ["requests", "stock", "production", "supply", "distribution", "recipes", "purchases", "delivery", "staff"] },
+    { title: "Vendas",     ids: ["revenue", "cardapio", "crm"] },
+    { title: "Financeiro", ids: ["cmv", "finance", "dre"] },
+  ];
+  const navById = Object.fromEntries(allNav.map((n) => [n.id, n]));
+
+  const renderNavItem = (item) => {
+    const active = page === item.id;
+    const Ico = item.icon;
+    return (
+      <button
+        key={item.id}
+        className="sk-nav"
+        aria-current={active ? "page" : undefined}
+        style={{ ...sb.navItem, ...(active ? sb.navItemActive : null) }}
+        onClick={() => setPage(item.id)}
+      >
+        <Ico size={16} stroke={1.6} style={{ color: active ? "var(--accent-bright)" : "var(--fg-2)", flexShrink: 0 }} />
+        <span style={sb.navLabel}>{item.label}</span>
+        {item.pulse && <span style={sb.pulse}>{item.pulse}</span>}
+        {item.badge && !item.pulse && (
+          <span style={{
+            ...sb.badgeNum,
+            ...(item.badgeTone === "crit" ? { background: "var(--crit-soft)", color: "var(--crit)" } :
+                item.badgeTone === "warn" ? { background: "var(--warn-soft)", color: "var(--warn)" } : null),
+          }}>{item.badge}</span>
+        )}
+      </button>
+    );
+  };
 
   return (
     <aside style={sb.aside}>
-      {/* Tenant header */}
+      {/* Cabeçalho da unidade */}
       <div style={sb.tenant}>
-        <div style={{ ...sb.tenantMark, width: 40, height: 40, background: "transparent", border: "none" }}>
-          <img src={import.meta.env.BASE_URL + "icon.png"} alt="" style={{ width: 40, height: 40, objectFit: "contain" }} />
-        </div>
+        <img src={import.meta.env.BASE_URL + "icon.png"} alt="" style={{ width: 36, height: 36, objectFit: "contain", flexShrink: 0 }} />
         <div style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0, flex: 1 }}>
           <div style={sb.tenantName}>{tenantName}</div>
           <div style={sb.tenantId}>
             {isPureSuper
-              ? "MULTI-TENANT"
-              : (user?.tenantId ? user.tenantId.slice(0, 8).toUpperCase() : "LOCAL")}
-            {!isPureSuper && (() => {
-              const n = (window.MOCK?.OPERATIONS || []).filter((o) => o.id !== "all").length;
-              return n > 0 ? ` · ${n} ops` : "";
-            })()}
+              ? "Multi-tenant"
+              : (opsCount > 0 ? `Unidade · ${opsCount} ${opsCount === 1 ? "operação" : "operações"}` : "Unidade")}
           </div>
         </div>
+        {/* Sino · central de alertas do estoque (stock-alerts.jsx) */}
+        {has("stock") && !isPureSuper && window.StockAlertBell && (
+          <window.StockAlertBell onOpenItem={(itemId) => window.skOpenStockItem(itemId, setPage)} />
+        )}
       </div>
 
-      <div style={{ height: 1, background: "var(--line-soft)", margin: "8px 16px 0" }} />
-
       {/* Nav */}
-      <nav style={sb.nav}>
-        <div style={sb.sectionLbl}>Módulos</div>
-        {allNav.map((item) => {
-          const active = page === item.id;
-          const Ico = item.icon;
+      <nav style={sb.nav} aria-label="Módulos">
+        {NAV_GROUPS.map((g) => {
+          const items = g.ids.map((id) => navById[id]).filter(Boolean);
+          if (items.length === 0) return null;
           return (
-            <button
-              key={item.id}
-              style={{ ...sb.navItem, ...(active ? sb.navItemActive : null) }}
-              onClick={() => setPage(item.id)}
-            >
-              <Ico size={15} stroke={1.5} style={{ color: active ? "var(--accent-bright)" : "var(--fg-2)" }} />
-              <span style={{ flex: 1, textAlign: "left", color: active ? "var(--fg-0)" : "var(--fg-1)" }}>
-                {item.label}
-              </span>
-              {item.pulse && <span style={sb.pulse}>{item.pulse}</span>}
-              {item.badge && !item.pulse && (
-                <span style={{
-                  ...sb.badgeNum,
-                  ...(item.badgeTone === "crit" ? { background: "var(--crit-soft)", color: "var(--crit)" } :
-                      item.badgeTone === "warn" ? { background: "var(--warn-soft)", color: "var(--warn)" } : null),
-                }}>{item.badge}</span>
-              )}
-            </button>
+            <div key={g.title || "top"} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              {g.title && <div style={sb.sectionLbl}>{g.title}</div>}
+              {items.map(renderNavItem)}
+            </div>
           );
         })}
+
+        {/* Plataforma · atalhos de superadmin (só quando o usuário é superadmin) */}
+        {isSuperadmin && has("saas") && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            <div style={sb.sectionLbl}>Plataforma</div>
+            {[
+              { tab: "tenants", label: "Gestão SaaS",  icon: I.Trophy },
+              { tab: "system",  label: "Diagnóstico",  icon: I.AlertTriangle },
+            ].map((item) => {
+              const Ico = item.icon;
+              const active = page === "saas" && (window.SA_TAB || "overview") === item.tab;
+              return (
+                <button
+                  key={item.tab}
+                  className="sk-nav"
+                  aria-current={active ? "page" : undefined}
+                  style={{ ...sb.navItem, ...(active ? sb.navItemActive : null) }}
+                  onClick={() => {
+                    window.SA_TAB = item.tab;
+                    window.dispatchEvent(new CustomEvent("sa-set-tab", { detail: item.tab }));
+                    setPage("saas");
+                  }}
+                >
+                  <Ico size={16} stroke={1.6} style={{ color: active ? "var(--accent-bright)" : "var(--warn)", flexShrink: 0 }} />
+                  <span style={sb.navLabel}>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </nav>
 
-      {/* Plataforma · atalhos de superadmin (só quando o usuário é superadmin) */}
-      {isSuperadmin && has("saas") && (
-        <div style={{ padding: "8px 12px 10px", borderTop: "1px solid var(--line-soft)" }}>
-          <div style={sb.sectionLbl}>Plataforma</div>
-          {[
-            { tab: "tenants", label: "Gestão SaaS",  icon: I.Trophy },
-            { tab: "system",  label: "Diagnóstico",  icon: I.AlertTriangle },
-          ].map((item) => {
-            const Ico = item.icon;
-            const active = page === "saas" && (window.SA_TAB || "overview") === item.tab;
-            return (
-              <button
-                key={item.tab}
-                style={{ ...sb.navItem, ...(active ? sb.navItemActive : null) }}
-                onClick={() => {
-                  window.SA_TAB = item.tab;
-                  window.dispatchEvent(new CustomEvent("sa-set-tab", { detail: item.tab }));
-                  setPage("saas");
-                }}
-              >
-                <Ico size={15} stroke={1.5} style={{ color: active ? "var(--accent-bright)" : "#c2843a" }} />
-                <span style={{ flex: 1, textAlign: "left", color: active ? "var(--fg-0)" : "var(--fg-1)" }}>
-                  {item.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+      {navById.settings && (
+        <div style={{ padding: "0 12px 8px" }}>{renderNavItem(navById.settings)}</div>
       )}
 
-      {/* User */}
+      {/* Usuário */}
       <button
-        style={{ ...sb.user, border: "none", borderTop: "1px solid var(--line-soft)", width: "100%", background: "transparent", textAlign: "left", cursor: has("settings") ? "pointer" : "default" }}
+        className="sk-nav"
+        style={{ ...sb.user, width: "calc(100% - 24px)", background: "transparent", textAlign: "left", cursor: has("settings") ? "pointer" : "default" }}
         onClick={() => { if (has("settings")) setPage("settings"); }}
         title={has("settings") ? "Abrir configurações" : user?.name || "Usuário"}
       >
         <div style={sb.avatar}>{initials}</div>
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ fontSize: 12, color: "var(--fg-0)", fontWeight: 500 }}>{user?.name || "Usuário"}</div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em" }}>
-            {(role || "").toUpperCase()}
-          </div>
+          <div style={{ fontSize: 13, color: "var(--fg-0)", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{user?.name || "Usuário"}</div>
+          <div style={{ fontSize: 11.5, color: "var(--fg-3)" }}>{ROLE_LABEL[role] || role}</div>
         </div>
         <I.More size={14} style={{ color: "var(--fg-3)" }} />
       </button>
     </aside>
   );
 }
+
+// Rótulo do papel do membro na UI (o banco guarda o código em inglês).
+const ROLE_LABEL = {
+  owner: "Proprietário", admin: "Administrador", manager: "Gestor",
+  kitchen: "Cozinha", stock: "Estoquista", accountant: "Contador",
+  viewer: "Visualização", superadmin: "Superadmin", operator: "Operador",
+};
 
 function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, sidebarCollapsed, onToggleSidebar }) {
   const op = MOCK.opById(scope);
@@ -339,16 +356,18 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
     <header style={tb.bar}>
       {onToggleSidebar && (
         <button
+          className="sk-iconbtn"
           style={tb.iconBtn}
           onClick={onToggleSidebar}
+          aria-label={sidebarCollapsed ? "Mostrar menu lateral" : "Esconder menu lateral"}
           title={sidebarCollapsed ? "Mostrar menu lateral" : "Esconder menu lateral"}
         >
-          <I.PanelLeft size={15} />
+          <I.PanelLeft size={16} />
         </button>
       )}
       <div style={tb.crumbs}>
         <span style={tb.crumbDim}>Cloud Kitchen</span>
-        <I.ChevronR size={11} style={{ color: "var(--fg-4)" }} />
+        <I.ChevronR size={12} style={{ color: "var(--fg-4)" }} />
         <span style={tb.crumb}>{titleMap[page]}</span>
       </div>
       <div style={tb.spacer} />
@@ -356,44 +375,37 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
       {/* Seletor "Trocar conta" · só aparece p/ usuários com 2+ tenants */}
       {tenants.length > 1 && (
         <div ref={tenantMenuRef} style={{ position: "relative" }}>
-          <button style={{
-            ...tb.iconBtn, width: "auto", padding: "4px 10px", gap: 8,
+          <button className="sk-iconbtn" style={{
+            ...tb.iconBtn, width: "auto", padding: "0 12px", gap: 8,
             display: "flex", alignItems: "center",
           }} onClick={() => setTenantMenuOpen(!tenantMenuOpen)} title="Trocar conta">
-            <I.Truck size={14} style={{ color: "var(--fg-2)" }} />
-            <span style={{ fontSize: 11.5, color: "var(--fg-1)", maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            <I.Truck size={15} style={{ color: "var(--fg-2)" }} />
+            <span style={{ fontSize: 13, fontWeight: 500, color: "var(--fg-1)", maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {user?.tenantName || "Trocar conta"}
             </span>
-            <I.Chevron size={12} style={{ color: "var(--fg-3)" }} />
+            <I.Chevron size={13} style={{ color: "var(--fg-3)" }} />
           </button>
           {tenantMenuOpen && (
-            <div style={{
-              position: "absolute", top: "calc(100% + 4px)", right: 0,
-              background: "var(--bg-2)", border: "1px solid var(--line-strong)",
-              borderRadius: 4, padding: 6, zIndex: 100, minWidth: 240,
-              boxShadow: "0 8px 24px -8px rgba(0,0,0,0.5)",
-            }}>
-              <div style={{
-                fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)",
-                letterSpacing: "0.12em", textTransform: "uppercase", padding: "4px 8px 6px",
-              }}>Trocar conta</div>
+            <div style={{ ...tb.menu, minWidth: 260 }}>
+              <div style={tb.menuLabel}>Trocar conta</div>
               {tenants.map((tn) => {
                 const active = tn.id === user?.tenantId;
                 return (
                   <button key={tn.id}
+                    className="sk-menuitem"
                     onClick={() => { setTenantMenuOpen(false); if (!active) onSwitchTenant?.(tn.id); }}
                     style={{
-                      display: "flex", alignItems: "center", gap: 8, width: "100%",
-                      padding: "8px 8px", background: active ? "var(--bg-3)" : "transparent",
-                      border: "none", borderRadius: 3, textAlign: "left",
+                      display: "flex", alignItems: "center", gap: 10, width: "100%",
+                      padding: "8px 10px", background: active ? "var(--bg-3)" : "transparent",
+                      border: "none", borderRadius: 8, textAlign: "left",
                       cursor: active ? "default" : "pointer",
                     }}>
-                    <span style={{ width: 6, height: 6, borderRadius: 50, flexShrink: 0, background: active ? "var(--accent-bright)" : "var(--fg-4)" }} />
+                    <span style={{ width: 8, height: 8, borderRadius: 50, flexShrink: 0, background: active ? "var(--accent-bright)" : "var(--fg-4)" }} />
                     <span style={{ flex: 1, minWidth: 0 }}>
-                      <span style={{ display: "block", fontSize: 12.5, color: active ? "var(--fg-0)" : "var(--fg-1)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tn.name}</span>
-                      <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.04em", textTransform: "uppercase" }}>{tn.role}</span>
+                      <span style={{ display: "block", fontSize: 13, fontWeight: 500, color: active ? "var(--fg-0)" : "var(--fg-1)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tn.name}</span>
+                      <span style={{ fontSize: 11.5, color: "var(--fg-3)" }}>{ROLE_LABEL[tn.role] || tn.role}</span>
                     </span>
-                    {active && <I.Check size={13} style={{ color: "var(--accent-bright)", flexShrink: 0 }} />}
+                    {active && <I.Check size={14} style={{ color: "var(--accent-bright)", flexShrink: 0 }} />}
                   </button>
                 );
               })}
@@ -402,8 +414,8 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
         </div>
       )}
 
-      <button style={tb.iconBtn} onClick={() => setTheme(theme === "dark" ? "light" : "dark")} title="Alternar tema">
-        {theme === "dark" ? <I.Sun size={15} /> : <I.Moon size={15} />}
+      <button className="sk-iconbtn" style={tb.iconBtn} onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label="Alternar tema claro ou escuro" title="Alternar tema">
+        {theme === "dark" ? <I.Sun size={16} /> : <I.Moon size={16} />}
       </button>
       {/* Indicador de status do DB · clique pra ver detalhes */}
       <DbStatusButton />
@@ -412,45 +424,40 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
       {/* Menu do usuário */}
       {user && (
         <div ref={userMenuRef} style={{ position: "relative" }}>
-          <button style={{
+          <button className="sk-iconbtn" style={{
             ...tb.iconBtn,
-            width: "auto", padding: "4px 10px 4px 4px", gap: 8,
+            width: "auto", padding: "0 12px 0 5px", gap: 8,
             display: "flex", alignItems: "center",
           }} onClick={() => setUserMenuOpen(!userMenuOpen)}>
             <span style={{
-              width: 22, height: 22, borderRadius: 4,
-              background: "var(--accent)", color: "#cfeede",
-              fontSize: 10, fontWeight: 500, display: "grid", placeItems: "center",
+              width: 24, height: 24, borderRadius: "50%",
+              background: "var(--accent-soft)", color: "var(--accent-bright)",
+              fontSize: 10.5, fontWeight: 600, display: "grid", placeItems: "center",
             }}>{initials}</span>
-            <span style={{ fontSize: 11.5, color: "var(--fg-1)" }}>{user.name?.split(" ")[0]}</span>
+            <span style={{ fontSize: 13, fontWeight: 500, color: "var(--fg-1)" }}>{user.name?.split(" ")[0]}</span>
           </button>
           {userMenuOpen && (
-            <div style={{
-              position: "absolute", top: "calc(100% + 4px)", right: 0,
-              background: "var(--bg-2)", border: "1px solid var(--line-strong)",
-              borderRadius: 4, padding: 6, zIndex: 100, minWidth: 220,
-              boxShadow: "0 8px 24px -8px rgba(0,0,0,0.5)",
-            }}>
-              <div style={{ padding: "6px 10px 10px", borderBottom: "1px solid var(--line-soft)" }}>
-                <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--fg-0)" }}>{user.name}</div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em", marginTop: 2 }}>
+            <div style={{ ...tb.menu, minWidth: 240 }}>
+              <div style={{ padding: "8px 10px 12px", borderBottom: "1px solid var(--line-soft)" }}>
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)" }}>{user.name}</div>
+                <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 2, wordBreak: "break-all" }}>
                   {user.email}
                 </div>
                 <div style={{
-                  display: "inline-block", marginTop: 6,
-                  fontFamily: "var(--mono)", fontSize: 9, color: "var(--accent-bright)", letterSpacing: "0.06em", textTransform: "uppercase",
-                  padding: "1px 6px", background: "var(--accent-soft)", border: "1px solid var(--accent-line)", borderRadius: 99,
+                  display: "inline-block", marginTop: 8,
+                  fontSize: 11.5, fontWeight: 600, color: "var(--accent-bright)",
+                  padding: "2px 9px", background: "var(--accent-soft)", borderRadius: 999,
                 }}>
-                  {user.role}
+                  {ROLE_LABEL[user.role] || user.role}
                 </div>
               </div>
-              <button onClick={onLogout} style={{
+              <button className="sk-menuitem" onClick={onLogout} style={{
                 display: "flex", alignItems: "center", gap: 8,
-                width: "100%", padding: "8px 10px", marginTop: 4,
-                background: "transparent", border: "none", borderRadius: 3,
-                color: "var(--crit)", fontSize: 12, cursor: "pointer", textAlign: "left",
+                width: "100%", padding: "9px 10px", marginTop: 4,
+                background: "transparent", border: "none", borderRadius: 8,
+                color: "var(--crit)", fontSize: 13, fontWeight: 500, cursor: "pointer", textAlign: "left",
               }}>
-                <I.X size={11} />Sair da conta
+                <I.X size={13} />Sair da conta
               </button>
             </div>
           )}
@@ -513,14 +520,14 @@ function Toasts({ toasts }) {
 
 // ---------- styles (component-scoped to avoid global collision) ----------
 const sb = {
-  aside: { width: 244, background: "var(--bg-1)", borderRight: "1px solid var(--line)", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", overflow: "hidden" },
-  tenant: { display: "flex", alignItems: "center", gap: 10, padding: "16px 16px 14px" },
+  aside: { width: 240, background: "var(--bg-0)", borderRight: "1px solid var(--line)", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", overflow: "hidden" },
+  tenant: { display: "flex", alignItems: "center", gap: 10, padding: "18px 18px 10px" },
   tenantMark: { width: 28, height: 28, borderRadius: 4, background: "var(--bg-3)", border: "1px solid var(--line)", display: "grid", placeItems: "center", color: "var(--accent-bright)", flexShrink: 0 },
-  tenantName: { fontSize: 13, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.005em", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  tenantId: { fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" },
+  tenantName: { fontSize: 14.5, fontWeight: 600, color: "var(--fg-0)", letterSpacing: "-0.015em", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+  tenantId: { fontSize: 11.5, color: "var(--fg-3)" },
 
   opBlock: { padding: "4px 12px 12px", position: "relative" },
-  sectionLbl: { fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.12em", textTransform: "uppercase", padding: "8px 4px 6px" },
+  sectionLbl: { fontSize: 11.5, fontWeight: 500, color: "var(--fg-3)", padding: "14px 10px 6px" },
   opSelect: { width: "100%", display: "flex", alignItems: "center", gap: 8, padding: "8px 10px", background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 4, color: "var(--fg-0)", fontSize: 12.5, transition: "border-color 100ms" },
   opDot: { width: 8, height: 8, borderRadius: 50, flexShrink: 0 },
   opName: { flex: 1, textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", letterSpacing: "-0.005em" },
@@ -530,27 +537,30 @@ const sb = {
   opMenuItemActive: { background: "var(--bg-3)", color: "var(--fg-0)" },
   opIfood: { fontFamily: "var(--mono)", fontSize: 9, color: "var(--fg-3)" },
 
-  nav: { padding: "12px 12px", display: "flex", flexDirection: "column", gap: 1, flex: 1, overflowY: "auto" },
-  navItem: { display: "flex", alignItems: "center", gap: 10, padding: "7px 10px", background: "transparent", border: "none", borderRadius: 4, fontSize: 12.5, letterSpacing: "-0.005em", transition: "background 100ms" },
-  navItemActive: { background: "var(--bg-3)" },
-  pulse: { fontFamily: "var(--mono)", fontSize: 10, padding: "1px 6px", background: "var(--accent-bright)", color: "var(--accent-fg)", borderRadius: 8, fontWeight: 500 },
-  badgeNum: { fontFamily: "var(--mono)", fontSize: 10, padding: "1px 6px", background: "var(--bg-3)", color: "var(--fg-2)", borderRadius: 8 },
+  nav: { padding: "4px 12px 12px", display: "flex", flexDirection: "column", gap: 2, flex: 1, overflowY: "auto" },
+  navItem: { display: "flex", alignItems: "center", gap: 10, width: "100%", height: 34, padding: "0 10px", background: "transparent", border: "none", borderRadius: 8, fontSize: 13.5, fontWeight: 500, color: "var(--fg-2)", letterSpacing: "-0.005em" },
+  navItemActive: { background: "var(--bg-1)", color: "var(--fg-0)", boxShadow: "inset 0 0 0 1px var(--line)" },
+  navLabel: { flex: 1, minWidth: 0, textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+  pulse: { minWidth: 20, height: 20, padding: "0 6px", display: "inline-grid", placeItems: "center", background: "var(--accent-soft)", color: "var(--accent-bright)", borderRadius: 999, fontSize: 11.5, fontWeight: 600, fontVariantNumeric: "tabular-nums" },
+  badgeNum: { minWidth: 20, height: 20, padding: "0 6px", display: "inline-grid", placeItems: "center", background: "var(--bg-3)", color: "var(--fg-2)", borderRadius: 999, fontSize: 11.5, fontWeight: 600, fontVariantNumeric: "tabular-nums" },
 
-  user: { display: "flex", alignItems: "center", gap: 10, padding: "12px 14px", borderTop: "1px solid var(--line-soft)" },
-  avatar: { width: 28, height: 28, borderRadius: 4, background: "var(--accent)", color: "#cfeede", fontSize: 11, fontWeight: 500, display: "grid", placeItems: "center", letterSpacing: "0.02em", flexShrink: 0 },
+  user: { display: "flex", alignItems: "center", gap: 10, margin: "0 12px 12px", padding: "10px 10px", border: "none", borderTop: "1px solid var(--line)", borderRadius: 0 },
+  avatar: { width: 32, height: 32, borderRadius: "50%", background: "var(--accent-soft)", color: "var(--accent-bright)", fontSize: 12, fontWeight: 600, display: "grid", placeItems: "center", flexShrink: 0 },
 };
 
 const tb = {
-  bar: { display: "flex", alignItems: "center", gap: 12, padding: "10px 20px", borderBottom: "1px solid var(--line)", background: "var(--bg-1)", flexShrink: 0, height: 48 },
-  crumbs: { display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 },
-  crumb: { color: "var(--fg-0)", fontWeight: 500, letterSpacing: "-0.005em" },
+  bar: { display: "flex", alignItems: "center", gap: 10, padding: "0 24px", borderBottom: "1px solid var(--line)", background: "var(--bg-0)", flexShrink: 0, height: 56 },
+  crumbs: { display: "flex", alignItems: "center", gap: 8, fontSize: 13 },
+  crumb: { color: "var(--fg-0)", fontWeight: 600, letterSpacing: "-0.01em" },
   crumbDim: { color: "var(--fg-3)" },
   spacer: { flex: 1 },
-  iconBtn: { width: 32, height: 32, borderRadius: 4, background: "transparent", border: "1px solid var(--line)", color: "var(--fg-1)", display: "grid", placeItems: "center", position: "relative" },
+  iconBtn: { width: 36, height: 36, borderRadius: 10, background: "var(--bg-1)", border: "1px solid var(--line)", color: "var(--fg-2)", display: "grid", placeItems: "center", position: "relative" },
+  menu: { position: "absolute", top: "calc(100% + 6px)", right: 0, background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 12, padding: 6, zIndex: 100, boxShadow: "var(--shadow-float)" },
+  menuLabel: { fontSize: 12, fontWeight: 500, color: "var(--fg-3)", padding: "6px 10px 6px" },
 };
 
 const statusBar = {
-  bar: { display: "flex", alignItems: "center", gap: 18, padding: "0 20px", height: 24, background: "var(--bg-1)", borderTop: "1px solid var(--line)", fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em", textTransform: "uppercase", flexShrink: 0 },
+  bar: { display: "flex", alignItems: "center", gap: 18, padding: "0 24px", height: 28, background: "var(--bg-0)", borderTop: "1px solid var(--line)", fontSize: 11.5, color: "var(--fg-3)", flexShrink: 0 },
   item: { display: "flex", alignItems: "center", gap: 6 },
   spacer: { flex: 1 },
 };
@@ -580,21 +590,16 @@ function DbStatusButton() {
 
   return (
     <div ref={ref} style={{ position: "relative" }}>
-      <button style={tb.iconBtn} onClick={() => setOpen(!open)} title={meta.label}>
-        <span style={{ width: 8, height: 8, borderRadius: 50, background: meta.color }} />
+      <button className="sk-iconbtn" style={tb.iconBtn} onClick={() => setOpen(!open)} aria-label={meta.label} title={meta.label}>
+        <span style={{ width: 8, height: 8, borderRadius: 50, background: meta.color, boxShadow: `0 0 0 3px color-mix(in srgb, ${meta.color} 18%, transparent)` }} />
       </button>
       {open && (
-        <div style={{
-          position: "absolute", top: "calc(100% + 4px)", right: 0,
-          background: "var(--bg-2)", border: "1px solid var(--line-strong)",
-          borderRadius: 4, padding: 12, minWidth: 280, zIndex: 100,
-          boxShadow: "0 8px 24px -8px rgba(0,0,0,0.5)",
-        }}>
+        <div style={{ ...tb.menu, padding: 14, minWidth: 290 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
             <span style={{ width: 10, height: 10, borderRadius: 50, background: meta.color }} />
-            <span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--fg-0)" }}>{meta.label}</span>
+            <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)" }}>{meta.label}</span>
           </div>
-          <div style={{ fontSize: 11.5, color: "var(--fg-2)", lineHeight: 1.5, marginBottom: 10 }}>{meta.desc}</div>
+          <div style={{ fontSize: 12.5, color: "var(--fg-2)", lineHeight: 1.5, marginBottom: 10 }}>{meta.desc}</div>
           {projRef && (
             <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em", marginBottom: 6 }}>
               Projeto: <span style={{ color: "var(--fg-1)" }}>{projRef}</span>
@@ -624,4 +629,4 @@ function DbStatusButton() {
   );
 }
 
-Object.assign(window, { Sidebar, Topbar, StatusBar, Toasts, DbStatusButton });
+Object.assign(window, { Sidebar, Topbar, StatusBar, Toasts, DbStatusButton, ROLE_LABEL });

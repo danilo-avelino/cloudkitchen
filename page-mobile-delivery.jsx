@@ -110,7 +110,7 @@ function MobileDelivery({ scope = "all" }) {
                 <div key={d.day} style={{ padding: "12px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
                     <span style={{ flex: 1, fontSize: 13.5, color: "var(--fg-0)", fontWeight: 500 }}>{d.day.slice(8, 10)}/{d.day.slice(5, 7)} <span style={{ color: "var(--fg-3)", fontWeight: 400, fontSize: 11.5 }}>{_dvWeekday(d.day)} · {d.orders} ped.</span></span>
-                    <span style={{ fontFamily: "var(--mono)", fontSize: 15, fontWeight: 700, color: "var(--accent-bright)" }}>{_dvDur(d.total)}</span>
+                    <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 15, fontWeight: 700, color: "var(--accent-bright)" }}>{_dvDur(d.total)}</span>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--fg-3)" }}>
                     <span>Prep {_dvDur(d.p)}</span><span>Coleta {_dvDur(d.c)}</span><span>Entrega {_dvDur(d.e)}</span>
@@ -122,52 +122,32 @@ function MobileDelivery({ scope = "all" }) {
       )}
 
       {view === "entregadores" && (
-        <MobileScroll style={{ padding: "8px 14px 16px" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 14 }}>
-            <_DvTile label="Entregas" value={_dvNum(totalDeliveries)} />
-            <_DvTile label="Entregadores" value={_dvNum(ranking.length)} />
-          </div>
-          <MSectionLabel>Ranking</MSectionLabel>
-          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
-            {ranking.length === 0 ? <div style={{ textAlign: "center", padding: 24, color: "var(--fg-3)", fontSize: 13 }}>Sem entregador identificado no período.</div>
-              : ranking.map((d, i) => (
-                <div key={d.name + i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 12px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)" }}>
-                  <span style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--fg-4)", width: 18, textAlign: "right" }}>{i + 1}</span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{d.name}</div>
-                    <div style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 2 }}>tempo {_dvDur(d.avgDeliver)} · {_dvBRL(d.paid)}</div>
-                  </div>
-                  <span style={{ fontFamily: "var(--mono)", fontSize: 15, fontWeight: 700, color: "var(--fg-0)" }}>{_dvNum(d.deliveries)}</span>
-                </div>
-              ))}
+        <MobileScroll style={{ padding: "0 0 16px" }}>
+          <div>
+            <CkMKpis items={[{ label: "Entregas", value: _dvNum(totalDeliveries), sub: "no período" }, { label: "Entregadores", value: _dvNum(ranking.length), sub: "ativos no período" }]} />
+            <CkMTitle>Ranking de entregadores</CkMTitle>
+            <CkMList empty="Sem entregador identificado no período." rows={ranking.map((d, i) => ({
+              key: d.name + i, title: `${i + 1}. ${d.name}`,
+              sub: `tempo médio ${_dvDur(d.avgDeliver)} · ${_dvBRL(d.paid)}${Number(d.canceled) > 0 ? ` · ${_dvNum(d.canceled)} canceladas` : ""}`,
+              value: _dvNum(d.deliveries), valueSub: <span style={{ fontSize: 12, color: "var(--fg-3)" }}>entregas</span>,
+            }))} />
           </div>
         </MobileScroll>
       )}
 
       {view === "bairros" && (
-        <MobileScroll style={{ padding: "8px 14px 16px" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 14 }}>
-            <_DvTile label="Bairros" value={_dvNum(hoods.length)} />
-            <_DvTile label="Pedidos" value={_dvNum(hoodOrders)} />
-          </div>
-          <MSectionLabel>Ranking de bairros</MSectionLabel>
-          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
-            {hoods.length === 0 ? <div style={{ textAlign: "center", padding: 24, color: "var(--fg-3)", fontSize: 13 }}>Sem pedidos no período.</div>
-              : hoods.map((r, i) => {
-                const share = hoodOrders > 0 ? (Number(r.orders) || 0) / hoodOrders * 100 : 0;
-                return (
-                  <div key={r.neighborhood + i} style={{ padding: "11px 12px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <span style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--fg-4)", width: 18, textAlign: "right" }}>{i + 1}</span>
-                      <span style={{ flex: 1, minWidth: 0, fontSize: 14, color: "var(--fg-0)", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.neighborhood}</span>
-                      <span style={{ fontFamily: "var(--mono)", fontSize: 14, fontWeight: 700, color: "var(--fg-0)" }}>{_dvNum(r.orders)}</span>
-                    </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--fg-3)", marginTop: 6 }}>
-                      <span>{share.toFixed(1)}% dos pedidos</span><span>{_dvBRL(r.revenue)}</span><span>{_dvDist(r.avg_distance)}</span>
-                    </div>
-                  </div>
-                );
-              })}
+        <MobileScroll style={{ padding: "0 0 16px" }}>
+          <div>
+            <CkMKpis items={[{ label: "Bairros", value: _dvNum(hoods.length), sub: "distintos" }, { label: "Pedidos", value: _dvNum(hoodOrders), sub: "no período" }]} />
+            <CkMTitle>Pedidos por bairro</CkMTitle>
+            <CkMList empty="Sem pedidos no período." rows={hoods.map((r, i) => {
+              const share = hoodOrders > 0 ? (Number(r.orders) || 0) / hoodOrders * 100 : 0;
+              return {
+                key: r.neighborhood + i, title: `${i + 1}. ${r.neighborhood}`,
+                sub: `${share.toFixed(1).replace(".", ",")}% dos pedidos · ${_dvBRL(r.revenue)} · ${_dvDist(r.avg_distance)}`,
+                value: _dvNum(r.orders), valueSub: <span style={{ fontSize: 12, color: "var(--fg-3)" }}>pedidos</span>,
+              };
+            })} />
           </div>
         </MobileScroll>
       )}
@@ -183,7 +163,7 @@ function _dvDaysRange(from, to) {
 function _DvTile({ label, value, sub, color }) {
   return (
     <div style={{ padding: "12px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)", minWidth: 0 }}>
-      <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", textTransform: "uppercase" }}>{label}</div>
+      <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)" }}>{label}</div>
       <div style={{ fontSize: 18, fontWeight: 700, marginTop: 4, color: color || "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div>
       {sub && <div style={{ fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>{sub}</div>}
     </div>

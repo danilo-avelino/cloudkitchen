@@ -96,8 +96,8 @@ function MobileBottomBar({ children }) {
 function MSectionLabel({ children, style }) {
   return (
     <span style={{
-      fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)",
-      letterSpacing: "0.08em", textTransform: "uppercase", ...style,
+      fontSize: 12.5, fontWeight: 600, color: "var(--fg-2)",
+      letterSpacing: "-0.005em", ...style,
     }}>
       {children}
     </span>
@@ -119,19 +119,19 @@ function SegTabs({ value, onChange, options }) {
         const active = value === o.id;
         return (
           <button key={o.id} onClick={() => onChange(o.id)} style={{
-            flexShrink: 0, height: 34, padding: "0 14px", borderRadius: 999,
+            flexShrink: 0, height: 36, padding: "0 14px", borderRadius: 999,
             display: "inline-flex", alignItems: "center", gap: 6,
-            background: active ? "var(--accent-bright)" : "var(--bg-2)",
-            color: active ? "var(--accent-fg, #07080a)" : "var(--fg-1)",
-            border: `1px solid ${active ? "var(--accent-bright)" : "var(--line)"}`,
-            fontSize: 13, fontWeight: active ? 600 : 400, whiteSpace: "nowrap",
+            background: active ? "var(--fg-0)" : "var(--bg-1)",
+            color: active ? "var(--bg-0)" : "var(--fg-2)",
+            border: `1px solid ${active ? "var(--fg-0)" : "var(--line)"}`,
+            fontSize: 14, fontWeight: 500, whiteSpace: "nowrap",
           }}>
             {o.label}
             {(o.count != null) && (
               <span style={{
-                fontFamily: "var(--mono)", fontSize: 10.5,
-                padding: "0 5px", borderRadius: 999,
-                background: active ? "rgba(0,0,0,0.18)" : "var(--bg-3)",
+                fontSize: 11.5, fontWeight: 600, fontVariantNumeric: "tabular-nums",
+                padding: "0 6px", borderRadius: 999,
+                background: active ? "rgba(255,255,255,0.16)" : "var(--bg-3)",
                 color: active ? "inherit"
                   : o.tone === "crit" ? "var(--crit)"
                   : o.tone === "warn" ? "var(--warn)" : "var(--fg-3)",
@@ -161,17 +161,17 @@ function StatStrip({ stats }) {
       {stats.map((s, i) => (
         <button key={i} onClick={s.onClick} disabled={!s.onClick} style={{
           flexShrink: 0, minWidth: 128, textAlign: "left",
-          padding: "10px 12px", borderRadius: 10,
-          background: "var(--bg-2)", border: "1px solid var(--line)",
+          padding: "12px 14px", borderRadius: 14,
+          background: "var(--bg-1)", border: "1px solid var(--line)",
           cursor: s.onClick ? "pointer" : "default",
         }}>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+          <div style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-3)" }}>
             {s.label}
           </div>
-          <div style={{ fontSize: 18, fontWeight: 600, marginTop: 4, color: toneColor(s.tone), letterSpacing: "-0.01em" }}>
+          <div style={{ fontSize: 19, fontWeight: 600, marginTop: 4, color: toneColor(s.tone), letterSpacing: "-0.02em", fontVariantNumeric: "tabular-nums" }}>
             {s.value}
           </div>
-          {s.sub && <div style={{ fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>{s.sub}</div>}
+          {s.sub && <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 2 }}>{s.sub}</div>}
         </button>
       ))}
     </div>
@@ -187,11 +187,11 @@ function MobileCard({ onClick, children, tone, style }) {
     tone === "warn" ? "var(--warn-line)" :
     tone === "accent" ? "var(--accent-line)" : "var(--line)";
   const bg =
-    tone === "accent" ? "var(--accent-soft)" : "var(--bg-2)";
+    tone === "accent" ? "var(--accent-soft)" : "var(--bg-1)";
   return (
     <button onClick={onClick} disabled={!onClick} style={{
       display: "block", width: "100%", textAlign: "left",
-      padding: "12px 14px", borderRadius: 10,
+      padding: "14px 16px", borderRadius: 14,
       background: bg, border: `1px solid ${border}`,
       cursor: onClick ? "pointer" : "default", color: "inherit", ...style,
     }}>
@@ -212,7 +212,7 @@ function MBadge({ tone, children }) {
   const m = map[tone] || map.neutral;
   return (
     <span style={{
-      fontSize: 10.5, fontWeight: 600, padding: "2px 8px", borderRadius: 999,
+      fontSize: 11.5, fontWeight: 600, padding: "2px 9px", borderRadius: 999,
       color: m.c, background: m.b, border: `1px solid ${m.l}`, whiteSpace: "nowrap",
     }}>{children}</span>
   );
@@ -233,14 +233,14 @@ function BottomSheet({ title, subtitle, onClose, children, footer, maxHeight = "
   return (
     <div style={{
       position: "fixed", inset: 0, zIndex: 300,
-      background: "rgba(7,8,10,0.6)",
+      background: "rgba(22,24,27,0.45)",
       display: "flex", flexDirection: "column", justifyContent: "center",
       padding: "env(safe-area-inset-top) 0 env(safe-area-inset-bottom)",
       animation: "fadeUp 140ms ease both",
     }}>
       <div onClick={(e) => e.stopPropagation()} style={{
-        background: "var(--bg-1)", border: "1px solid var(--line-strong)",
-        borderRadius: 16,
+        background: "var(--bg-1)", border: "1px solid var(--line)",
+        borderRadius: 18, boxShadow: "var(--shadow-float)",
         width: "100%", maxWidth: 520, margin: "0 auto",
         display: "flex", flexDirection: "column", maxHeight,
       }}>
@@ -252,10 +252,10 @@ function BottomSheet({ title, subtitle, onClose, children, footer, maxHeight = "
             </div>
             {onClose && (
               <button onClick={onClose} aria-label="Fechar" style={{
-                width: 34, height: 34, borderRadius: 8, flexShrink: 0,
-                background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-2)",
+                width: 40, height: 40, borderRadius: 10, flexShrink: 0,
+                background: "var(--bg-1)", border: "1px solid var(--line)", color: "var(--fg-2)",
                 display: "grid", placeItems: "center",
-              }}><I.X size={15} /></button>
+              }}><I.X size={16} /></button>
             )}
           </div>
         )}
@@ -290,8 +290,8 @@ function FullSheet({ title, subtitle, onBack, children, footer }) {
       <div style={{ width: "100%", maxWidth: 520, margin: "0 auto", display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
         <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", gap: 12, flexShrink: 0 }}>
           <button onClick={onBack} aria-label="Voltar" style={{
-            width: 40, height: 40, borderRadius: 8, flexShrink: 0,
-            background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)",
+            width: 40, height: 40, borderRadius: 10, flexShrink: 0,
+            background: "var(--bg-1)", border: "1px solid var(--line)", color: "var(--fg-1)",
             display: "grid", placeItems: "center",
           }}><I.Chevron size={18} style={{ transform: "rotate(90deg)" }} /></button>
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -331,7 +331,7 @@ function Stepper({ value, onChange, step = 1, unit, min = 0 }) {
             const n = parseFloat(v); onChange(Number.isFinite(n) ? n : "");
           }}
           onBlur={(e) => { const n = parseFloat(String(e.target.value).replace(",", ".")); onChange(Number.isFinite(n) && n >= min ? round(n) : min); }}
-          style={{ width: 96, height: 56, textAlign: "center", borderRadius: 10, background: "var(--bg-0)", border: "1px solid var(--line)", color: "var(--fg-0)", fontSize: 26, fontWeight: 600 }} />
+          style={{ width: 96, height: 56, textAlign: "center", borderRadius: 12, background: "var(--bg-1)", border: "1px solid var(--line)", color: "var(--fg-0)", fontSize: 26, fontWeight: 600 }} />
         {unit && <span style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 4 }}>{unit}</span>}
       </div>
       <button onClick={inc} style={mBigStep}>+</button>
@@ -356,7 +356,7 @@ function MPrimaryButton({ onClick, disabled, loading, children }) {
   const off = disabled || loading;
   return (
     <button onClick={() => { if (!off && onClick) onClick(); }} disabled={off} style={{
-      width: "100%", height: 52, borderRadius: 10, border: "none",
+      width: "100%", height: 52, borderRadius: 12, border: "none",
       background: off ? "var(--bg-3)" : "var(--accent-bright)",
       color: off ? "var(--fg-3)" : "var(--accent-fg, #07080a)",
       fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em",
@@ -376,8 +376,8 @@ function MSearch({ value, onChange, placeholder = "Buscar…" }) {
         <I.Search size={15} />
       </span>
       <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} style={{
-        width: "100%", height: 44, padding: value ? "0 40px 0 36px" : "0 12px 0 36px", borderRadius: 8,
-        background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-0)", fontSize: 16,
+        width: "100%", height: 44, padding: value ? "0 40px 0 36px" : "0 12px 0 36px", borderRadius: 10,
+        background: "var(--bg-1)", border: "1px solid var(--line)", color: "var(--fg-0)", fontSize: 16,
       }} />
       {value && (
         <button onClick={() => onChange("")} aria-label="Limpar" style={{
@@ -392,18 +392,18 @@ function MSearch({ value, onChange, placeholder = "Buscar…" }) {
 
 // mInput: estilo base p/ inputs mobile (16px anti-zoom)
 const mInput = {
-  width: "100%", height: 44, padding: "0 12px", borderRadius: 8,
-  background: "var(--bg-2)", border: "1px solid var(--line)",
+  width: "100%", height: 44, padding: "0 12px", borderRadius: 10,
+  background: "var(--bg-1)", border: "1px solid var(--line)",
   color: "var(--fg-0)", fontSize: 16,
 };
 const mStep = {
-  width: 40, height: 40, borderRadius: 8, flexShrink: 0,
+  width: 40, height: 40, borderRadius: 10, flexShrink: 0,
   background: "var(--bg-3)", border: "1px solid var(--line)", color: "var(--fg-0)",
   fontSize: 18, display: "grid", placeItems: "center",
 };
 const mBigStep = {
-  width: 56, height: 56, borderRadius: 12, flexShrink: 0,
-  background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-0)",
+  width: 56, height: 56, borderRadius: 14, flexShrink: 0,
+  background: "var(--bg-1)", border: "1px solid var(--line)", color: "var(--fg-0)",
   fontSize: 26, display: "grid", placeItems: "center",
 };
 
@@ -473,7 +473,7 @@ function MStockPicker({ items, value, onChange, placeholder = "Selecione um insu
                     style={{
                       display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left",
                       minHeight: 52, padding: "8px 12px", borderRadius: 10,
-                      background: isSelected ? "var(--accent-soft)" : "var(--bg-2)",
+                      background: isSelected ? "var(--accent-soft)" : "var(--bg-1)",
                       border: `1px solid ${isSelected ? "var(--accent-line)" : "var(--line)"}`,
                       color: isDisabled ? "var(--fg-3)" : "var(--fg-0)",
                       opacity: isDisabled ? 0.5 : 1,

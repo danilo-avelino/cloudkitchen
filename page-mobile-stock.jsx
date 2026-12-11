@@ -15,7 +15,6 @@ const _pbrM = (raw) => {
   return Number.isFinite(n) ? n : 0;
 };
 const _brl = (v) => "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const _brlShort = (v) => "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { maximumFractionDigits: 0 });
 
 // Recalcula status local (usado em updates otimistas). Espelha recomputeStatus do desktop.
 const _mRecalc = (it) => {
@@ -27,19 +26,21 @@ const _mRecalc = (it) => {
 
 function MobileStock({ scope = "all" }) {
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
-  const [tab, setTab] = useState("items"); // items | pending | suppliers | categories | inventory | wastes
+  const [tab, setTab] = useState("items"); // items | suppliers | categories | inventory | wastes
   const [items, setItems] = useState(MOCK.STOCK_ITEMS || []);
   const [categories, setCategories] = useState([]);
   const [dbCategories, setDbCategories] = useState([]); // [{id,name,...}] p/ CategoriesView
   const [suppliers, setSuppliers] = useState([]);
-  const [movements, setMovements] = useState([]);
+  const [movements, setMovements] = useState([]);     // stock_movements dos últimos 30 dias
+  const [movesReady, setMovesReady] = useState(false); // false = consumo ainda desconhecido
   const [tenantId, setTenantId] = useState(null);
   const [source, setSource] = useState("mock");
   const [pageLoading, setPageLoading] = useState(true);
 
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all"); // all | ok | warn | crit
-  const [catFilter, setCatFilter] = useState([]);           // categorias selecionadas
+  const [listSeg, setListSeg] = useState("all");  // all | repor | info | idle | fav | hidden
+  const [legend, setLegend] = useState(null);      // filtro vindo da legenda do card de valor
+  const [catFilter, setCatFilter] = useState([]);  // categorias selecionadas
   const [filterOpen, setFilterOpen] = useState(false);
 
   const [detail, setDetail] = useState(null);   // item em detalhe (sheet)
@@ -51,6 +52,13 @@ function MobileStock({ scope = "all" }) {
   // Favoritos do usuário (user_favorite_items) — mesma regra do desktop.
   const [favs, setFavs] = useState(() => new Set());
   const [favAvailable, setFavAvailable] = useState(false);
+  const [entryItemId, setEntryItemId] = useState(null); // entrada aberta a partir do detalhe
+  const [adjustItem, setAdjustItem] = useState(null);
+  const [repoOpen, setRepoOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [archiveItem, setArchiveItem] = useState(null);
+  const [archiving, setArchiving] = useState(false);
+  const alerts = window.useStockAlerts ? window.useStockAlerts() : null;
 
   useEffect(() => {
     if (dbStatus.state === "checking") return;
@@ -81,14 +89,15 @@ function MobileStock({ scope = "all" }) {
     return () => { cancelled = true; };
   }, [dbStatus.state, dbStatus.isOnline]);
 
-  // Movimentações do mês p/ KPIs de entrada/saída + realtime.
+  // Movimentações dos últimos 30 dias: movimento 30d, consumo médio de cada
+  // insumo (cobertura e "Parado") + realtime.
   useEffect(() => {
     if (!dbStatus.isOnline || !tenantId) return;
     let cancelled = false, timer = null;
     const load = async () => {
-      const first = new Date(); first.setDate(1); first.setHours(0, 0, 0, 0);
-      const res = await dbListStockMovements(tenantId, first.toISOString(), new Date().toISOString(), { limit: 5000 });
-      if (!cancelled) setMovements(res.data || []);
+      const from30 = new Date(Date.now() - 30 * 864e5);
+      const res = await dbListStockMovements(tenantId, from30.toISOString(), null, { limit: 15000 });
+      if (!cancelled) { setMovements(res.data || []); setMovesReady(true); }
     };
     const reloadItems = async () => {
       const { data } = await dbListStockItems(tenantId);
@@ -180,25 +189,49 @@ function MobileStock({ scope = "all" }) {
 
   // Só itens "acompanháveis" (categoria com alertas ligados) entram nas listas/KPIs.
   const visible = useMemo(() => items.filter((i) => i.catAlertsEnabled !== false), [items]);
+  const hidden  = useMemo(() => items.filter((i) => i.catAlertsEnabled === false), [items]);
 
-  const STATUS_ORDER = { crit: 0, warn: 1, ok: 2 };
+  // Situação de cada insumo (mesma regra do desktop · page-stock.jsx).
+  const activity = useMemo(() => (movesReady && window.skStockActivity ? window.skStockActivity(movements) : null), [movements, movesReady]);
+  const decorate = (it) => window.skStockDecorate(it, activity);
+  const rowsVisible = useMemo(() => visible.map(decorate), [visible, activity]);
+  const rowsHidden  = useMemo(() => hidden.map(decorate), [hidden, activity]);
+  const health = useMemo(() => {
+    const c = { ok: 0, info: 0, warn: 0, zero: 0, none: 0, idle: 0 };
+    for (const r of rowsVisible) c[r.st === "crit" || r.st === "neg" ? "zero" : r.st] += 1;
+    return c;
+  }, [rowsVisible]);
+  const isRepor = (r) => r.st === "crit" || r.st === "warn";
+  const SEG_FIL = {
+    all: () => true, repor: isRepor, info: (r) => r.st === "info", idle: (r) => r.st === "idle",
+    fav: (r) => favs.has(r.id), hidden: () => true,
+  };
+  const LEG_FIL = {
+    ok: (r) => r.st === "ok", info: (r) => r.st === "info", warn: (r) => r.st === "warn",
+    zero: (r) => r.st === "crit" || r.st === "neg", none: (r) => r.st === "none", idle: (r) => r.st === "idle",
+  };
   const filtered = useMemo(() => {
     const q = search.trim();
-    return visible
-      .filter((i) => {
-        if (statusFilter !== "all" && i.status !== statusFilter) return false;
-        if (catFilter.length > 0 && !catFilter.includes(i.cat)) return false;
-        if (scope !== "all" && i.alloc && i.alloc[scope] === 0) return false;
-        if (q && typeof window.fuzzyMatch === "function" && !window.fuzzyMatch(i.name, q) && !window.fuzzyMatch(i.id, q)) return false;
+    const base = listSeg === "hidden" ? rowsHidden : rowsVisible;
+    return base
+      .filter((r) => {
+        if (!(SEG_FIL[listSeg] || SEG_FIL.all)(r)) return false;
+        if (legend && listSeg !== "hidden" && !LEG_FIL[legend](r)) return false;
+        if (catFilter.length > 0 && !catFilter.includes(r.cat)) return false;
+        if (scope !== "all" && r.alloc && r.alloc[scope] === 0) return false;
+        if (q && typeof window.fuzzyMatch === "function" && !window.fuzzyMatch(r.name, q) && !window.fuzzyMatch(r.supplier || "", q) && !window.fuzzyMatch(r.id, q)) return false;
         return true;
       })
-      .sort((a, b) => {
-        const d = (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9);
-        return d !== 0 ? d : a.name.localeCompare(b.name, "pt-BR");
-      });
-  }, [visible, statusFilter, catFilter, search, scope]);
+      .sort((a, b) => (a.meta.r - b.meta.r) || (a.days - b.days) || a.name.localeCompare(b.name, "pt-BR"));
+  }, [rowsVisible, rowsHidden, listSeg, legend, catFilter, search, scope, favs]);
 
-  const favItems = useMemo(() => filtered.filter((i) => favs.has(i.id)), [filtered, favs]);
+  // Favoritos ficam em cartões acima da lista, independentes dos filtros.
+  const favItems = useMemo(() => rowsVisible.filter((r) => favs.has(r.id)), [rowsVisible, favs]);
+  const repoRows = useMemo(() => rowsVisible.filter((r) => r.repoQty > 0), [rowsVisible]);
+  const repoTotal = repoRows.reduce((t, r) => t + r.repoQty * (Number(r.cost) || 0), 0);
+  const detailRow = detail
+    ? (rowsVisible.find((r) => r.id === detail.id) || rowsHidden.find((r) => r.id === detail.id) || decorate(items.find((x) => x.id === detail.id) || detail))
+    : null;
 
   const toggleFav = async (id) => {
     if (!favAvailable || !tenantId) return;
@@ -212,30 +245,41 @@ function MobileStock({ scope = "all" }) {
     }
   };
 
-  const totals = useMemo(() => ({
-    all: visible.length,
-    ok: visible.filter((i) => i.status === "ok").length,
-    warn: visible.filter((i) => i.status === "warn").length,
-    crit: visible.filter((i) => i.status === "crit").length,
-  }), [visible]);
-
   const totalValue = useMemo(() => items.reduce((s, i) => s + Math.max(0, i.qty) * i.cost, 0), [items]);
 
   const flows = useMemo(() => {
-    let entradas = 0, saidas = 0;
+    let entradas = 0, saidas = 0, perdas = 0;
     for (const mv of movements) {
       const v = Math.abs(mv.delta || 0) * (mv.unitCost || 0);
       if (mv.kind === "in") entradas += v;
-      else if (mv.kind === "out" || mv.kind === "loss" || mv.kind === "expiration") saidas += v;
+      else if (mv.kind === "out" || mv.kind === "loss" || mv.kind === "expiration") { saidas += v; if (mv.kind !== "out") perdas += v; }
       else if (mv.kind === "adjust") { if ((mv.delta || 0) > 0) entradas += v; else if ((mv.delta || 0) < 0) saidas += v; }
     }
-    return { entradas, saidas };
+    return { entradas, saidas, perdas };
   }, [movements]);
 
-  const pendingItems = useMemo(() =>
-    (typeof pendingEntryItems === "function" ? pendingEntryItems(source === "db" ? items : []) : []),
-    [items, source]
-  );
+  // Abrir um insumo vindo do sino (stock-alerts.jsx · skOpenStockItem).
+  useEffect(() => {
+    if (pageLoading) return;
+    const tryOpen = (id) => {
+      if (!id) return;
+      const it = items.find((x) => x.id === id);
+      if (!it) return;
+      window.__skOpenStockItem = null;
+      setTab("items");
+      setDetail(it);
+    };
+    tryOpen(window.__skOpenStockItem);
+    const onEv = (e) => tryOpen(e.detail);
+    window.addEventListener("sk:open-stock-item", onEv);
+    return () => window.removeEventListener("sk:open-stock-item", onEv);
+  }, [items, pageLoading]);
+
+  const openAlert = (ev) => {
+    alerts?.markRead([ev.id]);
+    const it = items.find((x) => x.id === ev.itemId);
+    if (it) setDetail(it);
+  };
 
   // ===== Handlers (mesma lógica dos db* do desktop) =====
   const handleEntry = async (lines, note) => {
@@ -320,15 +364,44 @@ function MobileStock({ scope = "all" }) {
     return { ok: true };
   };
 
-  if (pageLoading) return <PageLoading label="Carregando estoque…" variant="table" />;
+  // Ajuste de saldo: grava um movimento 'adjust' com a diferença (movimentos são
+  // imutáveis; corrigir = lançar o inverso). Mesma regra do desktop.
+  const handleAdjust = async (item, countedQty, reason) => {
+    const delta = countedQty - (Number(item.qty) || 0);
+    if (Math.abs(delta) < 1e-9) { setAdjustItem(null); return; }
+    if (source !== "db" || !tenantId) { window.showToast?.("Conecte ao Supabase para ajustar o saldo", { tone: "warn" }); return; }
+    const { error } = await dbApplyStockMovement(
+      tenantId, item.id, delta, "adjust",
+      `Ajuste manual${reason ? ": " + reason : ""}`,
+      undefined, { referenceType: "manual" },
+    );
+    if (error) { window.showToast?.(`Erro ao ajustar: ${error.message}`, { tone: "crit", ttl: 4500 }); return; }
+    await refetchItems();
+    setAdjustItem(null);
+    window.showToast?.(`Saldo de ${item.name} ajustado`, { tone: "ok" });
+  };
 
-  const activeFilterCount = (statusFilter !== "all" ? 1 : 0) + catFilter.length;
+  // "Arquivar" o insumo parado = mesmo soft delete do Excluir (is_active=false).
+  const performArchive = async () => {
+    if (!archiveItem || archiving) return;
+    setArchiving(true);
+    try {
+      const { error } = await dbDeleteStockItem(archiveItem.id);
+      if (error) { window.showToast?.(`Erro ao arquivar: ${error.message}`, { tone: "crit", ttl: 4500 }); return; }
+      setItems((prev) => prev.filter((it) => it.id !== archiveItem.id));
+      window.showToast?.(`"${archiveItem.name}" arquivado`, { tone: "ok" });
+      setArchiveItem(null);
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  if (pageLoading) return <PageLoading label="Carregando estoque…" variant="table" />;
 
   return (
     <MobilePage>
       <SegTabs value={tab} onChange={setTab} options={[
-        { id: "items", label: "Insumos", count: totals.all },
-        { id: "pending", label: "Pendências", count: pendingItems.length || null, tone: "crit" },
+        { id: "items", label: "Insumos", count: rowsVisible.length },
         { id: "inventory", label: "Inventário" },
         { id: "suppliers", label: "Fornecedores" },
         { id: "categories", label: "Categorias" },
@@ -337,52 +410,114 @@ function MobileStock({ scope = "all" }) {
 
       {tab === "items" && (
         <>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, padding: "12px 14px" }}>
-            <_StockTile label="Entradas mês" value={_brlShort(flows.entradas)} color="var(--ok)" onClick={() => setFlowDetail("in")} />
-            <_StockTile label="Saídas mês" value={_brlShort(flows.saidas)} color="var(--crit)" onClick={() => setFlowDetail("out")} />
-            <_StockTile label="Valor estoque" value={_brlShort(totalValue)} onClick={() => setValueModal(true)} />
-          </div>
+          <MobileScroll style={{ padding: "12px 14px 14px" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <MobileStockAlertsCard alerts={alerts} onOpen={openAlert} onAll={() => setAlertsOpen(true)} />
 
-          <div style={{ padding: "0 14px 10px", display: "flex", gap: 8 }}>
-            <div style={{ flex: 1 }}><MSearch value={search} onChange={setSearch} placeholder="Buscar insumo…" /></div>
-            <button onClick={() => setFilterOpen(true)} aria-label="Filtros" style={{
-              width: 44, height: 44, borderRadius: 8, flexShrink: 0, position: "relative",
-              background: activeFilterCount > 0 ? "var(--accent-soft)" : "var(--bg-2)",
-              border: `1px solid ${activeFilterCount > 0 ? "var(--accent-line)" : "var(--line)"}`,
-              color: activeFilterCount > 0 ? "var(--accent-bright)" : "var(--fg-2)", display: "grid", placeItems: "center",
+            <MobileStockValueCard
+              totalValue={totalValue} count={rowsVisible.length} health={health} legend={legend} flows={flows}
+              onLegend={(k) => {
+                setLegend((cur) => (cur === k ? null : k));
+                setListSeg("all");
+                document.getElementById("sk-m-stock-list")?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+              onFlow={(dir) => setFlowDetail(dir)}
+              onValue={() => setValueModal(true)}
+            />
+
+            <button type="button" className="sk-st-card" onClick={() => setRepoOpen(true)} style={{
+              display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "12px 14px", textAlign: "left",
+              background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 14, fontFamily: "var(--sans)", cursor: "pointer",
             }}>
-              <I.Filter size={17} />
-              {activeFilterCount > 0 && (
-                <span style={{ position: "absolute", top: -6, right: -6, minWidth: 18, height: 18, padding: "0 5px", borderRadius: 9, background: "var(--accent-bright)", color: "var(--accent-fg, #07080a)", fontSize: 10, fontWeight: 700, display: "grid", placeItems: "center" }}>{activeFilterCount}</span>
-              )}
+              <span style={{ width: 36, height: 36, borderRadius: 10, background: "var(--bg-2)", display: "grid", placeItems: "center", color: "var(--fg-1)", flexShrink: 0 }}><I.ShoppingList size={17} /></span>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 14.5, fontWeight: 600, color: "var(--fg-0)" }}>Lista de reposição</span>
+                <span className="tnum" style={{ display: "block", marginTop: 1, fontSize: 12.5, color: "var(--fg-3)" }}>
+                  {repoRows.length} {repoRows.length === 1 ? "item" : "itens"} · {_brl(repoTotal)}
+                </span>
+              </span>
+              <I.ChevronR size={16} style={{ color: "var(--fg-4)" }} />
             </button>
-          </div>
 
-          <MobileScroll style={{ padding: "0 14px 12px" }}>
-            {/* Favoritos · quadros com a barra mín/máx, rolagem horizontal */}
+            {/* Favoritos · cartões com a barra de nível, rolagem horizontal */}
             {favItems.length > 0 && window.StockFavCard && (
-              <div style={{ marginBottom: 12 }}>
-                <MSectionLabel>★ Favoritos · {favItems.length}</MSectionLabel>
-                <div style={{ display: "flex", gap: 8, overflowX: "auto", marginTop: 8, paddingBottom: 4 }}>
-                  {favItems.map((it) => (
-                    <div key={it.id} style={{ flex: "0 0 230px" }}>
-                      <window.StockFavCard it={it} onClick={() => setDetail(it)} />
+              <div>
+                <MSectionLabel style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <I.Star size={13} fill="currentColor" style={{ color: "#e3b341" }} />
+                  Favoritos <span className="tnum" style={{ color: "var(--fg-3)", fontWeight: 500 }}>{favItems.length}</span>
+                </MSectionLabel>
+                <div style={{ display: "flex", gap: 8, overflowX: "auto", margin: "8px -14px 0", padding: "0 14px 4px", scrollbarWidth: "none" }}>
+                  {favItems.map((r) => (
+                    <div key={r.id} style={{ flex: "0 0 236px" }}>
+                      <window.StockFavCard it={r} onClick={() => setDetail(r)} />
                     </div>
                   ))}
                 </div>
               </div>
             )}
+
+            <div id="sk-m-stock-list" style={{ scrollMarginTop: 8, display: "flex", gap: 8 }}>
+              <div style={{ flex: 1 }}><MSearch value={search} onChange={setSearch} placeholder="Buscar insumo" /></div>
+              <button onClick={() => setFilterOpen(true)} aria-label="Filtrar por categoria" style={{
+                width: 44, height: 44, borderRadius: 12, flexShrink: 0, position: "relative",
+                background: catFilter.length > 0 ? "var(--accent-soft)" : "var(--bg-1)",
+                border: `1px solid ${catFilter.length > 0 ? "var(--accent-line)" : "var(--line)"}`,
+                color: catFilter.length > 0 ? "var(--accent-bright)" : "var(--fg-2)", display: "grid", placeItems: "center",
+              }}>
+                <I.Filter size={17} />
+                {catFilter.length > 0 && (
+                  <span style={{ position: "absolute", top: -6, right: -6, minWidth: 18, height: 18, padding: "0 5px", borderRadius: 9, background: "var(--accent-bright)", color: "var(--accent-fg, #07080a)", fontSize: 11.5, fontWeight: 700, display: "grid", placeItems: "center" }}>{catFilter.length}</span>
+                )}
+              </button>
+            </div>
+
+            <div role="group" aria-label="Filtro" style={{ display: "flex", gap: 6, overflowX: "auto", margin: "0 -14px", padding: "0 14px 2px", scrollbarWidth: "none" }}>
+              {[
+                { id: "all",   label: "Todos",        count: rowsVisible.length },
+                { id: "repor", label: "Repor",        count: rowsVisible.filter(isRepor).length },
+                { id: "info",  label: "Acima do máx", count: health.info },
+                { id: "idle",  label: "Parados",      count: health.idle },
+                ...(favAvailable ? [{ id: "fav", label: "Favoritos", count: favItems.length }] : []),
+                ...(rowsHidden.length > 0 ? [{ id: "hidden", label: "Ocultos", count: rowsHidden.length }] : []),
+              ].map((f) => {
+                const on = listSeg === f.id;
+                return (
+                  <button key={f.id} type="button" aria-pressed={on} onClick={() => { setListSeg(f.id); if (f.id === "hidden") setLegend(null); }} style={{
+                    flex: "none", display: "inline-flex", alignItems: "center", gap: 6, height: 34, padding: "0 12px", borderRadius: 999,
+                    background: on ? "var(--fg-0)" : "var(--bg-1)", color: on ? "var(--bg-1)" : "var(--fg-1)",
+                    border: `1px solid ${on ? "var(--fg-0)" : "var(--line)"}`, fontFamily: "var(--sans)", fontSize: 13, fontWeight: on ? 600 : 500,
+                  }}>
+                    {f.label}<span className="tnum" style={{ opacity: on ? 0.75 : 0.6, fontWeight: 500 }}>{f.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {legend && listSeg !== "hidden" && (
+              <button type="button" onClick={() => setLegend(null)} aria-label={`Remover filtro ${_M_LEGEND[legend]}`} style={{
+                alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: 6, height: 32, padding: "0 10px 0 12px", borderRadius: 999,
+                background: "var(--accent-soft)", border: "1px solid var(--accent-line)", color: "var(--accent-bright)",
+                fontFamily: "var(--sans)", fontSize: 12.5, fontWeight: 600,
+              }}>
+                {_M_LEGEND[legend]}<I.X size={12} />
+              </button>
+            )}
+
             {filtered.length === 0 ? (
-              <div style={{ textAlign: "center", padding: "40px 12px", color: "var(--fg-3)", fontSize: 13 }}>
+              <div style={{ textAlign: "center", padding: "32px 12px", color: "var(--fg-3)", fontSize: 13 }}>
                 Nenhum insumo encontrado.
               </div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {filtered.map((it) => (
-                  <StockItemCard key={it.id} it={it} fav={favs.has(it.id)} onTap={() => setDetail(it)} />
+                {filtered.map((r) => (
+                  <MobileStockRow key={r.id} r={r} fav={favs.has(r.id)} onTap={() => setDetail(r)} />
                 ))}
               </div>
             )}
+            <div className="tnum" style={{ textAlign: "center", fontSize: 12, color: "var(--fg-3)" }}>
+              Mostrando {filtered.length} de {listSeg === "hidden" ? rowsHidden.length : rowsVisible.length} insumos
+            </div>
+          </div>
           </MobileScroll>
 
           <MobileBottomBar>
@@ -391,44 +526,16 @@ function MobileStock({ scope = "all" }) {
                 <I.Plus size={16} />Novo
               </button>
               <div style={{ flex: 1 }}>
-                <MPrimaryButton onClick={() => setEntryOpen(true)}><I.Plus size={16} />Entrada manual</MPrimaryButton>
+                <MPrimaryButton onClick={() => { setEntryItemId(null); setEntryOpen(true); }}><I.Plus size={16} />Registrar entrada</MPrimaryButton>
               </div>
             </div>
           </MobileBottomBar>
         </>
       )}
 
-      {tab === "pending" && (
-        <MobileScroll style={{ padding: "14px" }}>
-          {pendingItems.length === 0 ? (
-            <div style={{ textAlign: "center", padding: "40px 12px", color: "var(--fg-3)", fontSize: 13 }}>
-              Sem pendências de lançamento. 🎉<br />
-              <span style={{ fontSize: 11.5 }}>Itens com saldo negativo (saída sem entrada) aparecem aqui.</span>
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ fontSize: 12, color: "var(--fg-2)", marginBottom: 2 }}>
-                {pendingItems.length} insumo(s) com saldo negativo. Registre a entrada que faltou.
-              </div>
-              {pendingItems.map((it) => (
-                <MobileCard key={it.id} tone="crit" onClick={() => { setDetail(it); }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 14.5, color: "var(--fg-0)", fontWeight: 500 }}>{it.name}</div>
-                      <div style={{ fontSize: 11.5, color: "var(--crit)", marginTop: 2 }}>Saldo {it.qty} {it.unit}</div>
-                    </div>
-                    <MBadge tone="crit">Negativo</MBadge>
-                  </div>
-                </MobileCard>
-              ))}
-            </div>
-          )}
-        </MobileScroll>
-      )}
-
       {tab === "inventory" && (
         <MobileScroll>
-          {typeof Inventory === "function" ? <Inventory /> : <div style={{ padding: 24, color: "var(--fg-3)" }}>Inventário indisponível.</div>}
+          {typeof Inventory === "function" ? <Inventory mobile /> : <div style={{ padding: 24, color: "var(--fg-3)" }}>Inventário indisponível.</div>}
         </MobileScroll>
       )}
 
@@ -467,22 +574,25 @@ function MobileStock({ scope = "all" }) {
       {/* ===== Sheets ===== */}
       {filterOpen && (
         <StockFilterSheet
-          statusFilter={statusFilter} setStatusFilter={setStatusFilter}
           catFilter={catFilter} setCatFilter={setCatFilter}
-          allCats={allCats} totals={totals}
+          allCats={allCats}
           onClose={() => setFilterOpen(false)}
         />
       )}
 
-      {detail && (
-        <StockItemDetailSheet
-          it={items.find((x) => x.id === detail.id) || detail}
+      {detailRow && (
+        <MobileStockDetail
+          r={detailRow}
           onClose={() => setDetail(null)}
-          isFav={favAvailable ? favs.has(detail.id) : null}
-          onToggleFav={() => toggleFav(detail.id)}
-          onItemPatched={(p) => setItems((prev) => prev.map((x) => x.id === detail.id ? { ...x, ...p } : x))}
-          onEdit={() => { setEditing(detail); setDetail(null); }}
-          onEntry={() => { setEntryOpen(true); setDetail(null); }}
+          isFav={favAvailable ? favs.has(detailRow.id) : null}
+          onToggleFav={() => toggleFav(detailRow.id)}
+          openEvent={alerts?.openByItem?.[detailRow.id] || null}
+          onItemPatched={(p) => setItems((prev) => prev.map((x) => x.id === detailRow.id ? { ...x, ...p } : x))}
+          onEdit={() => { setEditing(items.find((x) => x.id === detailRow.id) || detailRow); setDetail(null); }}
+          onEntry={() => { setEntryItemId(detailRow.id); setEntryOpen(true); setDetail(null); }}
+          onAdjust={() => { setAdjustItem(detailRow); setDetail(null); }}
+          onRepo={() => { setDetail(null); setRepoOpen(true); }}
+          onArchive={() => { setArchiveItem(detailRow); setDetail(null); }}
         />
       )}
 
@@ -507,6 +617,7 @@ function MobileStock({ scope = "all" }) {
       {entryOpen && (
         <StockEntrySheet
           items={items}
+          initialItemId={entryItemId}
           onClose={() => setEntryOpen(false)}
           onConfirm={async (lines, note) => {
             const r = await handleEntry(lines, note);
@@ -517,256 +628,204 @@ function MobileStock({ scope = "all" }) {
       )}
 
       {flowDetail && window.StockFlowDetailModal && (
-        <window.StockFlowDetailModal direction={flowDetail} periodLabel="Mês atual" movements={movements} onClose={() => setFlowDetail(null)} />
+        <window.StockFlowDetailModal direction={flowDetail} periodLabel="Últimos 30 dias" movements={movements} onClose={() => setFlowDetail(null)} />
       )}
       {valueModal && (
         <StockValueSheet items={items} onClose={() => setValueModal(false)} />
+      )}
+      {repoOpen && window.StockRepoModal && (
+        <window.StockRepoModal rows={repoRows} onClose={() => setRepoOpen(false)} />
+      )}
+      {alertsOpen && window.StockAlertsSheet && (
+        <window.StockAlertsSheet onClose={() => setAlertsOpen(false)}
+                                 onOpenItem={(id) => { setAlertsOpen(false); const it = items.find((x) => x.id === id); if (it) setDetail(it); }} />
+      )}
+      {adjustItem && window.StockAdjustModal && (
+        <window.StockAdjustModal item={adjustItem} onClose={() => setAdjustItem(null)}
+                                 onSave={(qty, reason) => handleAdjust(adjustItem, qty, reason)} />
+      )}
+      {typeof ConfirmDialog === "function" && (
+        <ConfirmDialog
+          open={!!archiveItem}
+          tone="danger"
+          title={archiveItem ? `Arquivar ${archiveItem.name}?` : "Arquivar insumo?"}
+          message="Some da lista e dos alertas. O histórico fica guardado."
+          confirmLabel={archiving ? "Carregando…" : "Arquivar"}
+          cancelLabel="Manter"
+          busy={archiving}
+          onCancel={() => { if (!archiving) setArchiveItem(null); }}
+          onConfirm={performArchive}
+        />
       )}
     </MobilePage>
   );
 }
 
-// ===== Card de insumo =====
-function StockItemCard({ it, fav, onTap }) {
-  const tone = it.status === "ok" ? "ok" : it.status === "warn" ? "warn" : "crit";
-  const lbl = it.status === "ok" ? "OK" : it.status === "warn" ? "Baixo" : "Ruptura";
+const _M_LEGEND = { ok: "Em dia", info: "Acima do máximo", warn: "Abaixo do mínimo", zero: "Zerado ou negativo", none: "Sem mín/máx", idle: "Parado" };
+const _mNum = (v, d) => window.skNum(v, d);
+
+// ===== Card "Alertas do estoque" · últimos 4 abertos + abrir a central =====
+function MobileStockAlertsCard({ alerts, onOpen, onAll }) {
+  const Row = window.StockAlertRow;
+  const open = (alerts?.events || []).filter((e) => !e.resolvedAt);
+  const top = open.slice(0, 4);
   return (
-    <MobileCard onClick={onTap}>
-      <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span style={{ fontSize: 14.5, color: "var(--fg-0)", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.name}</span>
-            {fav && <I.Star size={12} fill="currentColor" style={{ color: "#e3b341" }} />}
-          </div>
-          <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 3, display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <span style={{ color: it.qty <= 0 ? "var(--crit)" : "var(--fg-2)", fontWeight: 500 }}>{it.qty} {it.unit}</span>
-            <span>· {_brl(it.cost)}</span>
-            <span>· mín {it.reorder}{it.max ? ` / máx ${it.max}` : ""}</span>
-          </div>
-        </div>
-        <MBadge tone={tone}>{lbl}</MBadge>
+    <section aria-labelledby="sk-m-alertas" style={{ background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 14, overflow: "hidden" }}>
+      <div style={{ padding: "12px 14px 8px", display: "flex", alignItems: "center", gap: 8 }}>
+        <h2 id="sk-m-alertas" style={{ margin: 0, fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>Alertas do estoque</h2>
+        {alerts?.unreadCount > 0 && (
+          <span className="tnum" style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: "var(--accent-soft)", color: "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>
+            {alerts.unreadCount} {alerts.unreadCount === 1 ? "novo" : "novos"}
+          </span>
+        )}
       </div>
-    </MobileCard>
+      {!alerts?.ready ? (
+        <div style={{ padding: "8px 14px 14px", fontSize: 12.5, color: "var(--fg-3)" }}>Carregando…</div>
+      ) : top.length === 0 ? (
+        <div style={{ padding: "8px 14px 14px", fontSize: 12.5, color: "var(--fg-3)" }}>Nenhum alerta aberto.</div>
+      ) : (
+        <div style={{ borderTop: "1px solid var(--line)" }}>
+          {Row && top.map((ev) => <Row key={ev.id} ev={ev} variant="bell" onOpen={onOpen} />)}
+        </div>
+      )}
+      <button type="button" onClick={onAll} style={{
+        display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", height: 46, padding: "0 14px",
+        border: 0, borderTop: "1px solid var(--line)", background: "transparent", fontFamily: "var(--sans)", cursor: "pointer",
+      }}>
+        <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--accent-bright)" }}>Ver todos os alertas</span>
+        <span className="tnum" style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12.5, color: "var(--fg-3)" }}>
+          {open.length} {open.length === 1 ? "aberto" : "abertos"}<I.ChevronR size={14} />
+        </span>
+      </button>
+    </section>
   );
 }
 
-// ===== Detalhe do insumo (bottom sheet) =====
-// Formata quantidade "à la desktop" (até 3 casas, vírgula BR).
-const _qtyBR = (n) => (Number(n) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 0, maximumFractionDigits: 3 });
-
-// Busca as saídas do insumo nos últimos 30/7 dias + splits das requisições
-// compartilhadas — mesma lógica do AllocationPanel do desktop. Retorna o consumo
-// agregado (janela adaptativa 30d/7d) e a quebra por operação.
-function useItemConsumption(itemId) {
-  const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false };
-  const [data, setData] = useState(null); // { window, qty, daily, hasData, byOp:[], sharedLegend }
-
-  useEffect(() => {
-    if (!dbStatus.isOnline || !itemId) { setData({ window: 30, qty: 0, daily: 0, hasData: false, byOp: [], sharedLegend: null }); return; }
-    setData(null); // estado de carregamento (some dados do item anterior)
-    let cancelled = false;
-    (async () => {
-      const ctx = await dbGetCurrentContext();
-      if (cancelled) return;
-      const tid = ctx?.tenant?.id;
-      if (!tid) { setData({ window: 30, qty: 0, daily: 0, hasData: false, byOp: [], sharedLegend: null }); return; }
-      const d30 = new Date(Date.now() - 30 * 864e5).toISOString();
-      const d7  = new Date(Date.now() - 7  * 864e5).toISOString();
-      const [m30, m7] = await Promise.all([
-        dbListStockMovements(tid, d30, null, { stockItemId: itemId, limit: 500 }),
-        dbListStockMovements(tid, d7,  null, { stockItemId: itemId, limit: 500 }),
-      ]);
-      if (cancelled) return;
-      const outs30 = (m30.data || []).filter((m) => m.kind === "out");
-      const outs7  = (m7.data  || []).filter((m) => m.kind === "out");
-      const total30 = outs30.reduce((s, m) => s + Math.abs(Number(m.delta) || 0), 0);
-      const total7  = outs7.reduce((s, m) => s + Math.abs(Number(m.delta) || 0), 0);
-      const useMonthly = total30 > 0;
-      const daily = useMonthly ? total30 / 30 : total7 / 7;
-
-      const reqIds = outs30
-        .filter((m) => m.referenceType === "kitchen_request" && m.referenceId)
-        .map((m) => m.referenceId);
-      const transferIds = outs30
-        .filter((m) => m.referenceType === "supply_transfer" && m.referenceId)
-        .map((m) => m.referenceId);
-      const [splitsRes, destRes] = await Promise.all([
-        window.dbListSharedSplits?.(tid, reqIds) || { data: {} },
-        window.dbSupplyTransferDestinations?.(transferIds) || { data: {} },
-      ]);
-      if (cancelled) return;
-      const splits30 = splitsRes.data || {};
-      const dests30 = destRes.data || {};
-
-      // Agrupa saídas 30d por operação; compartilhado vai numa linha própria com legenda.
-      const byOp = new Map();
-      const sharedByOp = new Map();
-      for (const m of outs30) {
-        const qty = Math.abs(Number(m.delta) || 0);
-        const sp = (m.referenceType === "kitchen_request" && m.referenceId) ? splits30[m.referenceId] : null;
-        // Saída de produção/rede não tem operation_id: sem isto tudo caía em
-        // "Sem operação" e o insumo parecia ter sumido. Agrupa pelo destino.
-        const origin = window.movementOrigin?.(m) || null;
-        // Transferência da rede: uma linha por unidade de destino ("Loja 1", "Loja 2"),
-        // não um "Rede" somando todas — o que interessa é para onde o insumo foi.
-        const dest = m.referenceType === "supply_transfer" ? dests30[m.referenceId] : null;
-        const key   = sp ? "__shared__"
-                    : dest ? `__dest_${dest.tenantId || dest.name}`
-                    : (m.operationId || (origin ? `__ref_${m.referenceType}` : "__none__"));
-        const label = sp ? "Compartilhado"
-                    : dest ? dest.name
-                    : (m.operationName || (m.op && m.op !== "—" ? m.op : (origin ? origin.label : "Sem operação")));
-        const color = sp ? "var(--fg-2)"
-                    : (m.operationColor || (origin ? "var(--info)" : "var(--fg-3)"));
-        if (!byOp.has(key)) byOp.set(key, { key, label, color, qty: 0 });
-        byOp.get(key).qty += qty;
-        if (sp) for (const s of sp) {
-          const name = window.MOCK?.opById?.(s.op)?.name || "—";
-          sharedByOp.set(name, (sharedByOp.get(name) || 0) + qty * ((Number(s.pct) || 0) / 100));
-        }
-      }
-      const sharedTotal = Array.from(sharedByOp.values()).reduce((s, v) => s + v, 0);
-      const sharedLegend = sharedTotal > 0
-        ? Array.from(sharedByOp.entries()).sort((a, b) => b[1] - a[1])
-            .map(([name, v]) => `${name} ${Math.round((v / sharedTotal) * 100)}%`).join(" · ")
-        : null;
-      const entries = Array.from(byOp.values()).filter((e) => e.qty > 0).sort((a, b) => b.qty - a.qty);
-
-      setData({
-        window: useMonthly ? 30 : 7,
-        qty: useMonthly ? total30 : total7,
-        daily, hasData: daily > 0,
-        byOp: entries, sharedLegend,
-      });
-    })();
-    return () => { cancelled = true; };
-  }, [dbStatus.isOnline, itemId]);
-
-  return data;
-}
-
-function StockItemDetailSheet({ it, onClose, onEdit, onEntry, isFav = null, onToggleFav, onItemPatched }) {
-  const tone = it.status === "ok" ? "ok" : it.status === "warn" ? "warn" : "crit";
-  const lbl = it.status === "ok" ? "Em estoque" : it.status === "warn" ? "Baixo" : "Ruptura";
-  const cons = useItemConsumption(it.id);
-  const totalByOp = cons ? cons.byOp.reduce((s, e) => s + e.qty, 0) : 0;
-  const coverage = cons?.hasData && cons.daily > 0 && it.qty > 0 ? Math.round(Math.max(0, it.qty) / cons.daily) : null;
-  const Row = ({ k, v }) => (
-    <div style={{ display: "flex", justifyContent: "space-between", padding: "9px 0", borderBottom: "1px solid var(--line-soft)", fontSize: 13.5 }}>
-      <span style={{ color: "var(--fg-3)" }}>{k}</span>
-      <span style={{ color: "var(--fg-0)", fontWeight: 500 }}>{v}</span>
-    </div>
-  );
+// ===== Card "Valor em estoque" · situação dos insumos + movimento 30 dias =====
+function MobileStockValueCard({ totalValue, count, health, legend, onLegend, flows, onFlow, onValue }) {
+  const brl = (v) => (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const [int, cents] = brl(totalValue).split(",");
+  const H = [
+    ["ok",   "var(--ok)"],
+    ["info", "var(--info)"],
+    ["warn", "var(--warn)"],
+    ["zero", "var(--crit)"],
+    ["none", "var(--fg-4)"],
+    ["idle", "var(--line-strong)"],
+  ];
+  const short = (v) => {
+    const n = Number(v) || 0;
+    if (n >= 1e6) return `R$ ${(n / 1e6).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} mi`;
+    if (n >= 1e3) return `R$ ${(n / 1e3).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} mil`;
+    return `R$ ${n.toLocaleString("pt-BR", { maximumFractionDigits: 0 })}`;
+  };
+  const tiles = [
+    ["in", "Entradas 30d", flows.entradas, "var(--ok)"],
+    ["out", "Saídas 30d", flows.saidas, "var(--fg-2)"],
+    [null, "Perdas 30d", flows.perdas, flows.perdas > 0 ? "var(--warn)" : "var(--fg-4)"],
+  ];
   return (
-    <BottomSheet
-      title={it.name}
-      subtitle={<span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>{it.cat}{it.supplier ? ` · ${it.supplier}` : ""}</span>}
-      onClose={onClose}
+    <section aria-labelledby="sk-m-valor" style={{ background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 14, padding: "14px" }}>
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+        <h2 id="sk-m-valor" style={{ margin: 0, fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>Valor em estoque</h2>
+        <span style={{ fontSize: 12, color: "var(--fg-3)" }}>custo da última compra</span>
+      </div>
+      <button type="button" onClick={onValue} className="tnum" style={{ marginTop: 4, border: 0, background: "none", padding: 0, fontFamily: "var(--sans)", fontSize: 30, fontWeight: 600, letterSpacing: "-0.03em", color: "var(--fg-0)" }}>
+        R$ {int}<span style={{ fontSize: 17, color: "var(--fg-3)" }}>,{cents}</span>
+      </button>
+      <div style={{ marginTop: 10, fontSize: 12.5, color: "var(--fg-3)" }}>Situação dos {count} insumos</div>
+      <div role="img" aria-label={H.map(([k]) => `${_M_LEGEND[k]} ${health[k]}`).join(", ")} style={{ marginTop: 6, display: "flex", gap: 2, height: 10 }}>
+        {H.filter(([k]) => health[k] > 0).map(([k, c]) => (
+          <span key={k} style={{ flex: `${health[k]} 0 0`, minWidth: 6, borderRadius: 3, background: c }} />
+        ))}
+      </div>
+      <div style={{ margin: "6px -6px 0", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 6px" }}>
+        {H.map(([k, c]) => (
+          <button key={k} type="button" onClick={() => onLegend(k)} aria-pressed={legend === k} style={{
+            display: "flex", alignItems: "center", gap: 7, minHeight: 34, padding: "0 6px", borderRadius: 8, border: 0,
+            background: legend === k ? "var(--bg-3)" : "transparent", fontFamily: "var(--sans)", fontSize: 12.5, color: "var(--fg-2)", textAlign: "left",
+          }}>
+            <span style={{ flex: "none", width: 8, height: 8, borderRadius: 2, background: c }} />
+            <span style={{ flex: 1, minWidth: 0 }}>{_M_LEGEND[k]}</span>
+            <span className="tnum" style={{ fontWeight: 600, color: "var(--fg-0)" }}>{health[k]}</span>
+          </button>
+        ))}
+      </div>
+      <p style={{ margin: "6px 0 0", fontSize: 12, color: "var(--fg-3)", lineHeight: 1.45 }}>
+        Parado = zerado e sem consumo há 30 dias ou mais. Não gera alerta.
+      </p>
+      <div style={{ marginTop: 12, display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 1, background: "var(--line)", border: "1px solid var(--line)", borderRadius: 10, overflow: "hidden" }}>
+        {tiles.map(([dir, l, v, c]) => (
+          <button key={l} type="button" onClick={dir ? () => onFlow(dir) : undefined} disabled={!dir} style={{
+            display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 3, padding: "10px", border: 0,
+            background: "var(--bg-1)", fontFamily: "var(--sans)", textAlign: "left", cursor: dir ? "pointer" : "default",
+          }}>
+            <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11.5, color: "var(--fg-3)" }}>
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: c }} />{l}
+            </span>
+            <span className="tnum" style={{ fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>{short(v)}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// ===== Linha da lista · saldo + situação, cobertura, barra de nível =====
+function MobileStockRow({ r, fav, onTap }) {
+  const LevelBar = window.SkLevelBar;
+  const qtyFg = r.st === "idle" ? "var(--fg-3)" : r.qty <= 0 ? "var(--crit)" : "var(--fg-0)";
+  return (
+    <button type="button" onClick={onTap} style={{
+      display: "flex", flexDirection: "column", gap: 6, width: "100%", padding: "12px 14px", textAlign: "left",
+      background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 12, fontFamily: "var(--sans)", color: "inherit",
+    }}>
+      <span style={{ display: "flex", alignItems: "center", gap: 6, width: "100%" }}>
+        <span style={{ flex: 1, minWidth: 0, fontSize: 14.5, fontWeight: 600, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.name}</span>
+        {fav && <I.Star size={12} fill="currentColor" style={{ color: "#e3b341", flexShrink: 0 }} />}
+        <span className="tnum" style={{ flexShrink: 0, fontSize: 12.5, color: "var(--fg-2)" }}>{_brl(r.value)}</span>
+      </span>
+      <span className="tnum" style={{ display: "flex", alignItems: "baseline", gap: 6, width: "100%", fontSize: 13 }}>
+        <span style={{ fontWeight: 600, color: qtyFg }}>{_mNum(r.qty)} {r.unit}</span>
+        <span style={{ color: r.meta.fg }}>· {r.meta.l}</span>
+        <span style={{ marginLeft: "auto", fontSize: 12.5, color: r.covFg }}>{r.cov}</span>
+      </span>
+      {r.hasMm && LevelBar && (
+        <>
+          <LevelBar r={r} width="100%" height={6} />
+          <span className="tnum" style={{ fontSize: 11.5, color: "var(--fg-3)" }}>
+            {r.min ? `mín ${_mNum(r.min)}` : "sem mín"} · {r.maxQ != null ? `máx ${_mNum(r.maxQ)}` : "sem máx"} {r.unit}
+          </span>
+        </>
+      )}
+    </button>
+  );
+}
+
+// ===== Detalhe do insumo · tela cheia (corpo compartilhado com o desktop) =====
+function MobileStockDetail({ r, onClose, isFav, onToggleFav, openEvent, onItemPatched, onEdit, onEntry, onAdjust, onRepo, onArchive }) {
+  const Body = window.StockItemDetailBody;
+  const btn2 = { height: 50, padding: "0 14px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)", fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, flexShrink: 0 };
+  return (
+    <FullSheet
+      title={r.name}
+      subtitle={`${r.cat}${r.supplier ? ` · ${r.supplier}` : ""}`}
+      onBack={onClose}
       footer={
         <div style={{ display: "flex", gap: 8 }}>
-          <button onClick={onEdit} style={{ flex: 1, height: 50, borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)", fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}><I.Edit size={15} />Editar</button>
+          <button type="button" onClick={onEdit} aria-label="Editar insumo" style={btn2}><I.Edit size={15} /></button>
+          <button type="button" onClick={onAdjust} style={btn2}>Ajustar saldo</button>
           <div style={{ flex: 1 }}><MPrimaryButton onClick={onEntry}><I.Plus size={16} />Entrada</MPrimaryButton></div>
         </div>
       }
     >
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-        <MBadge tone={tone}>{lbl}</MBadge>
-        <span style={{ fontSize: 20, fontWeight: 600, color: it.qty <= 0 ? "var(--crit)" : "var(--fg-0)" }}>{it.qty} {it.unit}</span>
-        <span style={{ flex: 1 }} />
-        {isFav !== null && window.StockFavButton && <window.StockFavButton isFav={isFav} onToggle={onToggleFav} />}
-      </div>
-      {/* Barra de escala com marcadores de mín/máx (reusa o componente do desktop) */}
-      {it.max && window.StockScaleBar && (
-        <window.StockScaleBar qty={it.qty} reorder={it.reorder} max={it.max} unit={it.unit} />
-      )}
-      <Row k="Última compra" v={_brl(it.cost)} />
-      <Row k="Valor em estoque" v={_brl(Math.max(0, it.qty) * it.cost)} />
-      <Row k="Mínimo / Máximo" v={`${it.reorder} / ${it.max ?? "—"} ${it.unit}`} />
-      {it.exp && it.exp !== "—" && <Row k="Validade" v={it.exp} />}
-      {it.managedByCentralId && (
-        <div style={{
-          marginTop: 10, display: "flex", alignItems: "center", gap: 7, fontSize: 11.5,
-          color: "var(--info)", background: "var(--info-soft)", border: "1px solid var(--info-line)",
-          borderRadius: 8, padding: "8px 10px",
-        }}>
-          <I.Truck size={13} />
-          Item da cadeia de suprimentos — mín/máx geridos pela central.
-        </div>
-      )}
-
-      {/* Consumo · janela adaptativa 30d/7d + média semanal (dados reais) */}
-      <div style={{ marginTop: 16 }}>
-        <MSectionLabel>Consumo · {cons == null ? "carregando…" : `últimos ${cons.window} dias`}</MSectionLabel>
-        {cons == null ? (
-          <div style={{ marginTop: 8, fontSize: 12, color: "var(--fg-3)" }}>Carregando…</div>
-        ) : !cons.hasData ? (
-          <div style={{ marginTop: 8, fontSize: 12, color: "var(--fg-3)" }}>Sem saídas registradas nos últimos {cons.window} dias.</div>
-        ) : (
-          <>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 8 }}>
-              <div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>{cons.window} dias</div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 22, fontWeight: 600, color: "var(--fg-0)", letterSpacing: "-0.018em" }}>{_qtyBR(cons.qty)} {it.unit}</div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>{_brl(cons.qty * it.cost)}</div>
-              </div>
-              <div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>Média semanal</div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 22, fontWeight: 600, color: "var(--accent-bright)", letterSpacing: "-0.018em" }}>{(cons.daily * 7).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} {it.unit}</div>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>média/dia × 7</div>
-              </div>
-            </div>
-            {coverage != null && (
-              <div style={{ marginTop: 10, fontSize: 11.5, color: "var(--fg-2)" }}>
-                Cobertura estimada: <span style={{ fontFamily: "var(--mono)", color: "var(--fg-0)" }}>{coverage} dias</span> com saldo atual.
-              </div>
-            )}
-            {/* Modo do auto min/max (reusa o componente do desktop) */}
-            {window.AutoMinMaxSelector && (
-              <window.AutoMinMaxSelector item={it} daily={cons.daily} mobile onSaved={onItemPatched} />
-            )}
-          </>
+      <div style={{ margin: "-14px -16px" }}>
+        {Body && (
+          <Body item={r} mobile isFav={isFav} onToggleFav={onToggleFav} openEvent={openEvent} onItemPatched={onItemPatched}
+                onEdit={onEdit} onEntry={onEntry} onRepo={onRepo} onArchive={onArchive} />
         )}
       </div>
-
-      {/* Consumo por operação · 30 dias */}
-      {cons && cons.byOp.length > 0 && (
-        <div style={{ marginTop: 18 }}>
-          <MSectionLabel>Consumo por operação · 30 dias</MSectionLabel>
-          <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 12 }}>
-            {cons.byOp.map((e) => {
-              const pct = totalByOp > 0 ? (e.qty / totalByOp) * 100 : 0;
-              return (
-                <div key={e.key}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-                    <span style={{ width: 6, height: 6, borderRadius: 50, background: e.color, flexShrink: 0 }} />
-                    <span style={{ fontSize: 12.5, color: "var(--fg-0)" }}>{e.label}</span>
-                    <span style={{ flex: 1 }} />
-                    <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)" }}>{_qtyBR(e.qty)} {it.unit}</span>
-                    <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-0)", width: 46, textAlign: "right" }}>{pct.toFixed(1)}%</span>
-                  </div>
-                  <div style={{ height: 3, borderRadius: 2, background: "var(--bg-3)", overflow: "hidden" }}>
-                    <div style={{ height: "100%", width: `${pct}%`, background: e.color }} />
-                  </div>
-                  {e.key === "__shared__" && cons.sharedLegend && (
-                    <div style={{ marginTop: 5, fontSize: 10.5, color: "var(--fg-3)", paddingLeft: 14 }}>{cons.sharedLegend}</div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Histórico de preço de compra · 12 meses (reusa o componente do desktop) */}
-      {window.PriceHistory && (
-        <div style={{ marginTop: 18 }}>
-          <MSectionLabel>Histórico de preço · 12 meses</MSectionLabel>
-          <div style={{ marginTop: 10 }}>
-            <window.PriceHistory itemId={it.id} unit={it.unit} />
-          </div>
-        </div>
-      )}
-    </BottomSheet>
+    </FullSheet>
   );
 }
 
@@ -936,11 +995,12 @@ function StockItemFormSheet({ initial, allCats, suppliers, onClose, onSave, onDe
 }
 
 // ===== Entrada manual (full sheet, multi-linha estilo carrinho) =====
-function StockEntrySheet({ items, onClose, onConfirm }) {
+function StockEntrySheet({ items, onClose, onConfirm, initialItemId = null }) {
   const [query, setQuery] = useState("");
   const [lines, setLines] = useState([]); // [{ itemId, qty, cost }]
   const [note, setNote] = useState("");
-  const [picking, setPicking] = useState(null); // item sendo configurado
+  // initialItemId: aberto a partir do detalhe do insumo · já abre a quantidade dele.
+  const [picking, setPicking] = useState(() => (initialItemId ? items.find((it) => it.id === initialItemId) || null : null)); // item sendo configurado
   const [submitting, setSubmitting] = useState(false);
 
   const byId = (id) => items.find((it) => it.id === id);
@@ -1057,60 +1117,38 @@ function EntryQtySheet({ it, initial, onClose, onConfirm, onRemove }) {
 }
 
 // ===== Filtros (bottom sheet) =====
-function StockFilterSheet({ statusFilter, setStatusFilter, catFilter, setCatFilter, allCats, totals, onClose }) {
-  const statusOpts = [
-    { id: "all", label: "Todos", count: totals.all },
-    { id: "ok", label: "Em estoque", count: totals.ok, tone: "ok" },
-    { id: "warn", label: "Baixo", count: totals.warn, tone: "warn" },
-    { id: "crit", label: "Ruptura", count: totals.crit, tone: "crit" },
-  ];
+function StockFilterSheet({ catFilter, setCatFilter, allCats, onClose }) {
   const toggleCat = (c) => setCatFilter((cur) => cur.includes(c) ? cur.filter((x) => x !== c) : [...cur, c]);
   return (
     <BottomSheet
-      title="Filtros"
+      title="Categorias"
       onClose={onClose}
       footer={
         <div style={{ display: "flex", gap: 8 }}>
-          <button onClick={() => { setStatusFilter("all"); setCatFilter([]); }} style={{ height: 50, padding: "0 16px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)", fontSize: 14, fontWeight: 600 }}>Limpar</button>
+          <button onClick={() => setCatFilter([])} style={{ height: 50, padding: "0 16px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)", fontSize: 14, fontWeight: 600 }}>Limpar</button>
           <div style={{ flex: 1 }}><MPrimaryButton onClick={onClose}>Aplicar</MPrimaryButton></div>
         </div>
       }
     >
-      <MSectionLabel>Status</MSectionLabel>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "10px 0 18px" }}>
-        {statusOpts.map((o) => {
-          const active = statusFilter === o.id;
-          return (
-            <button key={o.id} onClick={() => setStatusFilter(o.id)} style={{
-              height: 38, padding: "0 14px", borderRadius: 999,
-              background: active ? "var(--accent-bright)" : "var(--bg-2)",
-              color: active ? "var(--accent-fg, #07080a)" : "var(--fg-1)",
-              border: `1px solid ${active ? "var(--accent-bright)" : "var(--line)"}`, fontSize: 13, fontWeight: active ? 600 : 400,
-            }}>{o.label} ({o.count})</button>
-          );
-        })}
-      </div>
-
-      {allCats.length > 0 && (
-        <>
-          <MSectionLabel>Categorias</MSectionLabel>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
-            {allCats.map((c) => {
-              const active = catFilter.includes(c);
-              return (
-                <button key={c} onClick={() => toggleCat(c)} style={{
-                  height: 36, padding: "0 12px", borderRadius: 999,
-                  background: active ? "var(--accent-soft)" : "var(--bg-2)",
-                  color: active ? "var(--accent-bright)" : "var(--fg-1)",
-                  border: `1px solid ${active ? "var(--accent-line)" : "var(--line)"}`, fontSize: 12.5,
-                  display: "inline-flex", alignItems: "center", gap: 6,
-                }}>
-                  {active && <I.Check size={13} />}{c}
-                </button>
-              );
-            })}
-          </div>
-        </>
+      {allCats.length === 0 ? (
+        <div style={{ fontSize: 13, color: "var(--fg-3)" }}>Nenhuma categoria.</div>
+      ) : (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
+          {allCats.map((c) => {
+            const active = catFilter.includes(c);
+            return (
+              <button key={c} onClick={() => toggleCat(c)} style={{
+                height: 36, padding: "0 12px", borderRadius: 999,
+                background: active ? "var(--accent-soft)" : "var(--bg-2)",
+                color: active ? "var(--accent-bright)" : "var(--fg-1)",
+                border: `1px solid ${active ? "var(--accent-line)" : "var(--line)"}`, fontSize: 12.5,
+                display: "inline-flex", alignItems: "center", gap: 6,
+              }}>
+                {active && <I.Check size={13} />}{c}
+              </button>
+            );
+          })}
+        </div>
       )}
     </BottomSheet>
   );
@@ -1141,31 +1179,17 @@ function StockValueSheet({ items, onClose }) {
         <div style={{ display: "flex", flexDirection: "column" }}>
           {top.map((it, i) => (
             <div key={it.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "11px 0", borderBottom: "1px solid var(--line-soft)" }}>
-              <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-4)", width: 20, textAlign: "right", flexShrink: 0 }}>{i + 1}</span>
+              <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--fg-4)", width: 20, textAlign: "right", flexShrink: 0 }}>{i + 1}</span>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 14, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.name}</div>
                 <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 2 }}>{Number(Math.max(0, it.qty) || 0).toLocaleString("pt-BR")} {it.unit}</div>
               </div>
-              <span style={{ fontFamily: "var(--mono)", fontSize: 13.5, color: "var(--fg-0)", fontWeight: 600, whiteSpace: "nowrap" }}>{_brl(it._value)}</span>
+              <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 13.5, color: "var(--fg-0)", fontWeight: 600, whiteSpace: "nowrap" }}>{_brl(it._value)}</span>
             </div>
           ))}
         </div>
       )}
     </BottomSheet>
-  );
-}
-
-// KPI em tile (grid) — não rola lateralmente.
-function _StockTile({ label, value, sub, color, onClick }) {
-  return (
-    <button onClick={onClick} disabled={!onClick} style={{
-      minWidth: 0, textAlign: "left", padding: "10px 12px", borderRadius: 10,
-      background: "var(--bg-2)", border: "1px solid var(--line)", cursor: onClick ? "pointer" : "default",
-    }}>
-      <div style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--fg-3)", letterSpacing: "0.05em", textTransform: "uppercase", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</div>
-      <div style={{ fontSize: 17, fontWeight: 700, marginTop: 4, color: color || "var(--fg-0)", letterSpacing: "-0.01em", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div>
-      {sub && <div style={{ fontSize: 10, color: "var(--fg-3)", marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{sub}</div>}
-    </button>
   );
 }
 

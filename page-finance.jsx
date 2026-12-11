@@ -136,7 +136,7 @@ const DRE_SUB_COLORS = [
 ];
 
 function Finance() {
-  const [tab, setTab] = useState("entries");
+  const [tab, setTab] = useState("geral");
   const [period, setPeriod] = useState(() => currentPeriod());
   const periodOptions = useMemo(() => buildPeriodOptions(), []);
   const [entries, setEntries] = useState(MOCK.ENTRIES);
@@ -343,27 +343,62 @@ function Finance() {
     setFillItem(null);
   };
 
+  const exportEntries = () => {
+    const { sorted } = financeEntriesData({ entries: listEntries, subcategories, categories, dateBasis, period });
+    const num = (v) => (Number(v) || 0).toFixed(2).replace(".", ",");
+    ckDownloadCsv(`lancamentos-${period}.csv`,
+      ["Despesa", "Subcategoria", "Categoria DRE", "Competência", "Pagamento", "Situação", "Valor"],
+      sorted.map((e) => {
+        const sub = findSubcategory(subcategories, e.cat);
+        const cat = sub ? findCategory(categories, sub.category) : null;
+        return [e.desc, sub?.name || "", cat?.name || "", fmtDate(e.comp), fmtDate(e.paid), (FIN_STATUS[e.status] || FIN_STATUS.pending).label, num(e.value)];
+      }));
+    window.showToast?.("Lançamentos exportados.", { tone: "ok" });
+  };
+
   if (pageLoading) return <PageLoading label="Carregando financeiro…" variant="table" />;
 
+  const ov = financeOverview({ entries: inPeriod, checklist: checklistForPeriod, subcategories, categories, period });
+  // Badge da aba "Contas do mês": vencidas (vermelho) ou perto do vencimento (amarelo).
+  let _overdue = 0, _soon = 0;
+  for (const c of checklistForPeriod) {
+    if (!c.required || c.status === "filled") continue;
+    const u = getChecklistUrgency(c, period);
+    if (u.level === "overdue") _overdue++; else if (u.level === "soon") _soon++;
+  }
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div style={{ padding: "20px 28px 0" }}>
-        <div className="h-eyebrow" style={{ marginBottom: 6 }}>Competência · {MOCK.STOCK_BALANCE.monthLabel}</div>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16 }}>
-          <h1 className="h-title">Financeiro</h1>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <select className="select" value={period} onChange={(e) => setPeriod(e.target.value)}>
-              {periodOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-            {tab === "entries"   && <button className="btn" data-variant="primary" data-size="sm" onClick={() => setDraftOpen(true)}><I.Plus size={13} />Novo lançamento</button>}
-            {tab === "checklist" && <button className="btn" data-variant="primary" data-size="sm" onClick={() => setAddingChecklist(true)}><I.Plus size={13} />Adicionar item</button>}
-          </div>
-        </div>
-        <FinanceTabs tab={tab} setTab={setTab} checklist={checklistForPeriod} period={period} />
-      </div>
+    <div style={{ height: "100%", overflow: "auto" }}>
+      <CkPageHead
+        eyebrow={`Competência · ${periodLabel(period)} · ${ov.count} ${ov.count === 1 ? "lançamento" : "lançamentos"}`}
+        title="Financeiro"
+        actions={<>
+          <select className="select" aria-label="Competência" value={period} onChange={(e) => setPeriod(e.target.value)} style={{ height: 38, borderRadius: 10, fontSize: 13 }}>
+            {periodOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+          {tab === "geral" && (
+            <button className="btn" onClick={() => setTab("reconcile")} style={{ height: 38, borderRadius: 10 }}><I.Check size={14} />Conciliar</button>
+          )}
+          {tab === "entries" && (
+            <CkBusyButton onClick={exportEntries} style={{ height: 38, borderRadius: 10 }}>Exportar</CkBusyButton>
+          )}
+          {tab === "checklist" && (
+            <button className="btn" onClick={() => setAddingChecklist(true)} style={{ height: 38, borderRadius: 10 }}><I.Plus size={14} />Nova conta recorrente</button>
+          )}
+          {tab !== "reconcile" && (
+            <button className="btn" data-variant="primary" onClick={() => setDraftOpen(true)} style={{ height: 38, borderRadius: 10 }}><I.Plus size={14} />{tab === "geral" ? "Novo lançamento" : "Lançar despesa"}</button>
+          )}
+        </>}
+      />
+      <CkTabs value={tab} onChange={setTab} tabs={[
+        { id: "geral",     label: "Visão geral" },
+        { id: "entries",   label: "Lançamentos", count: ov.count },
+        { id: "checklist", label: "Contas do mês", count: (_overdue || _soon) || undefined, tone: _overdue ? "crit" : undefined },
+        { id: "reconcile", label: "Conciliação" },
+      ]} />
 
-      <div style={{ flex: 1, overflow: "auto" }}>
-        {tab === "entries"   && <EntriesView entries={listEntries} subcategories={subcategories} categories={categories} onEdit={setEditingEntry} onDelete={setConfirmDeleteEntry} dateBasis={dateBasis} onDateBasisChange={setDateBasis} />}
+      <div>
+        {tab === "geral"     && <FinanceOverview ov={ov} period={period} onFill={setFillItem} onEditEntry={setEditingEntry} onGoChecklist={() => setTab("checklist")} />}
+        {tab === "entries"   && <EntriesView entries={listEntries} subcategories={subcategories} categories={categories} onEdit={setEditingEntry} onDelete={setConfirmDeleteEntry} dateBasis={dateBasis} onDateBasisChange={setDateBasis} period={period} />}
         {tab === "checklist" && <ChecklistView checklist={checklistForPeriod} subcategories={subcategories} onFill={setFillItem} onEdit={setEditingChecklistItem} onDelete={setConfirmDeleteChecklist} period={period} />}
         {tab === "reconcile" && window.Conciliacao && <window.Conciliacao period={period} />}
       </div>
@@ -495,6 +530,162 @@ function Finance() {
   );
 }
 
+// ============= Redesign 2026-12 · Visão geral do Financeiro =============
+// Só dado real: despesas lançadas (competência do mês) + contas do checklist com vencimento.
+// Saldo bancário e "a receber" ainda não existem no banco → selo "em breve".
+// Também usado pelo celular (page-mobile-finance.jsx lê window.financeOverview).
+function financeOverview({ entries, checklist, subcategories, categories, period }) {
+  const expense = entries.filter((e) => {
+    const sub = findSubcategory(subcategories, e.cat);
+    if (!sub) return false;
+    const cat = findCategory(categories, sub.category);
+    return !!cat && cat.kind !== "revenue" && !e.auto && !sub.autofeed;
+  });
+  const sum = (arr) => arr.reduce((s, e) => s + (Number(e.value) || 0), 0);
+  const paid = expense.filter((e) => e.status === "paid");
+  const sched = expense.filter((e) => e.status === "scheduled");
+  const pend = expense.filter((e) => e.status !== "paid" && e.status !== "scheduled");
+  const [y, m] = period.split("-").map(Number);
+  const dim = new Date(y, m, 0).getDate();
+  // Contas do checklist ainda sem lançamento no mês (com valor esperado e vencimento).
+  const openBills = checklist.filter((c) => c.status !== "filled").map((c) => {
+    const u = getChecklistUrgency(c, period);
+    const sub = findSubcategory(subcategories, c.cat);
+    return { kind: "bill", id: c.id, item: c, label: c.label, cat: sub?.name || "—", color: sub?.color, value: Number(c.expected) || 0, due: c.due ? Math.min(Number(c.due), dim) : null, daysLeft: u.daysLeft, level: u.level };
+  });
+  // Semanas do mês (1–7, 8–14, …): pago pela data de pagamento, em aberto pelo vencimento/competência.
+  const weekOf = (day) => Math.min(4, Math.floor((day - 1) / 7));
+  const weeks = [0, 1, 2, 3, 4].filter((w) => w * 7 + 1 <= dim).map((w) => ({
+    l: `${w * 7 + 1}–${Math.min(dim, w * 7 + 7)}`, paid: 0, open: 0,
+  }));
+  paid.forEach((e) => { const iso = e.paid && monthOf(e.paid) === period ? e.paid : e.comp; const d = Number(String(iso || "").slice(8, 10)) || 1; weeks[weekOf(d)].paid += Number(e.value) || 0; });
+  [...sched, ...pend].forEach((e) => { const iso = e.paid && monthOf(e.paid) === period ? e.paid : e.comp; const d = Number(String(iso || "").slice(8, 10)) || 1; weeks[weekOf(d)].open += Number(e.value) || 0; });
+  openBills.forEach((b) => { if (b.value > 0) weeks[weekOf(b.due || dim)].open += b.value; });
+
+  // A pagar · atrasadas + vencendo em até 7 dias (só faz sentido no mês corrente ou passado).
+  const due7 = openBills.filter((b) => b.daysLeft != null && b.daysLeft <= 7).sort((a, b) => a.daysLeft - b.daysLeft);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const in7 = new Date(today); in7.setDate(in7.getDate() + 7);
+  const schedSoon = sched.filter((e) => { if (!e.paid) return false; const d = new Date(e.paid + "T00:00:00"); return d >= today && d <= in7; })
+    .map((e) => { const sub = findSubcategory(subcategories, e.cat); return { kind: "entry", id: e.id, entry: e, label: e.desc || sub?.name || "Lançamento", cat: sub?.name || "—", value: Number(e.value) || 0, daysLeft: Math.round((new Date(e.paid + "T00:00:00") - today) / 86400000), level: "scheduled" }; });
+  const payList = [...due7, ...schedSoon].sort((a, b) => a.daysLeft - b.daysLeft);
+  const overdue = openBills.filter((b) => b.level === "overdue");
+  return {
+    total: sum(expense), count: expense.length,
+    paidT: sum(paid), schedT: sum(sched), pendT: sum(pend),
+    paidN: paid.length, schedN: sched.length, pendN: pend.length,
+    openBillsN: openBills.length, openBillsT: openBills.reduce((s, b) => s + b.value, 0),
+    overdueN: overdue.length, overdueT: overdue.reduce((s, b) => s + b.value, 0),
+    payList, payT: payList.reduce((s, b) => s + b.value, 0), weeks,
+  };
+}
+
+// Selo de vencimento de uma conta a pagar.
+function financeDueBadge(row) {
+  if (row.level === "scheduled") return { label: row.daysLeft === 0 ? "Agendada hoje" : `Agendada · ${row.daysLeft}d`, tone: "ok" };
+  if (row.daysLeft < 0) return { label: `Atrasada ${-row.daysLeft}d`, tone: "crit" };
+  if (row.daysLeft === 0) return { label: "Vence hoje", tone: "warn" };
+  return { label: `Vence em ${row.daysLeft}d`, tone: "info" };
+}
+
+function FinanceOverview({ ov, period, onFill, onEditEntry, onGoChecklist }) {
+  const max = Math.max(1, ...ov.weeks.map((w) => Math.max(w.paid, w.open)));
+  const mLabel = periodLabel(period);
+  return (
+    <>
+      <div className="rv-grid-2" style={{ padding: "20px 32px 0", display: "grid", gridTemplateColumns: "minmax(0,1.6fr) minmax(0,1fr)", gap: 16, alignItems: "stretch" }}>
+        <CkCard title={`Saídas por semana · ${mLabel}`} sub="Pago pela data de pagamento · em aberto pelo vencimento"
+          right={<span style={{ display: "flex", gap: 12, fontSize: 12, color: "var(--fg-2)", flexShrink: 0 }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "var(--ok)" }} />Pago</span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "var(--fg-3)" }} />Em aberto</span>
+          </span>}
+          bodyStyle={{ gap: 12 }}>
+          <div role="img" aria-label="Saídas por semana do mês, pagas e em aberto" style={{ height: 180, display: "flex", alignItems: "flex-end", gap: 22, padding: "0 8px", borderBottom: "1px solid var(--line)" }}>
+            {ov.weeks.map((w) => (
+              <span key={w.l} title={`${w.l} · pago ${fmtShort(w.paid)} · em aberto ${fmtShort(w.open)}`} style={{ flex: 1, height: "100%", display: "flex", alignItems: "flex-end", justifyContent: "center", gap: 4 }}>
+                <span className="rv-bar" style={{ width: "36%", height: `${(w.paid / max * 100).toFixed(1)}%`, background: "var(--ok)", borderRadius: "4px 4px 0 0" }} />
+                <span className="rv-bar" style={{ width: "36%", height: `${(w.open / max * 100).toFixed(1)}%`, background: "var(--fg-3)", borderRadius: "4px 4px 0 0" }} />
+              </span>
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: 22, padding: "0 8px" }}>
+            {ov.weeks.map((w) => (
+              <span key={w.l} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 2, textAlign: "center" }}>
+                <span className="tnum" style={{ fontSize: 11.5, color: "var(--fg-3)" }}>dias {w.l}</span>
+                <span className="tnum" style={{ fontSize: 13, fontWeight: 600 }}>{fmtShort(w.paid + w.open)}</span>
+              </span>
+            ))}
+          </div>
+          {ov.overdueN > 0 && (
+            <p style={{ margin: 0, padding: "10px 12px", borderRadius: 10, background: "var(--crit-soft)", fontSize: 12.5, color: "var(--crit)" }}>
+              {ov.overdueN} {ov.overdueN === 1 ? "conta do mês venceu" : "contas do mês venceram"} sem lançamento
+              {ov.overdueT > 0 && <> · <strong className="tnum">{fmtShort(ov.overdueT)}</strong> previstos</>}.{" "}
+              <button type="button" onClick={onGoChecklist} style={{ background: "none", border: 0, padding: 0, color: "inherit", textDecoration: "underline", cursor: "pointer", font: "inherit" }}>Ver contas do mês</button>
+            </p>
+          )}
+        </CkCard>
+
+        <CkCard title="Despesas do mês" right={<span style={{ fontSize: 12, color: "var(--fg-3)" }}>{ov.count} lançamentos</span>} bodyStyle={{ gap: 14 }}>
+          <span className="tnum" style={{ fontSize: 32, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.1, color: "var(--fg-0)" }}>{fmtShort(ov.total)}</span>
+          <div style={{ display: "flex", flexDirection: "column", gap: 9, paddingTop: 12, borderTop: "1px solid var(--line)", fontSize: 13 }}>
+            {[["Pagas", ov.paidT, ov.paidN, "var(--ok)"], ["Agendadas", ov.schedT, ov.schedN, "var(--info)"], ["Pendentes", ov.pendT, ov.pendN, "var(--warn)"]].map(([l, v, n, c]) => (
+              <div key={l} style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                <span style={{ color: "var(--fg-2)", display: "inline-flex", alignItems: "center", gap: 8 }}><span style={{ width: 8, height: 8, borderRadius: "50%", background: c }} />{l} <span className="tnum" style={{ color: "var(--fg-3)" }}>{n}</span></span>
+                <strong className="tnum" style={{ fontWeight: 600 }}>{fmtShort(v)}</strong>
+              </div>
+            ))}
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center" }}>
+              <span style={{ color: "var(--fg-2)" }}>Saldo bancário</span>
+              <CkPill tone="neutral">em breve</CkPill>
+            </div>
+          </div>
+          <div style={{ marginTop: "auto", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div style={{ padding: "10px 12px", border: "1px solid var(--line)", borderRadius: 10 }}>
+              <span style={{ display: "block", fontSize: 12, color: "var(--fg-3)" }}>Sai em 7 dias</span>
+              <span className="tnum" style={{ fontSize: 16, fontWeight: 600 }}>{fmtShort(ov.payT)}</span>
+            </div>
+            <div style={{ padding: "10px 12px", border: "1px solid var(--line)", borderRadius: 10 }}>
+              <span style={{ display: "block", fontSize: 12, color: "var(--fg-3)" }}>Contas sem lançamento</span>
+              <span className="tnum" style={{ fontSize: 16, fontWeight: 600, color: ov.openBillsN > 0 ? "var(--warn)" : undefined }}>{ov.openBillsN}</span>
+            </div>
+          </div>
+        </CkCard>
+      </div>
+
+      <div className="rv-grid-2" style={{ padding: "16px 32px 28px", display: "grid", gridTemplateColumns: "minmax(0,1.3fr) minmax(0,1fr)", gap: 16, alignItems: "start" }}>
+        <CkCard flush title="A pagar · próximos 7 dias" sub="Contas do mês sem lançamento e lançamentos agendados"
+          right={<span className="tnum" style={{ fontSize: 14, fontWeight: 600, flexShrink: 0 }}>{fmt(ov.payT)}</span>}>
+          {ov.payList.length === 0 && <div style={{ padding: "14px 20px 18px", fontSize: 12.5, color: "var(--fg-3)", borderTop: "1px solid var(--line-soft)" }}>Nada vencendo nos próximos 7 dias.</div>}
+          {ov.payList.map((r) => {
+            const b = financeDueBadge(r);
+            return (
+              <div key={r.kind + r.id} className="sk-row-hover" style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 130px 100px 84px", gap: 12, alignItems: "center", padding: "10px 20px", borderTop: "1px solid var(--line-soft)", fontSize: 13 }}>
+                <span style={{ minWidth: 0 }}>
+                  <span style={{ display: "block", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.label}</span>
+                  <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{r.cat}{r.due ? ` · dia ${r.due}` : ""}</span>
+                </span>
+                <span><CkPill tone={b.tone}>{b.label}</CkPill></span>
+                <span className="tnum" style={{ textAlign: "right", fontWeight: 600 }}>{r.value > 0 ? fmt(r.value) : "—"}</span>
+                <span style={{ textAlign: "right" }}>
+                  <button type="button" className="btn" data-size="sm" onClick={() => r.kind === "bill" ? onFill(r.item) : onEditEntry(r.entry)}>
+                    {r.kind === "bill" ? "Lançar" : "Abrir"}
+                  </button>
+                </span>
+              </div>
+            );
+          })}
+        </CkCard>
+        <CkCard title="A receber · próximos 7 dias" right={<CkPill tone="neutral">em breve</CkPill>}>
+          <p style={{ margin: 0, fontSize: 12.5, color: "var(--fg-2)", lineHeight: 1.5 }}>
+            Repasses dos canais (iFood e outros) e recebíveis de cartão vão aparecer aqui quando a integração bancária estiver ativa.
+            Por enquanto o faturamento fica em <strong style={{ color: "var(--fg-0)" }}>Faturamento</strong> e a conferência com o extrato em <strong style={{ color: "var(--fg-0)" }}>Conciliação</strong>.
+          </p>
+        </CkCard>
+      </div>
+    </>
+  );
+}
+
 // ===== Helpers locais =====
 function findCategory(categories, id)    { return categories.find((c) => c.id === id);     }
 function findSubcategory(subs, id)       { return subs.find((s) => s.id === id);            }
@@ -608,447 +799,212 @@ function ChecklistItemDraft({ categories, subcategories, onClose, onSave, onDele
   );
 }
 
-function FinanceTabs({ tab, setTab, checklist, period }) {
-  // Conta só itens obrigatórios pendentes que JÁ estão próximos ou vencidos.
-  // Pendentes longe do vencimento não alertam (era o caso da screenshot do usuário).
-  let overdue = 0, soon = 0;
-  for (const c of checklist) {
-    if (!c.required || c.status === "filled") continue;
-    const u = getChecklistUrgency(c, period);
-    if (u.level === "overdue") overdue++;
-    else if (u.level === "soon") soon++;
-  }
-  // Prioriza vencidos: se houver atrasado, o badge mostra só a quantia de vencidos
-  // (vermelho). Sem vencidos, cai para os próximos do vencimento (amarelo).
-  const count = overdue > 0 ? overdue : soon;
-  const tone = overdue > 0 ? "crit" : "warn";
-  const badgeStyle = tone === "crit"
-    ? { background: "var(--crit-soft)", color: "var(--crit)", border: "1px solid var(--crit-line)" }
-    : { background: "rgba(194,132,58,0.14)", color: "var(--warn)", border: "1px solid rgba(194,132,58,0.3)" };
-  const tabs = [
-    { id: "entries",   label: "Lançamentos" },
-    { id: "checklist", label: "Checklist de fechamento", count },
-    { id: "reconcile", label: "Conciliação bancária" },
-  ];
-  return (
-    <div style={{ display: "flex", gap: 0, marginTop: 16, borderBottom: "1px solid var(--line)" }}>
-      {tabs.map(({ id, label, count: c }) => {
-        const active = tab === id;
-        return (
-          <button key={id} onClick={() => setTab(id)} style={{
-            background: "transparent", border: "none",
-            padding: "10px 14px", fontSize: 12.5,
-            color: active ? "var(--fg-0)" : "var(--fg-2)",
-            fontWeight: active ? 500 : 400, letterSpacing: "-0.005em",
-            borderBottom: `2px solid ${active ? "var(--accent-bright)" : "transparent"}`,
-            marginBottom: -1, display: "inline-flex", alignItems: "center", gap: 8,
-          }}
-          title={id === "checklist" && c > 0
-            ? `${overdue > 0 ? `${overdue} vencido(s)` : ""}${overdue > 0 && soon > 0 ? " · " : ""}${soon > 0 ? `${soon} próximo(s) do vencimento` : ""}`
-            : undefined}>
-            {label}
-            {c > 0 && (
-              <span style={{
-                fontFamily: "var(--mono)", fontSize: 10, padding: "1px 6px",
-                borderRadius: 99, letterSpacing: "0.04em", ...badgeStyle,
-              }}>{c}</span>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 // ---------- Lançamentos ----------
-function EntriesView({ entries, subcategories, categories, onEdit, onDelete, dateBasis = "comp", onDateBasisChange }) {
-  const [search, setSearch] = useState("");
+// Despesas do período (sem receitas e sem auto-feeds, que só aparecem na DRE) + KPIs.
+const FIN_STATUS = {
+  paid:      { label: "Pago",     tone: "ok" },
+  scheduled: { label: "Agendado", tone: "info" },
+  pending:   { label: "Pendente", tone: "warn" },
+};
+function financeEntriesData({ entries, subcategories, categories, dateBasis = "comp", period }) {
   const dateKey = dateBasis === "paid" ? "paid" : "comp";
-  // Filtra despesas (não-receita) e remove auto-feeds (que são exibidos apenas na DRE)
-  const expenseOnly = entries.filter((e) => {
+  const sorted = entries.filter((e) => {
     const sub = findSubcategory(subcategories, e.cat);
     if (!sub) return false;
     const cat = findCategory(categories, sub.category);
     if (!cat || cat.kind === "revenue") return false;
-    if (e.auto || sub.autofeed) return false;
-    return true;
-  });
-  const sorted = [...expenseOnly].sort((a, b) => (b[dateKey] || "").localeCompare(a[dateKey] || ""));
-  const total = sorted.reduce((s, e) => s + e.value, 0);
+    return !(e.auto || sub.autofeed);
+  }).sort((a, b) => (b[dateKey] || "").localeCompare(a[dateKey] || ""));
+  const sum = (arr) => arr.reduce((s, e) => s + (Number(e.value) || 0), 0);
+  const total = sum(sorted);
+  const paid = sorted.filter((e) => e.status === "paid");
+  const sched = sorted.filter((e) => e.status === "scheduled");
+  const pend = sorted.filter((e) => e.status === "pending");
+  const today = new Date().toISOString().slice(0, 10);
+  const late = pend.filter((e) => e.comp && e.comp < today).length;
+  const pct = (v) => total > 0 ? `${((v / total) * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%` : "—";
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  return {
+    sorted, total,
+    counts: { all: sorted.length, pending: pend.length, scheduled: sched.length, paid: paid.length },
+    kpis: [
+      { label: `Lançado em ${periodLabel(period).split(/[\/ ]/)[0].toLowerCase()}`, value: fmtShort(total), sub: n(sorted.length, "lançamento", "lançamentos") },
+      { label: "Pago", value: fmtShort(sum(paid)), sub: pct(sum(paid)) },
+      { label: "Agendado", value: fmtShort(sum(sched)), sub: n(sched.length, "conta", "contas") },
+      { label: "Pendente", value: fmtShort(sum(pend)), sub: late ? n(late, "atrasada", "atrasadas") : n(pend.length, "conta", "contas"), tone: late ? "crit" : undefined },
+    ],
+  };
+}
+
+function EntriesView({ entries, subcategories, categories, onEdit, onDelete, dateBasis = "comp", onDateBasisChange, period }) {
+  const [search, setSearch] = useState("");
+  const [st, setSt] = useState("all");
+  const { sorted, counts, kpis } = financeEntriesData({ entries, subcategories, categories, dateBasis, period });
   // Busca tolerante por descrição, subcategoria ou categoria DRE (aceita typos).
-  // Os indicadores acima permanecem como visão do mês; só as linhas filtram.
   const q = search.trim();
-  const visible = q
-    ? sorted.filter((e) => {
-        const sub = findSubcategory(subcategories, e.cat);
-        const cat = sub ? findCategory(categories, sub.category) : null;
-        return [e.desc, sub?.name, cat?.name].some((t) => window.fuzzyMatch(t, q));
-      })
-    : sorted;
+  const visible = sorted.filter((e) => {
+    if (st !== "all" && e.status !== st) return false;
+    if (!q) return true;
+    const sub = findSubcategory(subcategories, e.cat);
+    const cat = sub ? findCategory(categories, sub.category) : null;
+    return [e.desc, sub?.name, cat?.name].some((t) => window.fuzzyMatch(t, q));
+  });
   return (
-    <div>
-      <div style={{ display: "flex", padding: "16px 28px", gap: 24, borderBottom: "1px solid var(--line)" }}>
-        <SummaryStat label="Lançamentos" value={sorted.length} />
-        <SummaryStat label="Pagos" value={sorted.filter((e) => e.status === "paid").length} />
-        <SummaryStat label="Agendados" value={sorted.filter((e) => e.status === "scheduled").length} />
-        <SummaryStat label="Pendentes" value={sorted.filter((e) => e.status === "pending").length} tone="warn" />
-        <span style={{ flex: 1 }} />
-        <SummaryStat label="Total despesas" value={fmt(total)} tone="crit" />
-      </div>
-      <div style={{ padding: "12px 28px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <div style={{ position: "relative", flex: "1 1 260px", maxWidth: 340 }}>
-          <I.Search size={12} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "var(--fg-3)", pointerEvents: "none" }} />
-          <input className="input" value={search} onChange={(e) => setSearch(e.target.value)}
-                 placeholder="Buscar por descrição, subcategoria ou categoria…"
-                 style={{ width: "100%", paddingLeft: 28, fontSize: 12 }} />
-        </div>
-        <span style={{ flex: 1 }} />
-        {onDateBasisChange && (
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-               title="Competência = mês da DRE. Pagamento = mês em que saiu do caixa (bate com extrato/fatura).">
-            <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>Mês por</span>
-            {[["comp", "Competência"], ["paid", "Pagamento"]].map(([id, label]) => (
-              <button key={id} type="button" className="btn" data-size="sm"
-                      data-variant={dateBasis === id ? "primary" : undefined}
-                      onClick={() => onDateBasisChange(id)}>{label}</button>
-            ))}
-          </div>
-        )}
-      </div>
-      {dateBasis === "paid" && (
-        <div style={{ padding: "8px 28px", borderBottom: "1px solid var(--line)", fontSize: 11.5, color: "var(--fg-2)" }}>
-          Mostrando o que foi <strong style={{ color: "var(--fg-1)" }}>pago</strong> neste mês, de qualquer competência. A DRE e o checklist continuam pela data de competência.
-        </div>
-      )}
-      <table className="table">
-        <thead>
-          <tr>
-            <th>Descrição</th>
-            <th>Subcategoria</th>
-            <th>Categoria DRE</th>
-            <th>Competência</th>
-            <th>Pagamento</th>
-            <th>Status</th>
-            <th className="num">Valor</th>
-            <th style={{ width: 90 }}></th>
-          </tr>
-        </thead>
-        <tbody>
-          {sorted.length === 0 && (
-            <tr><td colSpan="8" style={{ padding: "32px", textAlign: "center", color: "var(--fg-3)", fontSize: 12 }}>
-              {dateBasis === "paid" ? "Nenhuma despesa paga neste mês." : "Sem lançamentos de despesa neste período."} Receitas são consolidadas em <span style={{ color: "var(--accent-bright)" }}>Faturamento</span>.
-            </td></tr>
+    <>
+      <CkKpiRow items={kpis} />
+      <CkTableCard
+        title="Lançamentos"
+        sub={dateBasis === "paid"
+          ? "Pago neste mês, de qualquer competência · a DRE segue a competência"
+          : "Competência = mês da DRE · pagamento = saída do caixa"}
+        right={<>
+          <CkSeg ariaLabel="Situação" value={st} onChange={setSt} options={[
+            { id: "all", label: "Todos", count: counts.all },
+            { id: "pending", label: "Pendente", count: counts.pending },
+            { id: "scheduled", label: "Agendado", count: counts.scheduled },
+            { id: "paid", label: "Pago", count: counts.paid },
+          ]} />
+          {onDateBasisChange && (
+            <CkSeg ariaLabel="Mês por" value={dateBasis} onChange={onDateBasisChange} options={[
+              { id: "comp", label: "Competência" }, { id: "paid", label: "Pagamento" },
+            ]} />
           )}
-          {sorted.length > 0 && visible.length === 0 && (
-            <tr><td colSpan="8" style={{ padding: "32px", textAlign: "center", color: "var(--fg-3)", fontSize: 12 }}>
-              Nenhum lançamento encontrado para <strong style={{ color: "var(--fg-1)" }}>“{search.trim()}”</strong>.
-            </td></tr>
-          )}
-          {visible.map((e) => {
-            const sub = findSubcategory(subcategories, e.cat);
-            const cat = sub ? findCategory(categories, sub.category) : null;
-            const tone = e.status === "paid" ? "ok" : e.status === "scheduled" ? "info" : "warn";
-            const lbl = e.status === "paid" ? "Pago" : e.status === "scheduled" ? "Agendado" : "Pendente";
-            return (
-              <tr key={e.id} style={{ cursor: onEdit ? "pointer" : "default" }} onClick={() => onEdit?.(e)}>
-                <td className="row-strong">{e.desc}</td>
-                <td className="dim">
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                    <span style={{ width: 4, height: 4, borderRadius: 50, background: sub?.color || "#888" }} />
-                    {sub?.name || "—"}
-                  </span>
-                </td>
-                <td className="dim" style={{ fontSize: 11.5 }}>{cat?.name || "—"}</td>
-                <td className="mono" style={{ fontSize: 11.5, color: "var(--fg-1)" }}>{fmtDate(e.comp)}</td>
-                <td className="mono" style={{ fontSize: 11.5, color: "var(--fg-2)" }}>{fmtDate(e.paid)}</td>
-                <td><span className="badge" data-tone={tone}>{lbl}</span></td>
-                <td className="num" style={{ color: "var(--fg-0)" }}>−{fmt(e.value)}</td>
-                <td onClick={(ev) => ev.stopPropagation()}>
-                  <div style={{ display: "inline-flex", gap: 4 }}>
-                    <button className="btn" data-variant="ghost" data-size="sm" title="Editar"
-                            onClick={() => onEdit?.(e)} style={{ padding: "3px 6px" }}>
-                      <I.Edit size={11} />
-                    </button>
-                    <button className="btn" data-variant="ghost" data-size="sm" title="Excluir"
-                            onClick={() => onDelete?.(e)} style={{ padding: "3px 6px", color: "var(--crit)" }}>
-                      <I.Trash size={11} />
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+          <CkSearch value={search} onChange={setSearch} placeholder="Buscar despesa" />
+        </>}
+        cols="minmax(0, 1.4fr) minmax(0, 1.2fr) 100px 100px 120px 110px 120px"
+        minWidth={940}
+        head={[{ label: "Despesa" }, { label: "Categoria" }, { label: "Competência" }, { label: "Pagamento" }, { label: "Valor", align: "right" }, { label: "Situação" }, { label: "", align: "right" }]}
+        empty={sorted.length === 0
+          ? (dateBasis === "paid" ? "Nenhuma despesa paga neste mês." : "Sem lançamentos de despesa neste período. Receitas ficam em Faturamento.")
+          : q ? `Nenhum lançamento encontrado para “${q}”.` : "Nada neste filtro."}
+        rows={visible.map((e) => {
+          const sub = findSubcategory(subcategories, e.cat);
+          const cat = sub ? findCategory(categories, sub.category) : null;
+          const m = FIN_STATUS[e.status] || FIN_STATUS.pending;
+          return {
+            key: e.id,
+            onClick: onEdit ? () => onEdit(e) : undefined,
+            cells: [
+              <span style={{ fontWeight: 500, color: "var(--fg-0)" }}>{e.desc}</span>,
+              <CkCell2 main={sub?.name || "—"} sub={cat?.name} strong={false} />,
+              <span className="tnum" style={{ color: "var(--fg-1)" }}>{fmtDate(e.comp)}</span>,
+              <span className="tnum" style={{ color: "var(--fg-2)" }}>{fmtDate(e.paid)}</span>,
+              <span className="tnum" style={{ fontWeight: 600 }}>{fmt(e.value)}</span>,
+              <CkPill tone={m.tone} dot>{m.label}</CkPill>,
+              <span style={{ display: "inline-flex", gap: 6, justifyContent: "flex-end" }} onClick={(ev) => ev.stopPropagation()}>
+                <button className="btn" data-size="sm" onClick={() => onEdit?.(e)} style={{ borderRadius: 8 }}>Editar</button>
+                <button className="btn" data-variant="ghost" data-size="sm" title="Excluir" onClick={() => onDelete?.(e)} style={{ padding: "3px 7px", color: "var(--crit)" }}><I.Trash size={12} /></button>
+              </span>,
+            ],
+          };
+        })}
+      />
+      <div style={{ height: 28 }} />
+    </>
   );
 }
 
-// ---------- Checklist de fechamento ----------
-function ChecklistView({ checklist, subcategories, onFill, onEdit, onDelete, period }) {
-  // DreStat mora em page-dre.jsx (carregado depois deste arquivo); pegamos via window
-  // no render porque no top-of-file ainda é undefined.
-  const DreStat = window.DreStat;
-  const [filter, setFilter] = useState("pending");
-  const [search, setSearch] = useState("");
+// ---------- Contas do mês (checklist recorrente) ----------
+// Situação de cada conta no período + KPIs, compartilhados com o celular.
+function financeChecklistData({ checklist, period }) {
+  const rows = checklist.map((c) => {
+    const u = getChecklistUrgency(c, period);
+    const filled = c.status === "filled";
+    let st;
+    if (filled) st = { label: "Lançada", tone: "ok" };
+    else if (c.status === "estimated") st = { label: "Estimada", tone: "warn" };
+    else if (u.level === "overdue") st = { label: `Atrasada ${Math.abs(u.daysLeft)}d`, tone: "crit" };
+    else if (u.level === "soon") st = { label: u.daysLeft === 0 ? "Vence hoje" : `Vence em ${u.daysLeft}d`, tone: "warn" };
+    else st = { label: "A lançar", tone: "neutral" };
+    return { c, u, filled, st, late: !filled && u.level === "overdue" };
+  }).sort((a, b) => (Number(a.c.due) || 99) - (Number(b.c.due) || 99));
+  const open = rows.filter((r) => !r.filled);
+  const late = rows.filter((r) => r.late);
+  const expectedOpen = open.reduce((s, r) => s + (Number(r.c.expected) || 0), 0);
+  return {
+    rows,
+    counts: { all: rows.length, open: open.length, ok: rows.length - open.length },
+    kpis: [
+      { label: "Contas do mês", value: String(rows.length), sub: "recorrentes" },
+      { label: "Lançadas", value: String(rows.length - open.length), sub: `de ${rows.length}` },
+      { label: late.length === 1 ? "Atrasada" : "Atrasadas", value: String(late.length), sub: late[0] ? late[0].c.label : "nenhuma", tone: late.length ? "crit" : undefined },
+      { label: "Previsto a lançar", value: fmtShort(expectedOpen), sub: `${open.length} ${open.length === 1 ? "conta" : "contas"}` },
+    ],
+  };
+}
 
+function ChecklistView({ checklist, subcategories, onFill, onEdit, onDelete, period }) {
+  const [filter, setFilter] = useState("open");
+  const [search, setSearch] = useState("");
+  const { rows, counts, kpis } = financeChecklistData({ checklist, period });
   // Busca tolerante por nome do item, fonte do valor ou subcategoria (aceita typos).
   const q = search.trim();
-  const filtered = checklist.filter((c) => {
-    if (filter === "pending" && c.status === "filled") return false;
-    if (filter === "filled"  && c.status !== "filled") return false;
-    if (q) {
-      const sub = findSubcategory(subcategories, c.cat);
-      if (![c.label, c.source, sub?.name].some((t) => window.fuzzyMatch(t, q))) return false;
-    }
-    return true;
+  const visible = rows.filter((r) => {
+    if (filter === "open" && r.filled) return false;
+    if (filter === "ok" && !r.filled) return false;
+    if (!q) return true;
+    const sub = findSubcategory(subcategories, r.c.cat);
+    return [r.c.label, r.c.source, sub?.name].some((t) => window.fuzzyMatch(t, q));
   });
-
-  const totalRequired = checklist.filter((c) => c.required).length;
-  const totalFilled   = checklist.filter((c) => c.required && c.status === "filled").length;
-  const pendingValue  = checklist.filter((c) => c.status !== "filled").reduce((s, c) => s + (c.expected || 0), 0);
-  const progress      = totalRequired > 0 ? (totalFilled / totalRequired) * 100 : 0;
-
-  // Agrupa por data de vencimento (dia do mês). Itens variáveis / sem `due`
-  // caem num bucket final "sem data fixa". Cada box vira um vencimento.
-  const NO_DUE = "__no_due__";
-  const grouped = {};
-  filtered.forEach((c) => {
-    const key = c.due ? String(Math.max(1, Math.min(31, Number(c.due)))) : NO_DUE;
-    (grouped[key] || (grouped[key] = [])).push(c);
-  });
-  // Ordena os boxes: dias 1→31 ascendente, "sem data" sempre por último.
-  const groupKeys = Object.keys(grouped).sort((a, b) => {
-    if (a === NO_DUE) return 1;
-    if (b === NO_DUE) return -1;
-    return Number(a) - Number(b);
-  });
-
   return (
-    <div style={{ padding: "20px 28px 32px", display: "flex", flexDirection: "column", gap: 16 }}>
-      <div className="card" style={{ background: "linear-gradient(180deg, rgba(45,140,102,0.04), transparent 80%)" }}>
-        <div className="card-body" style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr", gap: 20, alignItems: "center" }}>
-          <div>
-            <div className="h-eyebrow" style={{ marginBottom: 8 }}>Fechamento {period.replace("-", "/")} · {totalFilled} de {totalRequired} obrigatórios</div>
-            <div style={{ height: 4, background: "var(--bg-3)", borderRadius: 2, overflow: "hidden", maxWidth: 480 }}>
-              <div style={{ height: "100%", width: `${progress}%`, background: "var(--accent-bright)", transition: "width 240ms ease-out" }} />
-            </div>
-            <div style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", marginTop: 8, letterSpacing: "0.04em" }}>
-              {progress.toFixed(0)}% completo · {checklist.filter((c) => c.required && c.status !== "filled").length} pendência(s) crítica(s)
-            </div>
-          </div>
-          <DreStat label="Itens preenchidos" value={`${checklist.filter((c) => c.status === "filled").length}/${checklist.length}`} />
-          <DreStat label="Estimados" value={checklist.filter((c) => c.status === "estimated").length} />
-          <DreStat label="Pendentes (R$)" value={fmtShort(pendingValue)} sub="aguardando preenchimento" />
-        </div>
-      </div>
-
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        {[["all", "Todos"], ["pending", "Pendentes"], ["filled", "Preenchidos"]].map(([id, label]) => {
-          const active = filter === id;
-          const count = id === "all" ? checklist.length : id === "filled" ? checklist.filter((c) => c.status === "filled").length : checklist.filter((c) => c.status !== "filled").length;
-          return (
-            <button key={id} onClick={() => setFilter(id)} style={{
-              padding: "6px 12px", fontSize: 11.5,
-              background: active ? "var(--bg-3)" : "transparent",
-              border: `1px solid ${active ? "var(--line-strong)" : "var(--line)"}`,
-              color: active ? "var(--fg-0)" : "var(--fg-2)",
-              borderRadius: 4, cursor: "pointer", letterSpacing: "-0.005em",
-            }}>{label} <span style={{ fontFamily: "var(--mono)", color: "var(--fg-3)", marginLeft: 6, fontSize: 10 }}>{count}</span></button>
-          );
+    <>
+      <CkKpiRow items={kpis} />
+      <CkTableCard
+        title={`Checklist de ${periodLabel(period).split(/[\/ ]/)[0].toLowerCase()}`}
+        sub="Ao lançar a conta do mês ela sai da lista de pendentes"
+        right={<>
+          <CkSeg ariaLabel="Situação" value={filter} onChange={setFilter} options={[
+            { id: "all", label: "Todas", count: counts.all },
+            { id: "open", label: "A lançar", count: counts.open },
+            { id: "ok", label: "Lançadas", count: counts.ok },
+          ]} />
+          <CkSearch value={search} onChange={setSearch} placeholder="Buscar conta" />
+        </>}
+        cols="minmax(0, 1.5fr) minmax(0, 1fr) 110px 120px 130px 150px"
+        minWidth={860}
+        head={[{ label: "Conta" }, { label: "Categoria" }, { label: "Vencimento" }, { label: "Previsto", align: "right" }, { label: "Situação" }, { label: "", align: "right" }]}
+        empty={checklist.length === 0
+          ? "Nenhuma conta recorrente ainda. Cadastre aluguel, energia, folha… em “Nova conta recorrente”."
+          : q ? `Nenhuma conta encontrada para “${q}”.` : "Nada neste filtro."}
+        rows={visible.map(({ c, st, filled, late }) => {
+          const sub = findSubcategory(subcategories, c.cat);
+          return {
+            key: c.id,
+            bg: late ? "var(--crit-soft)" : undefined,
+            cells: [
+              <CkCell2 main={<>{c.label}{c.required && <span style={{ marginLeft: 6, fontSize: 11.5, fontWeight: 500, color: "var(--warn)" }}>obrigatória</span>}</>} sub={c.source} />,
+              <CkDotName color={sub?.color} name={sub?.name || "—"} />,
+              <span className="tnum" style={{ color: "var(--fg-2)" }}>{c.due ? `dia ${c.due}` : "variável"}</span>,
+              <span className="tnum" style={{ fontWeight: 600 }}>{fmt(filled && c.actual != null ? c.actual : (c.expected || 0))}</span>,
+              <CkPill tone={st.tone} dot>{st.label}</CkPill>,
+              <span style={{ display: "inline-flex", gap: 6, justifyContent: "flex-end" }}>
+                {!filled && onFill && <button className="btn" data-variant="primary" data-size="sm" onClick={() => onFill(c)} style={{ borderRadius: 8 }}>Lançar</button>}
+                {onEdit && <button className="btn" data-variant="ghost" data-size="sm" title="Editar conta" onClick={() => onEdit(c)} style={{ padding: "3px 7px" }}><I.Edit size={12} /></button>}
+                {onDelete && <button className="btn" data-variant="ghost" data-size="sm" title="Excluir conta" onClick={() => onDelete(c)} style={{ padding: "3px 7px", color: "var(--crit)" }}><I.Trash size={12} /></button>}
+              </span>,
+            ],
+          };
         })}
-        <span style={{ flex: 1 }} />
-        <div style={{ position: "relative", width: 300 }}>
-          <I.Search size={12} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "var(--fg-3)", pointerEvents: "none" }} />
-          <input className="input" value={search} onChange={(e) => setSearch(e.target.value)}
-                 placeholder="Buscar item, fonte ou subcategoria…"
-                 style={{ width: "100%", paddingLeft: 28, fontSize: 12 }} />
-        </div>
-      </div>
-
-      {checklist.length === 0 && (
-        <div className="card" style={{ padding: "40px 24px", textAlign: "center" }}>
-          <div style={{ fontSize: 13.5, color: "var(--fg-1)", marginBottom: 6, letterSpacing: "-0.005em" }}>
-            Nenhum item no checklist ainda
-          </div>
-          <div style={{ fontSize: 12, color: "var(--fg-3)", maxWidth: 480, margin: "0 auto" }}>
-            Cadastre as obrigações recorrentes do seu fechamento (aluguel, energia, folha, taxas dos apps…) clicando em
-            <strong style={{ color: "var(--accent-bright)" }}> + Adicionar item</strong> no canto superior direito.
-            Cada item aparece em todos os meses e fica marcado como preenchido quando você lança o valor real.
-          </div>
-        </div>
-      )}
-
-      {checklist.length > 0 && filtered.length === 0 && (
-        <div className="card" style={{ padding: "32px 24px", textAlign: "center", fontSize: 12, color: "var(--fg-3)" }}>
-          {q
-            ? <>Nenhum item encontrado para <strong style={{ color: "var(--fg-1)" }}>“{search.trim()}”</strong>.</>
-            : "Nenhum item neste filtro."}
-        </div>
-      )}
-
-      {groupKeys.map((key) => {
-        const items = grouped[key];
-        if (!items || items.length === 0) return null;
-        const groupFilled = items.filter((i) => i.status === "filled").length;
-        const groupTotal = items.reduce((s, i) => s + (i.actual ?? i.expected ?? 0), 0);
-        const isNoDue = key === NO_DUE;
-        const [yy, mm] = period.split("-");
-        const dd = isNoDue ? null : key.padStart(2, "0");
-        const groupTitle = isNoDue ? "Sem data fixa (variáveis)" : `Vencimento ${dd}/${mm}/${yy}`;
-        return (
-          <div key={key} className="card">
-            <div className="card-header">
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <h3 className="card-title">{groupTitle}</h3>
-                <span style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.04em" }}>
-                  {groupFilled}/{items.length} preenchidos · {fmt(groupTotal)}
-                </span>
-              </div>
-            </div>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th style={{ width: 32 }}></th>
-                  <th>Item</th>
-                  <th>Subcategoria</th>
-                  <th>Recorrência</th>
-                  <th>Vence</th>
-                  <th>Responsável</th>
-                  <th className="num">Esperado</th>
-                  <th className="num">Real</th>
-                  <th>Status</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((c) => <ChecklistRow key={c.id} item={c} subcategories={subcategories} period={period} onFill={onFill} onEdit={onEdit} onDelete={onDelete} />)}
-              </tbody>
-            </table>
-          </div>
-        );
-      })}
-    </div>
+      />
+      <div style={{ height: 28 }} />
+    </>
   );
 }
 
-function ChecklistRow({ item, subcategories, period, onFill, onEdit, onDelete }) {
-  const sub = findSubcategory(subcategories, item.cat);
-  const recLabel = { monthly: "Mensal", biweekly: "Quinzenal", weekly: "Semanal", variable: "Variável" }[item.recurrence];
-  const urgency = getChecklistUrgency(item, period);
-  // Pendentes longe do vencimento ficam neutros (info/cinza); só fica crit se vencido.
-  const pendingTone = urgency.level === "overdue" ? "crit" : urgency.level === "soon" ? "warn" : "info";
-  const pendingLabel = urgency.level === "overdue" ? "Vencido" : "Pendente";
-  const statusInfo = {
-    filled:    { tone: "ok",       label: "Preenchido" },
-    estimated: { tone: "warn",     label: "Estimado" },
-    pending:   { tone: pendingTone, label: pendingLabel },
-  }[item.status];
-  const dueCaption = item.status === "filled" || urgency.level === "none" || urgency.daysLeft == null
-    ? null
-    : urgency.level === "overdue"
-      ? `vencido há ${Math.abs(urgency.daysLeft)}d`
-      : urgency.daysLeft === 0
-        ? "vence hoje"
-        : `em ${urgency.daysLeft}d`;
-  const drift = item.actual !== null && item.actual !== undefined ? item.actual - item.expected : null;
-  const driftPct = drift !== null && item.expected ? (drift / item.expected) * 100 : null;
-  return (
-    <tr>
-      <td>
-        <span style={{
-          display: "inline-block", width: 14, height: 14, borderRadius: 3,
-          border: `1.5px solid ${item.status === "filled" ? "var(--ok)" : "var(--line-strong)"}`,
-          background: item.status === "filled" ? "var(--ok)" : "transparent",
-          position: "relative",
-        }}>
-          {item.status === "filled" && <span style={{ position: "absolute", inset: 0, color: "#02100a", fontSize: 10, display: "grid", placeItems: "center", lineHeight: 1 }}>✓</span>}
-        </span>
-      </td>
-      <td>
-        <div className="row-strong">
-          {item.label}
-          {item.required && <span style={{ marginLeft: 8, fontFamily: "var(--mono)", fontSize: 9, color: "var(--warn)", letterSpacing: "0.06em", textTransform: "uppercase" }}>obrig.</span>}
-        </div>
-        <div style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 2 }}>
-          {item.source}
-          {item.formula && <span style={{ marginLeft: 8, fontFamily: "var(--mono)", color: "var(--fg-2)" }}>· {item.formula}</span>}
-        </div>
-      </td>
-      <td className="dim">
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-          <span style={{ width: 4, height: 4, borderRadius: 50, background: sub?.color || "#888" }} />
-          {sub?.name || "—"}
-        </span>
-      </td>
-      <td className="dim" style={{ fontSize: 11.5 }}>{recLabel}</td>
-      <td className="mono" style={{ fontSize: 11.5, color: "var(--fg-2)" }}>
-        {item.due ? `dia ${String(item.due).padStart(2, "0")}` : "—"}
-        {dueCaption && (
-          <div style={{
-            fontFamily: "var(--mono)", fontSize: 10, marginTop: 2, letterSpacing: "0.04em",
-            color: urgency.level === "overdue" ? "var(--crit)" : "var(--warn)",
-          }}>{dueCaption}</div>
-        )}
-      </td>
-      <td className="dim" style={{ fontSize: 11.5 }}>{item.owner}</td>
-      <td className="num" style={{ color: "var(--fg-2)" }}>{fmt(item.expected || 0)}</td>
-      <td className="num">
-        {item.actual !== null && item.actual !== undefined ? (
-          <>
-            <span style={{ color: "var(--fg-0)" }}>{fmt(item.actual)}</span>
-            {drift !== null && Math.abs(driftPct) > 1 && (
-              <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: drift > 0 ? "var(--crit)" : "var(--ok)", marginTop: 2, letterSpacing: "0.04em" }}>
-                {drift > 0 ? "+" : ""}{driftPct.toFixed(1)}%
-              </div>
-            )}
-          </>
-        ) : <span style={{ color: "var(--fg-4)" }}>—</span>}
-      </td>
-      <td><span className="badge" data-tone={statusInfo.tone}>{statusInfo.label}</span></td>
-      <td>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          {item.status !== "filled" && onFill && (
-            <button className="btn" data-variant="primary" data-size="sm" onClick={() => onFill(item)}>
-              Preencher
-            </button>
-          )}
-          {item.status === "filled" && item.entryIds.length > 0 && (
-            <span className="mono" style={{ fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em" }}>{item.entryIds.length} lanç.</span>
-          )}
-          {onEdit && (
-            <button className="btn" data-variant="ghost" data-size="sm" title="Editar item"
-                    onClick={() => onEdit(item)} style={{ padding: "3px 6px" }}>
-              <I.Edit size={11} />
-            </button>
-          )}
-          {onDelete && (
-            <button className="btn" data-variant="ghost" data-size="sm" title="Excluir item"
-                    onClick={() => onDelete(item)} style={{ padding: "3px 6px", color: "var(--crit)" }}>
-              <I.Trash size={11} />
-            </button>
-          )}
-        </div>
-      </td>
-    </tr>
-  );
-}
-
-// ---------- Drafts ----------
 function ModalShell({ title, subtitle, onClose, children, footer, width = 560 }) {
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(7,8,10,0.6)", zIndex: 200, display: "grid", placeItems: "center", padding: 20 }}>
-      <div onClick={(e) => e.stopPropagation()} style={{ width, maxWidth: "calc(100vw - 32px)", background: "var(--bg-1)", border: "1px solid var(--line-strong)", borderRadius: 6, display: "flex", flexDirection: "column", maxHeight: "92vh", boxShadow: "0 24px 60px -12px rgba(0,0,0,0.6)" }}>
-        <div style={{ padding: "16px 20px", borderBottom: "1px solid var(--line)", display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.01em" }}>{title}</h2>
-            {subtitle && <div style={{ fontSize: 12, color: "var(--fg-2)", marginTop: 4 }}>{subtitle}</div>}
+    <div style={{ position: "fixed", inset: 0, background: "rgba(22,24,27,0.42)", zIndex: 200, display: "grid", placeItems: "center", padding: 20, animation: "fadeUp 160ms ease both" }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ width, maxWidth: "calc(100vw - 32px)", background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 16, display: "flex", flexDirection: "column", maxHeight: "92vh", boxShadow: "0 24px 60px -16px rgba(22,24,27,0.35)" }}>
+        <div style={{ padding: "18px 22px", borderBottom: "1px solid var(--line)", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+          <div style={{ minWidth: 0 }}>
+            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600, color: "var(--fg-0)", letterSpacing: "-0.015em" }}>{title}</h2>
+            {subtitle && <div style={{ fontSize: 13, color: "var(--fg-2)", marginTop: 4 }}>{subtitle}</div>}
           </div>
-          <button className="btn" data-variant="ghost" data-size="sm" onClick={onClose}><I.X size={13} /></button>
+          <button type="button" className="btn" data-variant="ghost" data-size="sm" onClick={onClose} title="Fechar" aria-label="Fechar"><I.X size={15} /></button>
         </div>
-        <div style={{ flex: 1, overflow: "auto", padding: "18px 20px" }}>{children}</div>
+        <div style={{ flex: 1, overflow: "auto", padding: "20px 22px" }}>{children}</div>
         {footer && (
-          <div style={{ padding: "14px 20px", borderTop: "1px solid var(--line)", display: "flex", justifyContent: "flex-end", gap: 8 }}>{footer}</div>
+          <div style={{ padding: "14px 22px", borderTop: "1px solid var(--line)", display: "flex", justifyContent: "flex-end", gap: 8 }}>{footer}</div>
         )}
       </div>
     </div>
@@ -1335,6 +1291,11 @@ function FillDraft({ item, categories, subcategories, period, candidates = [], o
 }
 
 window.Finance = Finance;
+window.financeOverview = financeOverview;
+window.financeDueBadge = financeDueBadge;
+window.financeEntriesData = financeEntriesData;
+window.financeChecklistData = financeChecklistData;
+window.FIN_STATUS = FIN_STATUS;
 // Exposto pro Sidebar calcular o badge de urgência do checklist sem duplicar lógica.
 window.getChecklistUrgency = getChecklistUrgency;
 

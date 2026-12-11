@@ -8,14 +8,6 @@ function _fmtDeliverDur(s) {
   return m === 0 ? `${sec}s` : `${m}m ${String(sec).padStart(2, "0")}s`;
 }
 
-// Cores dos tempos de delivery — espelham o gráfico de camada da Logística (_LAYERS).
-const _TIME_COLORS = {
-  avgPrep:    "var(--accent-bright)",
-  avgCollect: "var(--info)",
-  avgDeliver: "var(--warn)",
-  avgTotal:   "var(--accent-bright)",
-};
-
 // [fromYMD, toYMD] do período do header — mesmo critério das taxas de entrega
 function _dashRangeYMD(period) {
   const from = new Date();
@@ -250,9 +242,6 @@ function Dashboard({ scope, setPage }) {
   const [flowDetail, setFlowDetail] = useState(null); // null | "in" | "out"
   const [showStockValueModal, setShowStockValueModal] = useState(false);
 
-  // Computa KPI real a partir de dados do DB ou MOCK
-  const k = useMemo(() => computeKpi(scope, dbData, period), [scope, dbData, period]);
-
   // Métricas dos novos módulos (Inventário)
   const moduleMetrics = useMemo(() => computeDashboardMetrics(scope, period, dbData, dbStatus.isOnline), [scope, period, dbData, dbStatus.isOnline]);
 
@@ -291,89 +280,72 @@ function Dashboard({ scope, setPage }) {
   const dt = deliveryTimes;
   const hasDeliveryTimes = !!dt && (Number(dt.orders) || 0) > 0;
 
+  // Layout novo · faturamento×custo por operação, saúde financeira e série anual
+  const yearData = useRevenueYearRows();
+  const opRows = useMemo(
+    () => computeOpBreakdown(dbData.cmvDaily, dbData.periodMovements, dbData.sharedSplits),
+    [dbData.cmvDaily, dbData.periodMovements, dbData.sharedSplits],
+  );
+  const health = useMemo(
+    () => computeDashHealth(scope, period, dbData, opRows, yearData.rows),
+    [scope, period, dbData, opRows, yearData.rows],
+  );
+
   if (pageLoading) return <PageLoading label="Carregando dashboard…" variant="dashboard" />;
 
+  const showLogistics = hasDeliveryTimes || hasFees || hasDiscounts;
+  const row = { display: "flex", flexWrap: "wrap", gap: 18, alignItems: "stretch" };
+
   return (
-    <div style={{ padding: "24px 28px 32px", display: "flex", flexDirection: "column", gap: 20 }} className="stagger">
-      {/* Header */}
-      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 24, position: "relative", zIndex: 10 }}>
-        <div>
-          <div className="h-eyebrow" style={{ marginBottom: 6 }}>
-            {isConsolidated ? `Visão consolidada · ${opsCount} ${opsCount === 1 ? "operação" : "operações"}` : `Operação · ${op.short}`}
-          </div>
-          <h1 className="h-title">{headerTitle}</h1>
-          <p className="h-sub">{periodLabel} · operação ao vivo</p>
+    <div style={{ padding: "28px 32px 36px", display: "flex", flexDirection: "column", gap: 18 }} className="stagger">
+      <header style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: 16 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+          <span className="h-eyebrow">
+            {isConsolidated ? `Visão consolidada · ${opsCount} ${opsCount === 1 ? "operação" : "operações"}` : `Operação · ${op.name}`}
+          </span>
+          <h1 className="h-title" style={{ margin: 0 }}>{headerTitle}</h1>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <PeriodPicker value={period} onChange={setPeriod} label={periodLabel} />
-          <button className="btn" data-size="sm" onClick={() => notImplemented("Exportar dashboard")}>Exportar</button>
-          <button className="btn" data-variant="primary" data-size="sm" onClick={() => setPage("requests")}>
-            <I.Plus size={13} />Nova requisição
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <button className="btn" onClick={() => notImplemented("Exportar dashboard")}>Exportar</button>
+          <button className="btn" data-variant="primary" onClick={() => setPage("requests")}>
+            <I.Plus size={14} />Nova requisição
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* KPIs financeiros (linha 1) */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
-        <KpiCard label={`Faturamento · ${periodLabel}`} data={(k[scope] || k.all).revenue} accent loading={periodLoading} />
-        <KpiCard label="CMV do estoque" data={(k[scope] || k.all).cmv} loading={periodLoading} />
-        <KpiCard label="Valor em estoque" data={(k[scope] || k.all).stockValue}
-          onClick={() => setShowStockValueModal(true)}
-          title="Ver os 25 insumos mais caros" />
-        <KpiCard label="Compras do mês" data={{
-          v: `R$ ${(comprasMes / 1000).toFixed(1)}k`,
-          d: financeMonthLabel,
-          tone: "info",
-          sub: "via DRE · CMV",
-        }} onClick={() => setPage("finance")} />
-      </div>
-
-      {/* Faturamento mês a mês do ano corrente · filtro próprio de operações */}
-      <RevenueMonthlyCard />
-
-      {/* Fluxos de estoque + KPIs operacionais — linha única compacta */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
-        <FlowKpi label="Entradas de estoque" value={stockFlows.entradas} tone="in"  sub={periodLabel.toLowerCase()} onClick={() => setFlowDetail("in")} loading={periodLoading} />
-        <FlowKpi label="Saídas de estoque"   value={stockFlows.saidas}   tone="out" sub={periodLabel.toLowerCase()} onClick={() => setFlowDetail("out")} loading={periodLoading} />
-        <ModuleKpi label="Precisão de estoque"
-          value={moduleMetrics.inv.accuracy ? `${moduleMetrics.inv.accuracy.toFixed(0)}%` : "—"}
-          sub={moduleMetrics.inv.lastDate ? `último em ${moduleMetrics.inv.lastDate}` : "sem inventários"}
-          tone={moduleMetrics.inv.accuracy >= 95 ? "ok" : moduleMetrics.inv.accuracy >= 90 ? "info" : "warn"}
-          onClick={() => setPage("stock")} icon={<I.Box size={11} />} />
-      </div>
-
-      {/* Tempos gerais de delivery (Agilizone) — só quando há pedidos no período/operação */}
-      {hasDeliveryTimes && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
-          <TimeKpi label="Tempo de preparo" seconds={dt.avgPrep}    color={_TIME_COLORS.avgPrep}    sub={periodLabel.toLowerCase()} loading={deliveryTimesLoading} onClick={() => setTimesModal("avgPrep")} />
-          <TimeKpi label="Tempo de coleta"  seconds={dt.avgCollect} color={_TIME_COLORS.avgCollect} sub={periodLabel.toLowerCase()} loading={deliveryTimesLoading} onClick={() => setTimesModal("avgCollect")} />
-          <TimeKpi label="Tempo de entrega" seconds={dt.avgDeliver} color={_TIME_COLORS.avgDeliver} sub={periodLabel.toLowerCase()} loading={deliveryTimesLoading} onClick={() => setTimesModal("avgDeliver")} />
-          <TimeKpi label="Tempo total" seconds={dt.avgTotal} color={_TIME_COLORS.avgTotal} sub={`${(Number(dt.orders) || 0).toLocaleString("pt-BR")} pedidos`} loading={deliveryTimesLoading} onClick={() => setTimesModal("avgTotal")} />
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+        <DashSegTabs value={period} onChange={setPeriod} />
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--fg-2)" }}>
+          <span style={{ width: 8, height: 8, borderRadius: "50%", background: dbStatus.isOnline ? "var(--ok)" : "var(--fg-4)", boxShadow: dbStatus.isOnline ? "0 0 0 3px var(--ok-soft)" : "none" }} />
+          <span>{dbStatus.isOnline ? "Ao vivo" : "Sem conexão"} · {health.rangeLabel}</span>
         </div>
-      )}
+      </div>
 
-      {/* Taxas de entrega + investimento em descontos (Agilizone) — só quando há dados no período */}
-      {(hasFees || hasDiscounts) && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
-          {hasFees && window.DeliveryFeesBox && <window.DeliveryFeesBox fees={feesForScope} />}
-          {hasDiscounts && window.DeliveryDiscountsBox && <window.DeliveryDiscountsBox fees={feesForScope} />}
+      <DashHealthCard h={health} period={period} scope={scope} loading={periodLoading}
+        yearRows={yearData.rows} yearLoading={yearData.loading} onOpen={setPage} />
+
+      <div style={row}>
+        <DashOpsCard style={{ flex: "1.6 1 600px" }} rows={opRows} loading={periodLoading} dbOnline={dbStatus.isOnline} onOpenCmv={() => setPage("cmv")} />
+        <DashStockCard style={{ flex: "1 1 340px" }} stock={dbData.stock || []} flows={stockFlows} comprasMes={comprasMes}
+          financeMonthLabel={financeMonthLabel} inv={moduleMetrics.inv} alerts={moduleMetrics.alerts} loading={periodLoading}
+          onOpen={setPage} onOpenTop={() => setShowStockValueModal(true)} onOpenFlow={setFlowDetail} />
+      </div>
+
+      <div style={row}>
+        <div style={{ flex: "1.6 1 600px", minWidth: 0, display: "flex", flexDirection: "column" }}>
+          <RevenueMonthlyCard data={yearData} style={{ flex: 1 }} />
         </div>
-      )}
-
-      {/* CMV + Ranking */}
-      <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 12 }}>
-        <CmvByOpCard setPage={setPage} cmvDaily={dbData.cmvDaily} movements={dbData.periodMovements} sharedSplits={dbData.sharedSplits} dbOnline={dbStatus.isOnline} periodLabel={periodLabel} />
-        <RankingCard cmvDaily={dbData.cmvDaily} movements={dbData.periodMovements} sharedSplits={dbData.sharedSplits} dbOnline={dbStatus.isOnline} />
+        {showLogistics && (
+          <DashLogisticsCard style={{ flex: "1 1 340px" }} dt={dt} fees={feesForScope} loading={deliveryTimesLoading}
+            onOpenTimes={setTimesModal} onOpen={setPage} />
+        )}
       </div>
 
-      {/* Estoque por categoria */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 12 }}>
-        <StockByCategoryCard stock={dbData.stock} onClick={() => setPage("stock")} />
-      </div>
-
-      {/* Consumo do mês vs mesmo período do mês anterior */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 12 }}>
-        <MonthlyConsumptionCard />
+      <div style={row}>
+        <div style={{ flex: "1.6 1 600px", minWidth: 0 }}><MonthlyConsumptionCard /></div>
+        <div style={{ flex: "1 1 340px", minWidth: 0, display: "flex", flexDirection: "column" }}>
+          <StockByCategoryCard stock={dbData.stock} onClick={() => setPage("stock")} style={{ flex: 1 }} />
+        </div>
       </div>
 
       {flowDetail && (
@@ -404,6 +376,906 @@ function Dashboard({ scope, setPage }) {
     </div>
   );
 }
+
+// ============= Dashboard · layout novo (redesign dez/2026) =============
+// Blocos: Saúde financeira (faturamento acumulado + CMV + margem + ticket), Por operação,
+// Estoque, Faturamento mês a mês, Logística. Mesmas fontes e fórmulas do layout anterior;
+// desktop e celular usam os mesmos componentes (`compact` no celular).
+
+const _DASH_PERIODS = [
+  { id: "1d",        label: "Hoje" },
+  { id: "yesterday", label: "Ontem" },
+  { id: "7d",        label: "7 dias" },
+  { id: "30d",       label: "30 dias" },
+  { id: "mtd",       label: "Mês atual" },
+  { id: "lastmonth", label: "Mês passado" },
+];
+const _DASH_MON = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+const _DASH_MONTH = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+
+const _dashBRL0 = (v) => "R$ " + Math.round(Number(v) || 0).toLocaleString("pt-BR");
+const _dashBRL2 = (v) => "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// "317,4 mil" · "1,25 mi" — eixos e rótulos de gráfico
+const _dashMil = (v) => {
+  const n = Number(v) || 0, a = Math.abs(n);
+  if (a >= 1e6) return `${(n / 1e6).toFixed(a >= 1e7 ? 1 : 2).replace(".", ",")} mi`;
+  if (a >= 1e3) return `${(n / 1e3).toFixed(a >= 1e5 ? 0 : 1).replace(".", ",")} mil`;
+  return `${Math.round(n)}`;
+};
+const _dashPct = (v, d = 1) => `${(Number(v) || 0).toFixed(d).replace(".", ",")}%`;
+const _dashYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const _dashAddDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const _dashDayLabel = (d) => `${d.getDate()} ${_DASH_MON[d.getMonth()]}`;
+
+// Faixas absolutas de CMV (as mesmas do módulo CMV)
+function _dashCmvTone(pct) {
+  if (pct < 30) return { tone: "ok",   label: "Ótimo" };
+  if (pct < 35) return { tone: "ok",   label: "Saudável" };
+  if (pct < 40) return { tone: "warn", label: "Atenção" };
+  return              { tone: "crit", label: "Crítico" };
+}
+
+// Escala "redonda" p/ eixo Y · ~3–4 linhas de grade
+function _dashNiceScale(maxV, target = 3) {
+  const raw = Math.max(1, maxV) / target;
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const n = raw / mag;
+  const step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
+  const yMax = step * Math.ceil(Math.max(1, maxV) / step);
+  const ticks = [];
+  for (let v = 0; v <= yMax + 1e-6; v += step) ticks.push(v);
+  return { yMax, ticks };
+}
+
+// Escopo do header: revenue traz operation_id (uuid) e slug; cmvDaily só o slug.
+function _dashScopeMatcher(scope) {
+  if (scope === "all") return () => true;
+  const op = MOCK.opById(scope);
+  return (idOrSlug) => !!idOrSlug && (idOrSlug === scope || idOrSlug === op.id || (!!op.slug && idOrSlug === op.slug));
+}
+
+// Faturamento × custo por operação no período. COGS recalculado das saídas de estoque
+// (revenue_entries.cogs é placeholder): out + loss/expiration COM operação, sem
+// compose_cmv=false; uso compartilhado rateado pelos splits; ajustes (só perdas) e
+// desperdício sem operação rateados pelo faturamento. Mesma fórmula do módulo CMV.
+function computeOpBreakdown(cmvDaily = [], movements = [], sharedSplits = {}) {
+  const m = {};
+  const ensure = (key) => (m[key] || (m[key] = { op: key, revenue: 0, cogs: 0 }));
+  for (const row of cmvDaily) {
+    if (!row.op) continue;
+    ensure(row.op).revenue += row.revenue || 0;
+  }
+  for (const mv of movements) {
+    if (mv.kind !== "out" && mv.kind !== "loss" && mv.kind !== "expiration") continue;
+    if (mv.composeCmv === false) continue;
+    if (isNonCmvMovement(mv)) continue;
+    const cost = Math.abs(mv.delta || 0) * (mv.unitCost || 0);
+    if (!cost) continue;
+    const splits = mv.referenceId ? sharedSplits[mv.referenceId] : null;
+    if (splits && splits.length > 0) {
+      const totalPct = splits.reduce((s, x) => s + (x.pct || 0), 0) || 1;
+      for (const sp of splits) {
+        const slug = MOCK.opById(sp.op)?.slug || sp.op;
+        if (!slug || slug === "—") continue;
+        ensure(slug).cogs += cost * ((sp.pct || 0) / totalPct);
+      }
+    } else {
+      if (!mv.op || mv.op === "—") continue;
+      ensure(mv.op).cogs += cost;
+    }
+  }
+  let sharedCost = 0;
+  for (const mv of movements) {
+    if (mv.composeCmv === false) continue;
+    if (mv.kind === "adjust") {
+      if (Number(mv.delta || 0) >= 0) continue; // sobras não compõem CMV
+      sharedCost += Math.abs(Number(mv.delta || 0)) * Number(mv.unitCost || 0);
+    } else if ((mv.kind === "loss" || mv.kind === "expiration") && (!mv.op || mv.op === "—")) {
+      sharedCost += Math.abs(Number(mv.delta) || 0) * Number(mv.unitCost || 0);
+    }
+  }
+  const totalRev = Object.values(m).reduce((s, r) => s + r.revenue, 0);
+  if (totalRev > 0 && sharedCost !== 0) {
+    for (const r of Object.values(m)) r.cogs += sharedCost * (r.revenue / totalRev);
+  }
+  return Object.values(m).filter((r) => r.revenue > 0 || r.cogs > 0);
+}
+
+// Eixo de dias do período e o período anterior, alinhados dia a dia (dia 1 com dia 1).
+function _dashAxis(period) {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  if (period === "1d" || period === "yesterday") {
+    const start = period === "1d" ? today : _dashAddDays(today, -1);
+    return { single: true, monthly: false, start, n: 1, elapsed: 1, prevStart: _dashAddDays(start, -1), prevN: 1 };
+  }
+  if (period === "mtd" || period === "lastmonth") {
+    const start = new Date(today.getFullYear(), today.getMonth() - (period === "lastmonth" ? 1 : 0), 1);
+    const n = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+    const prevStart = new Date(start.getFullYear(), start.getMonth() - 1, 1);
+    return {
+      single: false, monthly: true, start, n,
+      elapsed: period === "mtd" ? today.getDate() : n,
+      prevStart, prevN: new Date(prevStart.getFullYear(), prevStart.getMonth() + 1, 0).getDate(),
+    };
+  }
+  const n = period === "7d" ? 7 : 30;
+  const start = _dashAddDays(today, -(n - 1));
+  return { single: false, monthly: false, start, n, elapsed: n, prevStart: _dashAddDays(start, -n), prevN: n };
+}
+
+// Números da "Saúde financeira" do escopo/período. Comparativos usam os MESMOS dias do
+// período anterior (1–18 dez vs 1–18 nov), não o período anterior inteiro.
+function computeDashHealth(scope, period, dbData = {}, opRows = [], yearRows = []) {
+  const match = _dashScopeMatcher(scope);
+  const inScope = (r) => match(r.operationId) || match(r.op);
+  const axis = _dashAxis(period);
+  const byDay = (rows, field) => {
+    const m = {};
+    for (const r of rows) {
+      if (!inScope(r)) continue;
+      const k = String(r.date).slice(0, 10);
+      m[k] = (m[k] || 0) + (Number(r[field]) || 0);
+    }
+    return m;
+  };
+  const curRev = byDay(dbData.revenue || [], "revenue");
+  const curOrd = byDay(dbData.revenue || [], "ordersCount");
+  const prevRev = byDay(dbData.revenuePrev || [], "revenue");
+  const prevOrd = byDay(dbData.revenuePrev || [], "ordersCount");
+
+  const curCum = [], curDay = [], prevCum = [];
+  let revenue = 0, orders = 0;
+  for (let i = 0; i < axis.elapsed; i++) {
+    const k = _dashYmd(_dashAddDays(axis.start, i));
+    revenue += curRev[k] || 0;
+    orders += curOrd[k] || 0;
+    curCum.push(revenue);
+    curDay.push(curRev[k] || 0);
+  }
+  const sameDays = Math.min(axis.elapsed, axis.prevN);
+  let prevTotal = 0, prevSame = 0, prevOrdersSame = 0;
+  for (let i = 0; i < axis.prevN; i++) {
+    const k = _dashYmd(_dashAddDays(axis.prevStart, i));
+    prevTotal += prevRev[k] || 0;
+    if (i < sameDays) { prevSame += prevRev[k] || 0; prevOrdersSame += prevOrd[k] || 0; }
+    if (i < axis.n) prevCum.push(prevTotal);
+  }
+  const deltaPct = prevSame > 0 ? ((revenue - prevSame) / prevSame) * 100 : null;
+
+  // Projeção do mês corrente · média por dia da semana das últimas 8 semanas (mesma do mês a mês)
+  let proj = null;
+  if (period === "mtd" && yearRows.length) {
+    const yd = {};
+    for (const r of yearRows) if (inScope(r)) yd[r.date] = (yd[r.date] || 0) + (r.revenue || 0);
+    const p = _rmProjection(yd, axis.start.getFullYear(), axis.start.getMonth(), axis.elapsed);
+    if (p) proj = { total: Math.max(p.cur, revenue), days: p.days };
+  }
+
+  // CMV e margem · consolidado soma as operações; operação usa a própria linha.
+  const rows = scope === "all" ? opRows : opRows.filter((r) => match(r.op));
+  const cogs = rows.reduce((s, r) => s + r.cogs, 0);
+  const cmvPct = revenue > 0 ? (cogs / revenue) * 100 : null;
+  const margin = revenue - cogs;
+  const marginPct = revenue > 0 ? (margin / revenue) * 100 : null;
+  const goals = scope === "all"
+    ? (MOCK.OPERATIONS || []).filter((o) => o.id !== "all" && o.cmvGoal != null).map((o) => Number(o.cmvGoal))
+    : [MOCK.opById(scope)?.cmvGoal].filter((g) => g != null).map(Number);
+  const goal = goals.length ? goals.reduce((s, g) => s + g, 0) / goals.length : null;
+
+  // Rótulos
+  const end = _dashAddDays(axis.start, axis.elapsed - 1);
+  const yr = axis.start.getFullYear();
+  const rangeLabel = axis.single ? `${_dashDayLabel(axis.start)} ${yr}`
+    : axis.monthly ? `${axis.start.getDate()}–${end.getDate()} ${_DASH_MON[end.getMonth()]} ${yr}`
+    : `${_dashDayLabel(axis.start)} – ${_dashDayLabel(end)}`;
+  const prevEndSame = _dashAddDays(axis.prevStart, sameDays - 1);
+  const prevLabel = period === "1d" ? "vs ontem"
+    : period === "yesterday" ? "vs anteontem"
+    : axis.monthly ? (sameDays === axis.prevN ? `vs ${_DASH_MONTH[axis.prevStart.getMonth()].toLowerCase()}` : `vs 1–${prevEndSame.getDate()} ${_DASH_MON[prevEndSame.getMonth()]}`)
+    : `vs ${axis.n} dias anteriores`;
+
+  return {
+    axis, curCum, curDay, prevCum, revenue, orders, prevTotal, prevSame, prevOrdersSame, sameDays, deltaPct,
+    avgDay: axis.elapsed > 0 ? revenue / axis.elapsed : 0,
+    prevAvgDay: sameDays > 0 ? prevSame / sameDays : 0,
+    ticket: orders > 0 ? revenue / orders : null,
+    prevTicket: prevOrdersSame > 0 ? prevSame / prevOrdersSame : null,
+    proj, cogs, cmvPct, margin, marginPct, goal,
+    rangeLabel, prevLabel,
+    curName: axis.monthly ? _DASH_MONTH[axis.start.getMonth()] : "Período atual",
+    prevName: axis.monthly ? _DASH_MONTH[axis.prevStart.getMonth()] : "Período anterior",
+  };
+}
+
+// Faturamento diário × operação de jan/ano anterior a dez/ano corrente.
+// Alimenta a projeção (Saúde financeira), o mês a mês e o gráfico de dia único.
+function useRevenueYearRows(enabled = true) {
+  const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
+  const year = new Date().getFullYear();
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    if (!enabled) return;
+    if (dbStatus.state === "checking") return;
+    if (!dbStatus.isOnline) { setLoading(false); return; }
+    const sess = (() => { try { return JSON.parse(localStorage.getItem("stockkitchen.session.v1")); } catch { return null; } })();
+    const tid = sess?.tenantId;
+    if (!tid) { setLoading(false); return; }
+    let cancelled = false, reloadTimer = null;
+    const load = async () => {
+      const res = await dbRevenueMonthly(tid, `${year - 1}-01-01`, `${year}-12-31`);
+      if (cancelled) return;
+      setRows(res.data || []);
+      setLoading(false);
+    };
+    load();
+    const unsub = dbSubscribeTable?.("revenue_entries", tid, () => {
+      if (reloadTimer) clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(() => { if (!cancelled) load(); }, 400);
+    });
+    return () => {
+      cancelled = true;
+      if (reloadTimer) clearTimeout(reloadTimer);
+      try { unsub?.(); } catch {}
+    };
+  }, [enabled, dbStatus.state, dbStatus.isOnline, year]);
+  return { rows, loading, online: !!dbStatus.isOnline };
+}
+
+// ---------- peças visuais ----------
+
+function DashPill({ tone = "neutral", icon, children, size = "md", title }) {
+  const fg = tone === "ok" ? "var(--ok)" : tone === "warn" ? "var(--warn)" : tone === "crit" ? "var(--crit)" : tone === "accent" ? "var(--accent-bright)" : "var(--fg-2)";
+  const bg = tone === "ok" ? "var(--ok-soft)" : tone === "warn" ? "var(--warn-soft)" : tone === "crit" ? "var(--crit-soft)" : tone === "accent" ? "var(--accent-soft)" : "var(--bg-3)";
+  return (
+    <span title={title} style={{
+      display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0,
+      height: size === "sm" ? 22 : 24, padding: icon ? "0 9px 0 7px" : "0 9px", borderRadius: 999,
+      background: bg, color: fg, fontSize: size === "sm" ? 12 : 12.5, fontWeight: 600, whiteSpace: "nowrap",
+    }}>{icon}{children}</span>
+  );
+}
+
+// Variação % com seta · `goodWhenUp` define a cor (faturamento: subir é bom; custo: cair é bom)
+function DashDelta({ pct, goodWhenUp = true, pill = false, suffix = "%", digits = 1 }) {
+  if (pct == null || !isFinite(pct)) return null;
+  const flat = Math.abs(pct) < 0.05;
+  const up = pct > 0;
+  const tone = flat ? "neutral" : (up === goodWhenUp ? "ok" : "crit");
+  const icon = flat ? null : up ? <I.ArrowUp size={12} /> : <I.ArrowDown size={12} />;
+  const txt = `${Math.abs(pct).toFixed(digits).replace(".", ",")}${suffix}`;
+  if (pill) return <DashPill tone={tone} icon={icon}>{txt}</DashPill>;
+  const color = tone === "ok" ? "var(--ok)" : tone === "crit" ? "var(--crit)" : "var(--fg-2)";
+  return <span className="tnum" style={{ display: "inline-flex", alignItems: "center", gap: 3, color, fontWeight: 600, whiteSpace: "nowrap" }}>{icon}{txt}</span>;
+}
+
+function DashLink({ onClick, children }) {
+  return (
+    <button type="button" className="sk-dash-link" onClick={onClick}>
+      {children}<I.ArrowRight size={13} />
+    </button>
+  );
+}
+
+function DashSection({ title, sub, action, children, style, padded = true, compact = false }) {
+  return (
+    <section style={{
+      background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: "var(--r-card)",
+      minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden", ...style,
+    }}>
+      {(title || action) && (
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, padding: compact ? "16px 16px 12px" : "20px 20px 14px" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+            <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: "-0.01em", color: "var(--fg-0)" }}>{title}</h2>
+            {sub && <p style={{ margin: 0, fontSize: 12.5, color: "var(--fg-3)" }}>{sub}</p>}
+          </div>
+          {action}
+        </div>
+      )}
+      <div style={padded ? { padding: compact ? "0 16px 16px" : "0 20px 20px", display: "flex", flexDirection: "column", gap: 16, flex: 1 } : { flex: 1, display: "flex", flexDirection: "column" }}>
+        {children}
+      </div>
+    </section>
+  );
+}
+
+// Grade 2×1 de métricas pequenas com divisória de 1px (projeção/média, compras/precisão)
+function DashMiniGrid({ items }) {
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1, background: "var(--line)", border: "1px solid var(--line)", borderRadius: 12, overflow: "hidden" }}>
+      {items.map((it, i) => {
+        const Tag = it.onClick ? "button" : "div";
+        return (
+          <Tag key={i} type={it.onClick ? "button" : undefined} onClick={it.onClick}
+            className={it.onClick ? "sk-dash-cell" : undefined}
+            style={{ background: "var(--bg-1)", padding: "11px 14px", display: "flex", flexDirection: "column", gap: 3, textAlign: "left", border: 0, minWidth: 0, cursor: it.onClick ? "pointer" : "default", fontFamily: "inherit", color: "inherit" }}>
+            <span style={{ fontSize: 12, color: "var(--fg-3)" }}>{it.label}</span>
+            <span className="tnum" style={{ fontSize: it.big ? 19 : 16, fontWeight: 600, letterSpacing: "-0.02em", color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.value}</span>
+            {it.sub && <span style={{ fontSize: 12, color: "var(--fg-3)", display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>{it.sub}</span>}
+          </Tag>
+        );
+      })}
+    </div>
+  );
+}
+
+function DashSegTabs({ value, onChange }) {
+  return (
+    <div role="tablist" aria-label="Período" style={{ display: "flex", gap: 2, padding: 3, background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 11, flexWrap: "wrap" }}>
+      {_DASH_PERIODS.map((p) => {
+        const on = p.id === value;
+        return (
+          <button key={p.id} type="button" role="tab" aria-selected={on} onClick={() => onChange(p.id)}
+            className={on ? undefined : "sk-dash-tab"}
+            style={{
+              height: 30, padding: "0 12px", borderRadius: 8, border: 0, cursor: "pointer",
+              fontSize: 13, fontWeight: 500, fontFamily: "inherit",
+              background: on ? "var(--fg-0)" : "transparent", color: on ? "var(--bg-1)" : "var(--fg-2)",
+            }}>{p.label}</button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------- Saúde financeira ----------
+
+// Curva de faturamento acumulado · atual (área), período anterior (cinza), projeção (tracejada)
+function DashCumChart({ h, compact = false }) {
+  const { axis, curCum, curDay, prevCum, proj } = h;
+  const [hover, setHover] = useState(null);
+  const n = axis.n;
+  const last = curCum.length - 1;
+  const curEnd = last >= 0 ? curCum[last] : 0;
+  const prevEnd = prevCum.length ? prevCum[prevCum.length - 1] : 0;
+  const projEnd = proj ? proj.total : null;
+  const { yMax, ticks } = _dashNiceScale(Math.max(curEnd, prevEnd, projEnd || 0), compact ? 2 : 3);
+  const xp = (i) => (n <= 1 ? 50 : (i / (n - 1)) * 100);
+  const yp = (v) => (1 - v / yMax) * 100;
+  const P = (i, v) => `${(xp(i) * 6).toFixed(2)},${(yp(v) * 2).toFixed(2)}`;
+  const line = (arr) => arr.map((v, i) => `${i ? "L" : "M"}${P(i, v)}`).join(" ");
+  const curPath = line(curCum);
+  const curArea = curCum.length ? `${curPath} L${P(last, 0)} L${P(0, 0)} Z` : "";
+  const prevPath = line(prevCum);
+  const showProj = projEnd != null && last < n - 1;
+  const projPath = showProj ? `M${P(last, curEnd)} L${P(n - 1, projEnd)}` : "";
+  const projAt = (i) => (showProj && i > last ? curEnd + (projEnd - curEnd) * ((i - last) / (n - 1 - last)) : null);
+
+  // Rótulos à direita · afasta se colidirem
+  const endLabels = [];
+  if (showProj) endLabels.push({ y: yp(projEnd), txt: _dashMil(projEnd), color: "var(--accent-bright)", weight: 600 });
+  else if (last === n - 1) endLabels.push({ y: yp(curEnd), txt: _dashMil(curEnd), color: "var(--accent-bright)", weight: 600 });
+  if (prevCum.length) endLabels.push({ y: yp(prevEnd), txt: _dashMil(prevEnd), color: "var(--fg-3)", weight: 500 });
+  if (endLabels.length === 2 && Math.abs(endLabels[0].y - endLabels[1].y) < 9) {
+    const up = endLabels[0].y <= endLabels[1].y ? 0 : 1;
+    endLabels[up].y -= 4.5; endLabels[1 - up].y += 4.5;
+  }
+
+  const xTicks = axis.monthly
+    ? [0, 7, 14, 21, n - 1]
+    : n <= 7 ? Array.from({ length: n }, (_, i) => i).filter((i) => !compact || i % 2 === 0) : [0, 7, 14, 21, n - 1];
+  const dateAt = (i) => _dashAddDays(axis.start, i);
+  const gutterL = compact ? 40 : 48, gutterR = compact ? 56 : 72;
+
+  const hv = hover != null ? {
+    i: hover, left: xp(hover),
+    cur: hover <= last ? curCum[hover] : null,
+    proj: projAt(hover),
+    prev: hover < prevCum.length ? prevCum[hover] : null,
+    day: hover <= last ? curDay[hover] : null,
+  } : null;
+
+  return (
+    <div style={{ position: "relative", height: compact ? 170 : 244 }}>
+      <div className="tnum" aria-hidden="true" style={{ position: "absolute", left: 0, top: 8, bottom: 26, width: gutterL - 4, fontSize: 10.5, color: "var(--fg-3)" }}>
+        {ticks.map((t) => (
+          <span key={t} style={{ position: "absolute", right: 6, top: `${yp(t)}%`, transform: "translateY(-50%)", whiteSpace: "nowrap" }}>{_dashMil(t)}</span>
+        ))}
+      </div>
+      <div role="img"
+        aria-label={`Faturamento acumulado: ${_dashBRL0(curEnd)} até ${_dashDayLabel(dateAt(last))}${showProj ? `, projeção de ${_dashBRL0(projEnd)} no fim do mês` : ""}; período anterior ${_dashBRL0(prevEnd)}.`}
+        onMouseLeave={() => setHover(null)}
+        style={{ position: "absolute", left: gutterL, right: gutterR, top: 8, bottom: 26 }}>
+        {ticks.map((t) => (
+          <div key={t} style={{ position: "absolute", left: 0, right: 0, top: `${yp(t)}%`, borderTop: `1px solid ${t === 0 ? "var(--line-strong)" : "var(--chart-grid)"}` }} />
+        ))}
+        <svg viewBox="0 0 600 200" preserveAspectRatio="none" aria-hidden="true" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", overflow: "visible" }}>
+          {prevPath && <path d={prevPath} fill="none" stroke="var(--chart-prev)" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" />}
+          {curArea && <path d={curArea} fill="var(--accent-bright)" fillOpacity="0.1" stroke="none" />}
+          {projPath && <path d={projPath} fill="none" stroke="var(--accent-bright)" strokeWidth="2" strokeDasharray="5 5" vectorEffect="non-scaling-stroke" strokeLinecap="round" />}
+          {curPath && <path d={curPath} fill="none" stroke="var(--accent-bright)" strokeWidth="2.5" vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" />}
+        </svg>
+        {endLabels.map((l, i) => (
+          <div key={i} className="tnum" aria-hidden="true" style={{ position: "absolute", left: "100%", marginLeft: 10, top: `${l.y}%`, transform: "translateY(-50%)", fontSize: 11, fontWeight: l.weight, color: l.color, whiteSpace: "nowrap" }}>{l.txt}</div>
+        ))}
+        {showProj && last >= 0 && !hv && (
+          <>
+            <div style={{ position: "absolute", left: `${xp(last)}%`, top: `${yp(curEnd)}%`, width: 10, height: 10, margin: "-5px 0 0 -5px", borderRadius: "50%", background: "var(--accent-bright)", boxShadow: "0 0 0 2px var(--bg-1)" }} />
+            <div style={{ position: "absolute", left: `${xp(last)}%`, top: `${yp(curEnd)}%`, transform: "translate(calc(-100% - 10px), calc(-100% - 6px))", fontSize: 11.5, fontWeight: 600, color: "var(--fg-0)", whiteSpace: "nowrap" }}>Hoje · R$ {_dashMil(curEnd)}</div>
+          </>
+        )}
+        <div className="tnum" aria-hidden="true" style={{ position: "absolute", left: 0, right: 0, top: "100%", marginTop: 8, fontSize: 10.5, color: "var(--fg-3)" }}>
+          {xTicks.filter((i) => i >= 0 && i < n).map((i, k) => (
+            <span key={i} style={{ position: "absolute", left: `${xp(i)}%`, transform: "translateX(-50%)", whiteSpace: "nowrap" }}>
+              {k === 0 || !axis.monthly ? _dashDayLabel(dateAt(i)) : dateAt(i).getDate()}
+            </span>
+          ))}
+        </div>
+        {hv && (
+          <>
+            <div style={{ position: "absolute", top: 0, bottom: 0, left: `${hv.left}%`, width: 1, background: "var(--line-strong)", pointerEvents: "none" }} />
+            {hv.prev != null && <div style={{ position: "absolute", left: `${hv.left}%`, top: `${yp(hv.prev)}%`, width: 9, height: 9, margin: "-4.5px 0 0 -4.5px", borderRadius: "50%", background: "var(--chart-prev)", boxShadow: "0 0 0 2px var(--bg-1)", pointerEvents: "none" }} />}
+            {(hv.cur != null || hv.proj != null) && <div style={{ position: "absolute", left: `${hv.left}%`, top: `${yp(hv.cur ?? hv.proj)}%`, width: 10, height: 10, margin: "-5px 0 0 -5px", borderRadius: "50%", background: "var(--accent-bright)", boxShadow: "0 0 0 2px var(--bg-1)", pointerEvents: "none" }} />}
+            <div style={{
+              position: "absolute", top: -6, left: `${hv.left}%`, transform: `translateX(${hv.left > 60 ? "calc(-100% - 12px)" : "12px"})`,
+              minWidth: 196, padding: "10px 12px", background: "var(--tip-bg)", color: "var(--tip-fg)", borderRadius: 10,
+              fontSize: 12, lineHeight: 1.5, pointerEvents: "none", boxShadow: "var(--shadow-float)", zIndex: 2,
+            }}>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>{_dashDayLabel(dateAt(hv.i))}</div>
+              {hv.cur != null && <_DashTipRow label={`${h.curName} acumulado`} value={_dashBRL0(hv.cur)} strong />}
+              {hv.cur == null && hv.proj != null && <_DashTipRow label="Projeção acumulada" value={`≈ ${_dashBRL0(hv.proj)}`} strong />}
+              {hv.prev != null && <_DashTipRow label={`${h.prevName} acumulado`} value={_dashBRL0(hv.prev)} />}
+              {hv.day != null && <_DashTipRow label="Vendido no dia" value={_dashBRL0(hv.day)} />}
+            </div>
+          </>
+        )}
+        <div style={{ position: "absolute", inset: 0, display: "flex" }}>
+          {Array.from({ length: n }, (_, i) => (
+            <div key={i} onMouseEnter={() => setHover(i)} onClick={() => setHover((c) => (c === i ? null : i))} style={{ flex: 1, height: "100%" }} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function _DashTipRow({ label, value, strong }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 16 }}>
+      <span style={{ opacity: 0.75 }}>{label}</span>
+      <span className="tnum" style={{ fontWeight: strong ? 600 : 500 }}>{value}</span>
+    </div>
+  );
+}
+
+// Dia único (Hoje/Ontem) · barras dos últimos 14 dias com o dia escolhido em destaque
+function DashDailyBars({ day, yearRows, scope, loading, compact = false }) {
+  const [hover, setHover] = useState(null);
+  const days = useMemo(() => {
+    const match = _dashScopeMatcher(scope);
+    const m = {};
+    for (const r of yearRows || []) if (match(r.operationId)) m[r.date] = (m[r.date] || 0) + (r.revenue || 0);
+    return Array.from({ length: 14 }, (_, k) => {
+      const d = _dashAddDays(day, k - 13);
+      const wk = _dashAddDays(d, -7);
+      return { d, v: m[_dashYmd(d)] || 0, wk: m[_dashYmd(wk)] || 0 };
+    });
+  }, [yearRows, scope, day]);
+  if (loading) return <div className="skel" style={{ height: compact ? 170 : 244, borderRadius: 12 }} />;
+  const { yMax, ticks } = _dashNiceScale(Math.max(...days.map((x) => x.v)), compact ? 2 : 3);
+  const hv = hover != null ? days[hover] : null;
+  const WD = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+  return (
+    <div style={{ position: "relative", height: compact ? 170 : 244 }}>
+      <div className="tnum" aria-hidden="true" style={{ position: "absolute", left: 0, top: 8, bottom: 26, width: 44, fontSize: 10.5, color: "var(--fg-3)" }}>
+        {ticks.map((t) => <span key={t} style={{ position: "absolute", right: 6, top: `${(1 - t / yMax) * 100}%`, transform: "translateY(-50%)" }}>{_dashMil(t)}</span>)}
+      </div>
+      <div role="img" aria-label={`Faturamento dos últimos 14 dias até ${_dashDayLabel(day)}`} onMouseLeave={() => setHover(null)}
+        style={{ position: "absolute", left: 48, right: 0, top: 8, bottom: 26 }}>
+        {ticks.map((t) => <div key={t} style={{ position: "absolute", left: 0, right: 0, top: `${(1 - t / yMax) * 100}%`, borderTop: `1px solid ${t === 0 ? "var(--line-strong)" : "var(--chart-grid)"}` }} />)}
+        <div style={{ position: "absolute", inset: 0, display: "flex" }}>
+          {days.map((x, i) => {
+            const sel = i === days.length - 1;
+            return (
+              <div key={i} onMouseEnter={() => setHover(i)} onClick={() => setHover((c) => (c === i ? null : i))}
+                style={{ position: "relative", flex: 1, height: "100%", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
+                {hover === i && <div style={{ position: "absolute", inset: "0 2px", background: "var(--bg-2)", borderRadius: 6 }} />}
+                <div style={{ position: "relative", width: "58%", maxWidth: 22, height: `${x.v > 0 ? Math.max(1.5, (x.v / yMax) * 100) : 0}%`, background: sel ? "var(--accent-bright)" : "var(--band-3)", borderRadius: "4px 4px 0 0" }} />
+                {(sel || i % 2 === 1) && (
+                  <span className="tnum" style={{ position: "absolute", top: "100%", marginTop: 7, fontSize: 10.5, color: sel ? "var(--fg-0)" : "var(--fg-3)", fontWeight: sel ? 600 : 400, whiteSpace: "nowrap" }}>{x.d.getDate()}</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {hv && (
+          <div style={{
+            position: "absolute", top: -6, left: `${((hover + 0.5) / days.length) * 100}%`, transform: `translateX(${hover > 8 ? "calc(-100% - 12px)" : "12px"})`,
+            minWidth: 180, padding: "10px 12px", background: "var(--tip-bg)", color: "var(--tip-fg)", borderRadius: 10,
+            fontSize: 12, lineHeight: 1.5, pointerEvents: "none", boxShadow: "var(--shadow-float)", zIndex: 2,
+          }}>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>{WD[hv.d.getDay()]}, {_dashDayLabel(hv.d)}</div>
+            <_DashTipRow label="Faturamento" value={_dashBRL0(hv.v)} strong />
+            <_DashTipRow label={`${WD[hv.d.getDay()]} anterior`} value={_dashBRL0(hv.wk)} />
+            {hv.wk > 0 && <_DashTipRow label="Variação" value={`${hv.v >= hv.wk ? "+" : "−"}${_dashPct(Math.abs(((hv.v - hv.wk) / hv.wk) * 100))}`} />}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DashHealthCard({ h, period, scope, loading, yearRows, yearLoading, onOpen, compact = false }) {
+  const tone = h.cmvPct != null ? _dashCmvTone(h.cmvPct) : null;
+  const headLabel = { "1d": "Faturamento de hoje", "yesterday": "Faturamento de ontem", "7d": "Faturamento em 7 dias", "30d": "Faturamento em 30 dias", "mtd": "Faturamento do mês", "lastmonth": "Faturamento do mês passado" }[period];
+  const chartTitle = h.axis.single ? "Últimos 14 dias" : h.axis.monthly ? "Faturamento acumulado no mês" : "Faturamento acumulado no período";
+  const pad = compact ? "18px 16px" : "24px 24px 22px";
+
+  // Bullet do CMV · escala 0–45%
+  const SCALE = 45;
+  const pos = (v) => `${Math.min(100, Math.max(0, (v / SCALE) * 100))}%`;
+
+  const mini = period === "mtd"
+    ? [
+        { label: "Projeção do mês", value: yearLoading ? "…" : h.proj ? `R$ ${_dashMil(h.proj.total)}` : "—", big: true,
+          sub: h.proj && h.prevTotal > 0 ? <><DashDelta pct={((h.proj.total - h.prevTotal) / h.prevTotal) * 100} /><span>vs {h.prevName.toLowerCase()}</span></> : (h.proj ? null : "precisa de 1 semana de histórico") },
+        { label: "Média por dia", value: _dashBRL0(h.avgDay), big: true, sub: h.prevAvgDay > 0 ? `${_DASH_MON[h.axis.prevStart.getMonth()]}: ${_dashBRL0(h.prevAvgDay)} por dia` : null },
+      ]
+    : [
+        { label: h.axis.single ? "Pedidos" : "Média por dia", value: h.axis.single ? h.orders.toLocaleString("pt-BR") : _dashBRL0(h.avgDay), big: true,
+          sub: h.axis.single ? (h.prevOrdersSame > 0 ? <><DashDelta pct={((h.orders - h.prevOrdersSame) / h.prevOrdersSame) * 100} /><span>{h.prevLabel}</span></> : null) : (h.prevAvgDay > 0 ? `antes: ${_dashBRL0(h.prevAvgDay)} por dia` : null) },
+        { label: "Período anterior", value: _dashBRL0(h.prevSame), big: true, sub: h.prevLabel.replace(/^vs /, "") },
+      ];
+
+  return (
+    <section aria-label="Saúde financeira" style={{ background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: "var(--r-card)", overflow: "hidden", minWidth: 0 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: compact ? 20 : 32, padding: pad }}>
+        <div style={{ flex: "1 1 300px", maxWidth: compact ? "none" : 390, display: "flex", flexDirection: "column", gap: compact ? 16 : 20, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: "-0.01em" }}>Saúde financeira</h2>
+            <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{h.rangeLabel}</span>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
+            <span style={{ fontSize: 13, color: "var(--fg-2)" }}>{headLabel}</span>
+            {loading ? <div className="skel" style={{ height: compact ? 40 : 58, width: "80%" }} /> : (
+              <button type="button" className="sk-dash-plain" onClick={() => onOpen("revenue")} title="Abrir faturamento"
+                style={{ fontSize: compact ? 40 : 58, fontWeight: 600, letterSpacing: "-0.045em", lineHeight: 1, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                <span className="tnum">{_dashBRL0(h.revenue)}</span>
+              </button>
+            )}
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 6 }}>
+              {h.deltaPct != null ? <DashDelta pct={h.deltaPct} pill /> : <DashPill>{h.revenue > 0 ? "sem histórico" : "sem vendas"}</DashPill>}
+              <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{h.prevLabel} · {_dashBRL0(h.prevSame)}</span>
+            </div>
+          </div>
+          <DashMiniGrid items={mini} />
+        </div>
+
+        <div style={{ flex: "3 1 480px", minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 500, color: "var(--fg-2)" }}>{chartTitle}</span>
+            {!h.axis.single && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 16, fontSize: 12, color: "var(--fg-2)" }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 16, height: 3, borderRadius: 2, background: "var(--accent-bright)" }} />{h.curName}</span>
+                {h.proj && <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 16, borderTop: "2px dashed var(--accent-bright)" }} />Projeção</span>}
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 16, height: 2, borderRadius: 2, background: "var(--chart-prev)" }} />{h.prevName}</span>
+              </div>
+            )}
+          </div>
+          {loading ? <div className="skel" style={{ height: compact ? 170 : 244, borderRadius: 12 }} />
+            : h.axis.single ? <DashDailyBars day={h.axis.start} yearRows={yearRows} scope={scope} loading={yearLoading} compact={compact} />
+            : <DashCumChart h={h} compact={compact} />}
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(260px, 100%), 1fr))", gap: 1, background: "var(--line)", borderTop: "1px solid var(--line)" }}>
+        {/* CMV */}
+        <button type="button" className="sk-dash-tile" onClick={() => onOpen("cmv")} title="Abrir CMV" style={{ padding: compact ? "16px" : "20px 24px 22px" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 500, color: "var(--fg-2)" }}>CMV do estoque</span>
+            {tone && <DashPill size="sm" tone={tone.tone} icon={tone.tone === "ok" ? <I.Check size={12} /> : <I.AlertTriangle size={12} />}>{tone.label}</DashPill>}
+          </div>
+          <div style={{ display: "flex", alignItems: "baseline", flexWrap: "wrap", gap: 10 }}>
+            <span className="tnum" style={{ fontSize: 32, fontWeight: 600, letterSpacing: "-0.035em", lineHeight: 1 }}>{loading ? "…" : h.cmvPct != null ? _dashPct(h.cmvPct) : "—"}</span>
+            <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{_dashBRL0(h.cogs)} de custo</span>
+          </div>
+          <div role="img" aria-label={`CMV de ${h.cmvPct != null ? _dashPct(h.cmvPct) : "—"}${h.goal != null ? ` com meta de ${_dashPct(h.goal)}` : ""}. Faixas: até 30% ótimo, até 35% saudável, até 40% atenção, acima disso crítico.`} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ position: "relative", height: 20 }}>
+              <div style={{ position: "absolute", left: 0, right: 0, top: 5, height: 10, display: "flex", gap: 2 }}>
+                <div style={{ flex: 30, background: "var(--band-0)", borderRadius: "5px 0 0 5px" }} />
+                <div style={{ flex: 5, background: "var(--band-1)" }} />
+                <div style={{ flex: 5, background: "var(--band-2)" }} />
+                <div style={{ flex: 5, background: "var(--band-3)", borderRadius: "0 5px 5px 0" }} />
+              </div>
+              {h.cmvPct != null && <div style={{ position: "absolute", left: 0, top: 7, height: 6, width: pos(h.cmvPct), background: "var(--accent-bright)", borderRadius: "0 3px 3px 0" }} />}
+              {h.goal != null && <div style={{ position: "absolute", left: pos(h.goal), top: 1, width: 2, height: 18, marginLeft: -1, background: "var(--fg-0)", borderRadius: 1, boxShadow: "0 0 0 2px var(--bg-1)" }} />}
+            </div>
+            <div className="tnum" aria-hidden="true" style={{ position: "relative", height: 14, fontSize: 10.5, color: "var(--fg-3)" }}>
+              <span style={{ position: "absolute", left: 0 }}>0</span>
+              {[30, 35, 40].map((t) => <span key={t} style={{ position: "absolute", left: pos(t), transform: "translateX(-50%)" }}>{t}</span>)}
+              <span style={{ position: "absolute", right: 0 }}>45%</span>
+            </div>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: 8, fontSize: 12, color: "var(--fg-2)" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span style={{ width: 2, height: 12, background: "var(--fg-0)", borderRadius: 1 }} />
+              {h.goal != null ? <>{scope === "all" ? "Meta média" : "Meta"} <b className="tnum" style={{ color: "var(--fg-0)", fontWeight: 600 }}>{_dashPct(h.goal)}</b></> : "Sem meta definida"}
+            </span>
+            {h.goal != null && h.cmvPct != null && (
+              <DashDelta pct={h.cmvPct - h.goal} goodWhenUp={false} suffix=" p.p. da meta" />
+            )}
+          </div>
+        </button>
+
+        {/* Margem */}
+        <button type="button" className="sk-dash-tile" onClick={() => onOpen("dre")} title="Abrir DRE" style={{ padding: compact ? "16px" : "20px 24px 22px" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 500, color: "var(--fg-2)" }}>Margem de contribuição</span>
+            <span style={{ fontSize: 12, color: "var(--fg-3)" }}>faturamento − CMV</span>
+          </div>
+          <div style={{ display: "flex", alignItems: "baseline", flexWrap: "wrap", gap: 10 }}>
+            <span className="tnum" style={{ fontSize: 32, fontWeight: 600, letterSpacing: "-0.035em", lineHeight: 1 }}>{loading ? "…" : _dashBRL0(h.margin)}</span>
+            {h.marginPct != null && <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{_dashPct(h.marginPct)} do faturamento</span>}
+          </div>
+          {h.marginPct != null && (
+            <div role="img" aria-label={`Do faturamento, ${_dashPct(h.cmvPct)} foi CMV e ${_dashPct(h.marginPct)} ficou como margem de contribuição.`} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={{ display: "flex", gap: 2, height: 10, margin: "5px 0" }}>
+                <div style={{ flex: Math.max(0, h.cmvPct), background: "var(--band-3)", borderRadius: "5px 0 0 5px" }} />
+                <div style={{ flex: Math.max(0, h.marginPct), background: "var(--accent-bright)", borderRadius: "0 5px 5px 0" }} />
+              </div>
+              <div className="tnum" style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "var(--fg-3)" }}>
+                <span>CMV {_dashPct(h.cmvPct)}</span><span>Margem {_dashPct(h.marginPct)}</span>
+              </div>
+            </div>
+          )}
+          <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Antes de despesas fixas, taxas e impostos — o resultado está na DRE.</div>
+        </button>
+
+        {/* Ticket médio */}
+        <button type="button" className="sk-dash-tile" onClick={() => onOpen("revenue")} title="Abrir faturamento" style={{ padding: compact ? "16px" : "20px 24px 22px" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 500, color: "var(--fg-2)" }}>Ticket médio</span>
+            <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{h.orders.toLocaleString("pt-BR")} {h.orders === 1 ? "pedido" : "pedidos"}</span>
+          </div>
+          <div style={{ display: "flex", alignItems: "baseline", flexWrap: "wrap", gap: 10 }}>
+            <span className="tnum" style={{ fontSize: 32, fontWeight: 600, letterSpacing: "-0.035em", lineHeight: 1 }}>{loading ? "…" : h.ticket != null ? _dashBRL2(h.ticket) : "—"}</span>
+            <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{h.ticket != null ? "por pedido" : "sem pedidos lançados"}</span>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, paddingBottom: 6, borderBottom: "1px solid var(--line)" }}>
+              <span className="tnum" style={{ color: "var(--fg-2)" }}>Ticket {h.prevLabel}{h.prevTicket != null ? ` · ${_dashBRL2(h.prevTicket)}` : ""}</span>
+              {h.ticket != null && h.prevTicket != null ? <DashDelta pct={((h.ticket - h.prevTicket) / h.prevTicket) * 100} /> : <span style={{ color: "var(--fg-3)" }}>—</span>}
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+              <span className="tnum" style={{ color: "var(--fg-2)" }}>Pedidos {h.prevLabel} · {h.prevOrdersSame.toLocaleString("pt-BR")}</span>
+              {h.prevOrdersSame > 0 ? <DashDelta pct={((h.orders - h.prevOrdersSame) / h.prevOrdersSame) * 100} /> : <span style={{ color: "var(--fg-3)" }}>—</span>}
+            </div>
+          </div>
+        </button>
+      </div>
+    </section>
+  );
+}
+
+// ---------- Por operação ----------
+
+function DashOpsCard({ rows = [], loading, dbOnline, onOpenCmv, compact = false, style }) {
+  const data = useMemo(() => {
+    const totRev = rows.reduce((s, r) => s + r.revenue, 0);
+    const totCogs = rows.reduce((s, r) => s + r.cogs, 0);
+    const list = rows
+      .map((r) => {
+        const op = MOCK.opById(r.op);
+        const cmv = r.revenue > 0 ? (r.cogs / r.revenue) * 100 : null;
+        const goal = op.cmvGoal != null ? Number(op.cmvGoal) : null;
+        return {
+          key: r.op, name: op.name, color: op.color, revenue: r.revenue, cogs: r.cogs,
+          share: totRev > 0 ? (r.revenue / totRev) * 100 : 0, cmv, goal,
+          margin: r.revenue - r.cogs, marginPct: r.revenue > 0 ? ((r.revenue - r.cogs) / r.revenue) * 100 : null,
+        };
+      })
+      .sort((a, b) => b.revenue - a.revenue);
+    const goals = list.map((x) => x.goal).filter((g) => g != null);
+    return {
+      list, totRev, totCogs,
+      totCmv: totRev > 0 ? (totCogs / totRev) * 100 : null,
+      avgGoal: goals.length ? goals.reduce((s, g) => s + g, 0) / goals.length : null,
+    };
+  }, [rows]);
+
+  const metaPill = (x) => {
+    if (x.cmv == null) return <span style={{ fontSize: 12, color: "var(--fg-3)" }}>sem vendas</span>;
+    if (x.goal == null) return <DashPill size="sm">sem meta</DashPill>;
+    const over = x.cmv - x.goal;
+    return over <= 0
+      ? <DashPill size="sm" tone="ok" icon={<I.Check size={12} />}>dentro · meta {_dashPct(x.goal, 0)}</DashPill>
+      : <DashPill size="sm" tone={over > 5 ? "crit" : "warn"} icon={<I.AlertTriangle size={12} />}>+{_dashPct(over).replace("%", "")} p.p. · meta {_dashPct(x.goal, 0)}</DashPill>;
+  };
+
+  const COLS = "minmax(140px,1.3fr) minmax(92px,1fr) minmax(120px,1.2fr) minmax(60px,.7fr) minmax(150px,1.2fr) minmax(104px,1fr)";
+  const empty = !loading && data.list.length === 0;
+
+  return (
+    <DashSection compact={compact} style={style} padded={false}
+      title="Por operação" sub="Faturamento, CMV real e margem de contribuição de cada marca"
+      action={<DashLink onClick={onOpenCmv}>Abrir CMV</DashLink>}>
+      {loading ? (
+        <div style={{ padding: compact ? "0 16px 16px" : "0 20px 20px" }}><div className="skel" style={{ height: 180, borderRadius: 12 }} /></div>
+      ) : empty ? (
+        <div style={{ padding: "28px 20px", textAlign: "center", fontSize: 13, color: "var(--fg-3)", borderTop: "1px solid var(--line)" }}>
+          {dbOnline ? "Sem faturamento registrado no período." : "Sem conexão com o banco."}
+        </div>
+      ) : compact ? (
+        <div style={{ display: "flex", flexDirection: "column" }}>
+          {data.list.map((x) => (
+            <div key={x.key} style={{ padding: "12px 16px", borderTop: "1px solid var(--line)", display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                <span style={{ width: 9, height: 9, borderRadius: "50%", flex: "none", background: x.color }} />
+                <span style={{ fontSize: 14, fontWeight: 500, flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{x.name}</span>
+                <span className="tnum" style={{ fontSize: 14, fontWeight: 600 }}>{_dashBRL0(x.revenue)}</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div style={{ flex: 1, height: 6, background: "var(--band-0)", borderRadius: 3, overflow: "hidden" }}><div style={{ height: "100%", width: `${x.share}%`, background: "var(--accent-bright)", borderRadius: "0 3px 3px 0" }} /></div>
+                <span className="tnum" style={{ width: 44, textAlign: "right", fontSize: 12.5, color: "var(--fg-2)" }}>{_dashPct(x.share)}</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <span className="tnum" style={{ fontSize: 13, fontWeight: 600 }}>CMV {x.cmv != null ? _dashPct(x.cmv) : "—"}</span>
+                  {metaPill(x)}
+                </span>
+                <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-2)" }}>margem {_dashBRL0(x.margin)}</span>
+              </div>
+            </div>
+          ))}
+          <div style={{ padding: "12px 16px", borderTop: "1px solid var(--line)", background: "var(--bg-2)", display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, fontWeight: 600 }}>
+            <span>Total · CMV {data.totCmv != null ? _dashPct(data.totCmv) : "—"}</span>
+            <span className="tnum">{_dashBRL0(data.totRev)}</span>
+          </div>
+        </div>
+      ) : (
+        <div style={{ overflowX: "auto" }}>
+          <div role="table" aria-label="Resultado por operação" style={{ minWidth: 680 }}>
+            <div role="row" style={{ display: "grid", gridTemplateColumns: COLS, gap: 12, padding: "8px 20px", fontSize: 12, color: "var(--fg-3)", borderTop: "1px solid var(--line)", background: "var(--bg-2)" }}>
+              <span role="columnheader">Operação</span>
+              <span role="columnheader" style={{ textAlign: "right" }}>Faturamento</span>
+              <span role="columnheader">Participação</span>
+              <span role="columnheader" style={{ textAlign: "right" }}>CMV</span>
+              <span role="columnheader">Meta de CMV</span>
+              <span role="columnheader" style={{ textAlign: "right" }}>Margem</span>
+            </div>
+            {data.list.map((x) => (
+              <div key={x.key} role="row" className="sk-dash-row" style={{ display: "grid", gridTemplateColumns: COLS, gap: 12, alignItems: "center", padding: "12px 20px", borderTop: "1px solid var(--line)", fontSize: 13 }}>
+                <div role="cell" style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                  <span style={{ width: 9, height: 9, borderRadius: "50%", flex: "none", background: x.color }} />
+                  <span style={{ fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{x.name}</span>
+                </div>
+                <div role="cell" className="tnum" style={{ textAlign: "right", fontWeight: 500 }}>{_dashBRL0(x.revenue)}</div>
+                <div role="cell" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ flex: 1, height: 6, background: "var(--band-0)", borderRadius: 3, overflow: "hidden" }}><div style={{ height: "100%", width: `${x.share}%`, background: "var(--accent-bright)", borderRadius: "0 3px 3px 0" }} /></div>
+                  <span className="tnum" style={{ width: 44, textAlign: "right", fontSize: 12.5, color: "var(--fg-2)" }}>{_dashPct(x.share)}</span>
+                </div>
+                <div role="cell" className="tnum" style={{ textAlign: "right", fontWeight: 600 }}>{x.cmv != null ? _dashPct(x.cmv) : "—"}</div>
+                <div role="cell">{metaPill(x)}</div>
+                <div role="cell" style={{ textAlign: "right", lineHeight: 1.3 }}>
+                  <div className="tnum" style={{ fontWeight: 500 }}>{_dashBRL0(x.margin)}</div>
+                  <div className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{x.marginPct != null ? _dashPct(x.marginPct) : "—"}</div>
+                </div>
+              </div>
+            ))}
+            <div role="row" style={{ display: "grid", gridTemplateColumns: COLS, gap: 12, alignItems: "center", padding: "12px 20px", borderTop: "1px solid var(--line)", background: "var(--bg-2)", fontSize: 13, fontWeight: 600 }}>
+              <span role="cell">Total</span>
+              <span role="cell" className="tnum" style={{ textAlign: "right" }}>{_dashBRL0(data.totRev)}</span>
+              <span role="cell" style={{ fontWeight: 500, color: "var(--fg-2)" }}>{data.list.length} {data.list.length === 1 ? "operação" : "operações"}</span>
+              <span role="cell" className="tnum" style={{ textAlign: "right" }}>{data.totCmv != null ? _dashPct(data.totCmv) : "—"}</span>
+              <span role="cell" style={{ fontWeight: 500, color: "var(--fg-2)", fontSize: 12.5 }}>{data.avgGoal != null ? `média ${_dashPct(data.avgGoal)}` : "—"}</span>
+              <span role="cell" className="tnum" style={{ textAlign: "right" }}>{_dashBRL0(data.totRev - data.totCogs)}</span>
+            </div>
+          </div>
+        </div>
+      )}
+    </DashSection>
+  );
+}
+
+// ---------- Estoque ----------
+
+function DashStockCard({ stock = [], flows, comprasMes, financeMonthLabel, inv, alerts, loading, onOpen, onOpenTop, onOpenFlow, compact = false, style }) {
+  const value = useMemo(() => stock.reduce((s, it) => s + Math.max(0, Number(it.qty) || 0) * (Number(it.cost) || 0), 0), [stock]);
+  const maxFlow = Math.max(flows.entradas, flows.saidas, 1);
+  const flowRow = (label, v, color, dir) => (
+    <button type="button" className="sk-dash-plain" onClick={() => onOpenFlow(dir)} title="Ver histórico do período" style={{ display: "flex", flexDirection: "column", gap: 5, width: "100%" }}>
+      <span style={{ display: "flex", justifyContent: "space-between", width: "100%", fontSize: 12.5 }}>
+        <span style={{ color: "var(--fg-2)" }}>{label}</span>
+        <span className="tnum" style={{ fontWeight: 600, color: "var(--fg-0)" }}>{loading ? "…" : _dashBRL0(v)}</span>
+      </span>
+      <span style={{ display: "block", width: "100%", height: 8, background: "var(--band-0)", borderRadius: 4, overflow: "hidden" }}>
+        <span style={{ display: "block", height: "100%", width: `${loading ? 0 : (v / maxFlow) * 100}%`, background: color, borderRadius: "0 4px 4px 0" }} />
+      </span>
+    </button>
+  );
+  return (
+    <DashSection compact={compact} style={style}
+      title="Estoque" sub={`Custo da última compra · ${stock.length.toLocaleString("pt-BR")} insumos`}
+      action={<DashLink onClick={() => onOpen("stock")}>Abrir estoque</DashLink>}>
+      <button type="button" className="sk-dash-plain" onClick={onOpenTop} title="Ver os 25 insumos mais caros" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>Valor em estoque</span>
+        <span className="tnum" style={{ fontSize: 28, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.1, color: "var(--fg-0)" }}>{_dashBRL0(value)}</span>
+      </button>
+      <div role="group" aria-label="Entradas e saídas do período" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {flowRow("Entradas", flows.entradas, "var(--fg-2)", "in")}
+        {flowRow("Saídas (baixas)", flows.saidas, "var(--accent-bright)", "out")}
+      </div>
+      <DashMiniGrid items={[
+        { label: "Compras do mês", value: _dashBRL0(comprasMes), sub: `via DRE · ${financeMonthLabel}`, onClick: () => onOpen("finance") },
+        { label: "Precisão do estoque", value: inv.accuracy != null ? _dashPct(inv.accuracy) : "—", sub: inv.lastDate ? `inventário de ${inv.lastDate}` : "sem inventários", onClick: () => onOpen("stock") },
+      ]} />
+      <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
+        <span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--fg-2)" }}>Precisa de atenção</span>
+        {alerts.ruptura + alerts.baixo + alerts.acimaMax === 0 ? (
+          <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Nenhum insumo sem saldo ou fora do mínimo/máximo.</span>
+        ) : (
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {alerts.ruptura > 0 && <button type="button" className="sk-dash-plain" onClick={() => onOpen("stock")}><DashPill tone="crit" icon={<I.AlertTriangle size={13} />}>{alerts.ruptura} sem saldo</DashPill></button>}
+            {alerts.baixo > 0 && <button type="button" className="sk-dash-plain" onClick={() => onOpen("stock")}><DashPill tone="warn" icon={<I.ArrowDown size={13} />}>{alerts.baixo} abaixo do mínimo</DashPill></button>}
+            {alerts.acimaMax > 0 && <button type="button" className="sk-dash-plain" onClick={() => onOpen("stock")}><DashPill icon={<I.ArrowUp size={13} />}>{alerts.acimaMax} acima do máximo</DashPill></button>}
+          </div>
+        )}
+      </div>
+    </DashSection>
+  );
+}
+
+// ---------- Logística ----------
+
+function DashLogisticsCard({ dt, fees, loading, onOpenTimes, onOpen, compact = false, style }) {
+  const hasTimes = !!dt && (Number(dt.orders) || 0) > 0;
+  const collected = Number(fees?.clientCollected) || 0;
+  const paid = Number(fees?.deliverymanPaid) || 0;
+  const store = Number(fees?.storeDiscount) || 0;
+  const ifood = Number(fees?.ifoodDiscount) || 0;
+  const hasFees = collected + paid > 0;
+  const hasDisc = store + ifood > 0;
+  const net = collected - paid;
+  const parts = hasTimes ? [
+    { key: "avgPrep",    label: "Preparo", v: Number(dt.avgPrep) || 0,    color: "var(--series-1)" },
+    { key: "avgCollect", label: "Coleta",  v: Number(dt.avgCollect) || 0, color: "var(--series-2)" },
+    { key: "avgDeliver", label: "Entrega", v: Number(dt.avgDeliver) || 0, color: "var(--series-3)" },
+  ] : [];
+  const row = (label, value, extra) => (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 8, ...extra }}>{label}<span className="tnum" style={{ fontWeight: 500 }}>{value}</span></div>
+  );
+  return (
+    <DashSection compact={compact} style={style}
+      title="Logística" sub={hasTimes ? `Integração de pedidos · ${(Number(dt.orders) || 0).toLocaleString("pt-BR")} pedidos` : "Integração de pedidos"}
+      action={<DashLink onClick={() => onOpen("delivery")}>Abrir logística</DashLink>}>
+      {hasTimes && (
+        <>
+          <button type="button" className="sk-dash-plain" onClick={() => onOpenTimes("avgTotal")} title="Ver tempo por operação e turno" style={{ display: "flex", alignItems: "baseline", flexWrap: "wrap", gap: 10 }}>
+            <span className="tnum" style={{ fontSize: 28, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.1, color: "var(--fg-0)" }}>{loading ? "…" : _fmtDeliverDur(dt.avgTotal)}</span>
+            <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>tempo total médio</span>
+          </button>
+          <div role="img" aria-label={`Do tempo total: ${parts.map((p) => `${p.label.toLowerCase()} ${_fmtDeliverDur(p.v)}`).join(", ")}.`} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", gap: 2, height: 10 }}>
+              {parts.filter((p) => p.v > 0).map((p, i, arr) => (
+                <div key={p.key} style={{ flex: p.v, background: p.color, borderRadius: arr.length === 1 ? 5 : i === 0 ? "5px 0 0 5px" : i === arr.length - 1 ? "0 5px 5px 0" : 0 }} />
+              ))}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8, fontSize: 12 }}>
+              {parts.map((p) => (
+                <button key={p.key} type="button" className="sk-dash-plain" onClick={() => onOpenTimes(p.key)} title="Ver por operação e turno" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--fg-2)" }}><span style={{ width: 8, height: 8, borderRadius: 2, background: p.color }} />{p.label}</span>
+                  <b className="tnum" style={{ fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>{_fmtDeliverDur(p.v)}</b>
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+      {(hasFees || hasDisc) && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 7, paddingTop: hasTimes ? 14 : 0, borderTop: hasTimes ? "1px solid var(--line)" : 0, fontSize: 12.5 }}>
+          <span style={{ fontWeight: 500, color: "var(--fg-2)", marginBottom: 2 }}>Taxas e descontos</span>
+          {hasFees && row(<span style={{ color: "var(--fg-2)" }}>Cliente pagou de entrega</span>, _dashBRL0(collected))}
+          {hasFees && row(<span style={{ color: "var(--fg-2)" }}>Entregadores receberam</span>, _dashBRL0(paid))}
+          {hasFees && (net < 0
+            ? row(<span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "var(--warn)", fontWeight: 500 }}><I.AlertTriangle size={12} />Subsídio de entrega</span>, <span style={{ color: "var(--warn)", fontWeight: 600 }}>− {_dashBRL0(-net)}</span>)
+            : row(<span style={{ color: "var(--fg-2)" }}>Saldo de entrega</span>, _dashBRL0(net)))}
+          {hasDisc && row(<span style={{ color: "var(--fg-2)" }}>Descontos · loja / iFood</span>, `${_dashBRL0(store)} / ${_dashBRL0(ifood)}`, hasFees ? { paddingTop: 7, borderTop: "1px solid var(--line)" } : null)}
+        </div>
+      )}
+    </DashSection>
+  );
+}
+
 
 // Modal · histórico de entradas ou saídas do período (drill-down dos FlowKpi).
 // `direction`: "in" (entradas) | "out" (saídas e perdas)
@@ -635,84 +1507,6 @@ function DeliveryTimesModal({ metricKey, scope, period, periodLabel, onClose }) 
 }
 
 // Computa KPI financeiro a partir de dados reais (revenue + stock + período anterior)
-function computeKpi(scope, dbData = {}, period = "7d") {
-  const { revenue = [], revenuePrev = [], stock = [] } = dbData;
-  const periodComparisonLabel = {
-    "1d":        "vs ontem",
-    "yesterday": "vs anteontem",
-    "7d":        "vs semana anterior",
-    "30d":       "vs 30 dias anteriores",
-    "mtd":       "vs mês anterior",
-    "lastmonth": "vs mês anterior",
-  }[period] || "vs período anterior";
-
-  // Filtra por operação se não for consolidado
-  const matchOp = (r) => scope === "all" || r.operationId === scope || r.op === scope;
-  const revFiltered     = revenue.filter(matchOp);
-  const revPrevFiltered = revenuePrev.filter(matchOp);
-  const stockFiltered   = stock; // stock_items não tem operação no schema atual
-
-  const totalRevenue = revFiltered.reduce((s, r) => s + (r.revenue || 0), 0);
-  const prevRevenue  = revPrevFiltered.reduce((s, r) => s + (r.revenue || 0), 0);
-  let revenueDeltaTxt, revenueDeltaTone;
-  if (prevRevenue > 0) {
-    const pct = ((totalRevenue - prevRevenue) / prevRevenue) * 100;
-    const sign = pct >= 0 ? "+" : "−";
-    revenueDeltaTxt  = `${sign}${Math.abs(pct).toFixed(0)}% ${periodComparisonLabel}`;
-    revenueDeltaTone = pct >= 0 ? "up" : "down";
-  } else if (totalRevenue > 0) {
-    revenueDeltaTxt  = `novo · sem histórico ${periodComparisonLabel}`;
-    revenueDeltaTone = "info";
-  } else {
-    revenueDeltaTxt  = "sem dados no período";
-    revenueDeltaTone = "info";
-  }
-
-  // Valor em estoque (sem snapshot histórico — sem delta %).
-  // Saldos negativos contam como 0 — não devem abater o patrimônio.
-  const stockValue = stockFiltered.reduce((s, it) => s + (Math.max(0, it.qty || 0) * (it.cost || 0)), 0);
-  const stockSub   = stockValue > 0 ? `${stockFiltered.length} SKUs em estoque` : "sem itens";
-
-  // CMV do estoque = consumo (out/loss/expiration) + ajuste negativo (perda) ÷ faturamento.
-  // Só perdas: sobras de contagem não abatem o CMV. Respeita compose_cmv (insumos marcados
-  // "não compõe CMV", ex.: embalagens, ficam de fora). Alinhado ao CMV & margem.
-  let saidasValue = 0;
-  for (const mv of (dbData.periodMovements || [])) {
-    if (mv.composeCmv === false) continue;
-    if (isNonCmvMovement(mv)) continue; // produção/transferência: conversão de valor, não consumo
-    const value = Math.abs(mv.delta || 0) * (mv.unitCost || 0);
-    if (mv.kind === "out" || mv.kind === "loss" || mv.kind === "expiration") saidasValue += value;
-    else if (mv.kind === "adjust" && (mv.delta || 0) < 0) saidasValue += value;
-  }
-  const cmvPct  = totalRevenue > 0 ? (saidasValue / totalRevenue) * 100 : 0;
-  const cmv     = totalRevenue > 0 ? `${cmvPct.toFixed(1)}%` : "—";
-  const cmvDelta = cmvPct < 30 ? "up" : cmvPct < 35 ? "info" : cmvPct < 40 ? "warn" : "down";
-
-  let cmvGoalTxt, cmvSub;
-  if (scope === "all") {
-    const goals = (MOCK.OPERATIONS || []).filter((o) => o.id !== "all" && o.cmvGoal != null).map((o) => o.cmvGoal);
-    const avgGoal = goals.length ? (goals.reduce((s, g) => s + g, 0) / goals.length) : null;
-    cmvGoalTxt = avgGoal != null ? `meta média ${avgGoal.toFixed(0)}%` : "sem meta definida";
-    cmvSub = "consolidado";
-  } else {
-    const scopedOp = (MOCK.OPERATIONS || []).find((o) => o.id === scope);
-    cmvGoalTxt = scopedOp?.cmvGoal != null ? `meta ${scopedOp.cmvGoal.toFixed(0)}%` : "sem meta definida";
-    cmvSub = "operação";
-  }
-
-  // Alertas (stock crítico)
-  const alerts = stockFiltered.filter((it) => (it.qty || 0) < (it.reorder || 0)).length;
-  const alertsDelta = alerts > 0 ? "down" : "up";
-
-  const base = {
-    revenue:    { v: `R$ ${(totalRevenue / 1000).toFixed(1)}k`, d: revenueDeltaTxt, tone: revenueDeltaTone, sub: "faturamento" },
-    cmv:        { v: cmv, d: cmvGoalTxt, tone: cmvDelta, sub: cmvSub },
-    stockValue: { v: `R$ ${(stockValue / 1000).toFixed(0)}k`, d: stockSub, tone: "info", sub: "atualizado" },
-    alerts:     { v: String(alerts), d: `${alerts === 0 ? "sem" : "tem"} críticos`, tone: alertsDelta, sub: "itens abaixo de reorder" },
-  };
-  return { all: base, [scope]: base };
-}
-
 // Computa métricas dos novos módulos consolidando dados de DB/MOCK
 function computeDashboardMetrics(scope, period, dbData = {}, dbOnline = false) {
   const days = period === "1d" ? 1 : period === "yesterday" ? 1 : period === "7d" ? 7 : period === "30d" ? 30 : 31;
@@ -811,158 +1605,6 @@ function Spark({ accent }) {
   );
 }
 
-function CmvByOpCard({ setPage, cmvDaily = [], movements = [], sharedSplits = {}, dbOnline = false, periodLabel = "" }) {
-  // CMV real por operação no período = COGS ÷ faturamento. Faturamento vem de cmv_daily;
-  // COGS é recalculado aqui a partir de stock_movements porque revenue_entries.cogs é
-  // hoje apenas um placeholder. Mesma fórmula do módulo CMV: consumo = out + loss/
-  // expiration COM operação, excluindo compose_cmv=false; custo compartilhado (ajustes
-  // + desperdício sem operação) rateado proporcionalmente ao faturamento.
-  const data = useMemo(() => {
-    const m = {};
-    const ensure = (key) => {
-      if (!m[key]) m[key] = { op: key, revenue: 0, cogs: 0, sharedAdjCogs: 0, sharedUseCogs: 0 };
-      return m[key];
-    };
-    for (const row of cmvDaily) {
-      if (!row.op) continue;
-      ensure(row.op).revenue += row.revenue || 0;
-    }
-    // Consumo por operação: saídas (out) + desperdício COM operação (loss/expiration),
-    // excluindo compose_cmv=false. Uso compartilhado (requisição com splits) é rateado
-    // pelos pct entre as operações; o resto cai 100% na operação do movimento. Mesmo
-    // critério do módulo CMV (buildDailyRows).
-    for (const mv of movements) {
-      if (mv.kind !== "out" && mv.kind !== "loss" && mv.kind !== "expiration") continue;
-      if (mv.composeCmv === false) continue;
-      if (isNonCmvMovement(mv)) continue;
-      const cost = Math.abs(mv.delta || 0) * (mv.unitCost || 0);
-      if (!cost) continue;
-      const splits = mv.referenceId ? sharedSplits[mv.referenceId] : null;
-      if (splits && splits.length > 0) {
-        const totalPct = splits.reduce((s, x) => s + (x.pct || 0), 0) || 1;
-        for (const sp of splits) {
-          const slug = MOCK.opById(sp.op)?.slug || sp.op;
-          if (!slug || slug === "—") continue;
-          const part = cost * ((sp.pct || 0) / totalPct);
-          const r = ensure(slug);
-          r.cogs          += part;
-          r.sharedUseCogs += part; // compõe o segmento cinza "compartilhado"
-        }
-      } else {
-        const key = mv.op;
-        if (!key || key === "—") continue;
-        ensure(key).cogs += cost;
-      }
-    }
-    // Custo compartilhado (sem operação) rateado por faturamento: ajustes de inventário
-    // (só perdas Δ<0; sobras não compõem CMV) + desperdício sem operação. Mesmo critério do módulo CMV.
-    let sharedCost = 0;
-    for (const mv of movements) {
-      if (mv.composeCmv === false) continue;
-      if (mv.kind === "adjust") {
-        if (Number(mv.delta || 0) >= 0) continue; // sobras não compõem CMV
-        sharedCost += Math.abs(Number(mv.delta || 0)) * Number(mv.unitCost || 0);
-      } else if ((mv.kind === "loss" || mv.kind === "expiration") && (!mv.op || mv.op === "—")) {
-        sharedCost += Math.abs(Number(mv.delta) || 0) * Number(mv.unitCost || 0);
-      }
-    }
-    const totalRev = Object.values(m).reduce((s, r) => s + r.revenue, 0);
-    if (totalRev > 0 && sharedCost !== 0) {
-      for (const r of Object.values(m)) {
-        const share = sharedCost * (r.revenue / totalRev);
-        r.cogs          += share;
-        r.sharedAdjCogs += share;
-      }
-    }
-    return Object.values(m)
-      .filter((r) => r.revenue > 0)
-      .map((r) => {
-        const opMeta = MOCK.opById(r.op);
-        const real = r.revenue > 0 ? (r.cogs / r.revenue) * 100 : 0;
-        // Segmento cinza = uso compartilhado (splits) + ajustes/desperdício sem op.
-        // Em pp, clampado em [0, real] p/ não estourar a barra.
-        const usePP = r.revenue > 0 ? (Math.max(0, r.sharedUseCogs) / r.revenue) * 100 : 0;
-        const adjPP = r.revenue > 0 ? (Math.max(0, r.sharedAdjCogs) / r.revenue) * 100 : 0;
-        const sharedPP = Math.max(0, Math.min(real, usePP + adjPP));
-        return { op: r.op, real, goal: opMeta?.cmvGoal ?? 30, shared: sharedPP, usePP, adjPP };
-      })
-      .sort((a, b) => a.real - b.real);
-  }, [cmvDaily, movements, sharedSplits]);
-  const max = 45;
-
-  // Faixas absolutas de cor (espelha cmvTone do page-cmv)
-  const toneOf = (pct) => {
-    if (pct < 30) return { fg: "#38bdf8", label: "ótimo" };
-    if (pct < 35) return { fg: "var(--ok)", label: "saudável" };
-    if (pct < 40) return { fg: "var(--warn)", label: "alerta" };
-    return            { fg: "var(--crit)", label: "crítico" };
-  };
-
-  return (
-    <div className="card">
-      <div className="card-header">
-        <div>
-          <h3 className="card-title">CMV por operação · {periodLabel || "período"}</h3>
-          <span className="card-sub" style={{ display: "block", marginTop: 4 }}>Saídas de estoque ÷ faturamento</span>
-        </div>
-        <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setPage && setPage("cmv")}>Ver detalhes <I.ChevronR size={12} /></button>
-      </div>
-      <div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-        {data.length === 0 && (
-          <div style={{ padding: "20px 0", textAlign: "center", fontSize: 12, color: "var(--fg-3)" }}>
-            {dbOnline ? "Sem faturamento registrado no período" : "DB offline"}
-          </div>
-        )}
-        {data.map((row) => {
-          const op = MOCK.opById(row.op);
-          const realPct = (row.real / max) * 100;
-          const goalPct = (row.goal / max) * 100;
-          const tone = toneOf(row.real);
-          return (
-            <div key={row.op} style={{ display: "grid", gridTemplateColumns: "120px 1fr 80px 80px", gap: 16, alignItems: "center" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ width: 6, height: 6, borderRadius: 50, background: op.color }} />
-                <span style={{ fontSize: 12.5, color: "var(--fg-0)", fontWeight: 500 }}>{op.name}</span>
-              </div>
-              <div style={{ position: "relative", height: 8, background: "var(--bg-3)", borderRadius: 4, overflow: "hidden" }}
-                   title={`CMV ${row.real.toFixed(1)}% · ${row.shared.toFixed(1)}pp compartilhado (${row.usePP.toFixed(1)}pp uso compartilhado + ${row.adjPP.toFixed(1)}pp ajustes de inventário)`}>
-                {/* Custo compartilhado (uso compartilhado rateado + ajustes) · slate suave com listras diagonais */}
-                <div style={{
-                  position: "absolute", left: 0, top: 0, height: "100%",
-                  width: `${(row.shared / max) * 100}%`,
-                  background:
-                    "repeating-linear-gradient(135deg, rgba(255,255,255,0.05) 0 3px, transparent 3px 6px)," +
-                    "linear-gradient(180deg, rgba(148,163,184,0.38), rgba(100,116,139,0.26))",
-                }} />
-                {/* Separador sutil entre compartilhado e exclusivo */}
-                {row.shared > 0 && row.real - row.shared > 0 && (
-                  <div style={{
-                    position: "absolute", top: 0, bottom: 0,
-                    left: `${(row.shared / max) * 100}%`,
-                    width: 1, background: "rgba(0,0,0,0.25)",
-                  }} />
-                )}
-                {/* Exclusivos da operação · cor da faixa */}
-                <div style={{
-                  position: "absolute", top: 0, height: "100%",
-                  left: `${(row.shared / max) * 100}%`,
-                  width: `${((row.real - row.shared) / max) * 100}%`,
-                  background: tone.fg,
-                }} />
-                <div style={{ position: "absolute", left: `${goalPct}%`, top: -2, bottom: -2, width: 1, background: "var(--fg-2)" }} title={`meta ${row.goal.toFixed(1)}%`} />
-              </div>
-              <span className="mono" style={{ fontSize: 13, fontWeight: 500, color: tone.fg }}>{row.real.toFixed(1)}%</span>
-              <span className="mono" style={{ fontSize: 10.5, color: tone.fg, textAlign: "right", textTransform: "uppercase", letterSpacing: "0.06em" }}>
-                {tone.label}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 // ============= RevenueMonthlyCard · faturamento mês a mês do ano corrente =============
 // Filtro próprio de operações (multi-seleção; vazio = todas). Hover/toque num mês mostra
 // o crescimento vs mês anterior e vs mesmo mês do ano anterior. Carrega os dados sozinho
@@ -1017,42 +1659,19 @@ function _rmProjection(byDay, year, curMonth, today) {
   return { cur: doneCur + sumFrom(year, curMonth, today), next: sumFrom(nextY, nextM, 1), nextY, nextM, days: n };
 }
 
-function RevenueMonthlyCard({ compact = false }) {
-  const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
+function RevenueMonthlyCard({ compact = false, data, style }) {
+  // `data` (de useRevenueYearRows) vem do Dashboard, que já usa a mesma série na projeção;
+  // sem ele o card carrega sozinho.
+  const own = useRevenueYearRows(!data);
+  const { rows, loading, online } = data || own;
   const now = new Date();
   const year = now.getFullYear();
   const curMonth = now.getMonth(); // 0-11
-  const [rows, setRows] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState([]); // [] = todas
   const [hover, setHover] = useState(null);     // índice do mês (0-11)
   const [width, setWidth] = useState(640);
   const wrapRef = useRef(null);
-
-  useEffect(() => {
-    if (dbStatus.state === "checking") return;
-    if (!dbStatus.isOnline) { setLoading(false); return; }
-    const sess = (() => { try { return JSON.parse(localStorage.getItem("stockkitchen.session.v1")); } catch { return null; } })();
-    const tid = sess?.tenantId;
-    if (!tid) { setLoading(false); return; }
-    let cancelled = false, reloadTimer = null;
-    const load = async () => {
-      const res = await dbRevenueMonthly(tid, `${year - 1}-01-01`, `${year}-12-31`);
-      if (cancelled) return;
-      setRows(res.data || []);
-      setLoading(false);
-    };
-    load();
-    const unsub = dbSubscribeTable?.("revenue_entries", tid, () => {
-      if (reloadTimer) clearTimeout(reloadTimer);
-      reloadTimer = setTimeout(() => { if (!cancelled) load(); }, 400);
-    });
-    return () => {
-      cancelled = true;
-      if (reloadTimer) clearTimeout(reloadTimer);
-      try { unsub?.(); } catch {}
-    };
-  }, [dbStatus.state, dbStatus.isOnline, year]);
+  const hatchId = useMemo(() => `rm-hatch-${Math.random().toString(36).slice(2, 8)}`, []);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -1111,132 +1730,138 @@ function RevenueMonthlyCard({ compact = false }) {
     };
   });
   const ytd = months.filter((m) => !m.future).reduce((s, m) => s + m.value, 0);
+  // Mesmo trecho do ano anterior: meses fechados + dia 1 até hoje do mês corrente
+  const ytdPrev = useMemo(() => {
+    let s = 0;
+    for (let i = 0; i < curMonth; i++) s += byMonth[key(year - 1, i)] || 0;
+    for (let d = 1; d <= today; d++) s += byDay[_rmIso(year - 1, curMonth, d)] || 0;
+    return s;
+  }, [byDay, byMonth, year, curMonth, today]);
+  const ytdGrowth = _rmGrowth(ytd, ytdPrev);
 
   const toggleOp = (id) => setSelected((cur) => cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
 
   // Geometria
-  const H = compact ? 200 : 240;
-  const pad = { top: 22, right: 8, bottom: 24, left: compact ? 44 : 56 };
+  const H = compact ? 200 : 232;
+  const pad = { top: 18, right: 4, bottom: 24, left: compact ? 40 : 48 };
   const plotW = width - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
-  const maxV = Math.max(1, ...months.map((m) => Math.max(m.value, m.projected || 0)));
-  const step = (() => {
-    const raw = maxV / 4;
-    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
-    const n = raw / mag;
-    return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
-  })();
-  const yMax = step * Math.ceil(maxV / step);
-  const ticks = [];
-  for (let v = 0; v <= yMax + 1e-6; v += step) ticks.push(v);
+  const maxV = Math.max(1, ...months.map((m) => Math.max(m.value, m.projected || 0, m.yoy || 0)));
+  const { yMax, ticks } = _dashNiceScale(maxV, compact ? 2 : 3);
   const colW = plotW / 12;
-  const barW = Math.max(6, Math.min(36, colW * 0.6));
+  const barW = Math.max(6, Math.min(22, colW * 0.5));
   const y = (v) => pad.top + plotH - (v / yMax) * plotH;
 
   const hm = hover != null ? months[hover] : null;
-  const tipLeft = hm ? Math.min(Math.max(pad.left + colW * hm.i + colW / 2, 110), width - 110) : 0;
+  const tipLeft = hm ? Math.min(Math.max(pad.left + colW * hm.i + colW / 2, 120), width - 120) : 0;
   const barPath = (cx, h) => {
     const x0 = cx - barW / 2, x1 = cx + barW / 2, yb = y(0), yt = yb - h, r = Math.min(4, h, barW / 2);
     return `M${x0},${yb} L${x0},${yt + r} Q${x0},${yt} ${x0 + r},${yt} L${x1 - r},${yt} Q${x1},${yt} ${x1},${yt + r} L${x1},${yb} Z`;
   };
   const barH = (v) => v > 0 ? Math.max(2, plotH - (y(v) - pad.top)) : 0;
   const curProj = months[curMonth].projected;
-  const nextProj = proj ? (proj.nextY === year ? months[proj.nextM].projected : proj.next) : null;
 
   const chipStyle = (active) => ({
-    display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0,
-    padding: "4px 10px", borderRadius: 999, fontSize: 11.5, cursor: "pointer",
-    border: `1px solid ${active ? "var(--accent-line)" : "var(--line)"}`,
-    background: active ? "var(--accent-soft, rgba(45,140,102,0.12))" : "transparent",
-    color: active ? "var(--fg-0)" : "var(--fg-2)",
+    display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, height: 28,
+    padding: "0 11px", borderRadius: 999, fontSize: 12.5, fontWeight: 500, cursor: "pointer", fontFamily: "inherit",
+    border: `1px solid ${active ? "var(--fg-0)" : "var(--line)"}`,
+    background: active ? "var(--fg-0)" : "var(--bg-1)",
+    color: active ? "var(--bg-1)" : "var(--fg-2)",
   });
 
+  // Linha do tooltip (fundo escuro): variação em texto, sem verde/vermelho
   const GrowthLine = ({ label, cur, base }) => {
     const g = _rmGrowth(cur, base);
     return (
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 11.5 }}>
-        <span style={{ color: "var(--fg-3)" }}>{label}</span>
-        {g == null ? (
-          <span style={{ color: "var(--fg-3)" }}>sem dados</span>
-        ) : (
-          <span className="mono" style={{ color: g >= 0 ? "var(--ok)" : "var(--crit)", fontWeight: 600 }}>
-            {g >= 0 ? "▲ +" : "▼ −"}{Math.abs(g).toFixed(1).replace(".", ",")}%
-            <span style={{ color: "var(--fg-3)", fontWeight: 400 }}> · {_rmBRL(base)}</span>
-          </span>
-        )}
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 14 }}>
+        <span style={{ opacity: 0.75 }}>{label}</span>
+        <span className="tnum" style={{ fontWeight: 600, whiteSpace: "nowrap" }}>
+          {g == null ? "—" : `${g >= 0 ? "▲ +" : "▼ −"}${Math.abs(g).toFixed(1).replace(".", ",")}%`}
+        </span>
       </div>
     );
   };
 
   return (
-    <div className="card">
-      <div className="card-header" style={{ flexWrap: "wrap", gap: 10 }}>
-        <div>
-          <h3 className="card-title">Faturamento mês a mês · {year}</h3>
-          <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-            Acumulado no ano: <b style={{ color: "var(--fg-0)" }}>{_rmBRL(ytd)}</b> · passe o mouse num mês para ver o crescimento
-          </span>
-          {proj && (
-            <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-              Projeção {_RM_MONTHS[curMonth].toLowerCase()}: <b style={{ color: "var(--fg-0)" }}>≈ {_rmBRL(curProj)}</b>
-              {" · "}{_RM_MONTHS[proj.nextM].toLowerCase()}{proj.nextY !== year ? `/${proj.nextY}` : ""}: <b style={{ color: "var(--fg-0)" }}>≈ {_rmBRL(nextProj)}</b>
-            </span>
-          )}
+    <section className="card" style={{ borderRadius: "var(--r-card)", display: "flex", flexDirection: "column", minWidth: 0, ...style }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", justifyContent: "space-between", gap: 12, padding: compact ? "16px 16px 0" : "20px 20px 0" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+          <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: "-0.01em" }}>Faturamento mês a mês</h2>
+          <p style={{ margin: 0, fontSize: 12.5, color: "var(--fg-3)" }}>
+            {year} comparado a {year - 1}{proj ? ` · ${_RM_MONTHS_LONG[curMonth]} projetado` : ""}
+          </p>
         </div>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: compact ? "flex-start" : "flex-end", gap: 2 }}>
+          <span style={{ fontSize: 12, color: "var(--fg-3)" }}>Acumulado do ano</span>
+          <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span className="tnum" style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em" }} title={_rmBRL(ytd)}>R$ {_dashMil(ytd)}</span>
+            {ytdGrowth != null && <DashDelta pct={ytdGrowth} pill />}
+          </span>
+          {ytdGrowth != null && <span style={{ fontSize: 11.5, color: "var(--fg-3)" }}>vs mesmo trecho de {year - 1}</span>}
+        </div>
+      </div>
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: compact ? "12px 16px 16px" : "14px 20px 18px", flex: 1 }}>
         <div style={{ display: "flex", gap: 6, flexWrap: compact ? "nowrap" : "wrap", overflowX: compact ? "auto" : "visible", maxWidth: "100%" }}>
           <button type="button" style={chipStyle(selected.length === 0)} onClick={() => setSelected([])}>Todas</button>
           {ops.map((o) => (
             <button type="button" key={o.id} style={chipStyle(selected.includes(o.id))} onClick={() => toggleOp(o.id)}>
-              <span style={{ width: 6, height: 6, borderRadius: 50, background: o.color }} />{o.name}
+              <span style={{ width: 7, height: 7, borderRadius: "50%", background: o.color }} />{o.name}
             </button>
           ))}
         </div>
-      </div>
-      <div className="card-body">
+
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 16, fontSize: 12, color: "var(--fg-2)" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "var(--accent-bright)" }} />{year}</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 14, height: 2, borderRadius: 1, background: "var(--fg-2)" }} />{year - 1}</span>
+          {proj && <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, border: "1.5px dashed var(--accent-bright)", background: "repeating-linear-gradient(135deg, var(--hatch) 0 3px, transparent 3px 6px)" }} />Projeção</span>}
+        </div>
+
         {loading ? (
-          <div className="skel" style={{ height: H, width: "100%" }} />
-        ) : !dbStatus.isOnline ? (
-          <div style={{ padding: "20px 0", textAlign: "center", fontSize: 12, color: "var(--fg-3)" }}>DB offline</div>
+          <div className="skel" style={{ height: H, width: "100%", borderRadius: 12 }} />
+        ) : !online ? (
+          <div style={{ padding: "20px 0", textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>Sem conexão com o banco.</div>
         ) : (
           <div ref={wrapRef} style={{ position: "relative", width: "100%" }} onMouseLeave={() => setHover(null)}>
-            <svg width={width} height={H} style={{ display: "block" }} role="img" aria-label={`Faturamento mensal de ${year}`}>
+            <svg width={width} height={H} style={{ display: "block", overflow: "visible" }} role="img"
+              aria-label={`Faturamento mensal de ${year}, acumulado de ${_rmBRL(ytd)}${curProj != null ? `; ${_RM_MONTHS_LONG[curMonth]} projetado em ${_rmBRL(curProj)}` : ""}.`}>
+              <defs>
+                <pattern id={hatchId} patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)">
+                  <rect width="3" height="6" fill="var(--hatch)" />
+                </pattern>
+              </defs>
               {ticks.map((t) => (
                 <g key={t}>
-                  <line x1={pad.left} x2={width - pad.right} y1={y(t)} y2={y(t)} stroke="var(--line)" strokeWidth="1" strokeDasharray={t === 0 ? undefined : "2 4"} />
-                  <text x={pad.left - 6} y={y(t) + 3} textAnchor="end" fontSize="10" fill="var(--fg-3)" fontFamily="var(--mono)">{_rmAxis(t)}</text>
+                  <line x1={pad.left} x2={width - pad.right} y1={y(t)} y2={y(t)} stroke={t === 0 ? "var(--line-strong)" : "var(--chart-grid)"} strokeWidth="1" />
+                  <text x={pad.left - 6} y={y(t) + 3.5} textAnchor="end" fontSize="10.5" fill="var(--fg-3)" style={{ fontVariantNumeric: "tabular-nums" }}>{_dashMil(t)}</text>
                 </g>
               ))}
               {months.map((m) => {
-                const cx = pad.left + colW * m.i + colW / 2;
+                const x0 = pad.left + colW * m.i;
+                const cx = x0 + colW / 2;
                 const h = barH(m.value);
                 const ph = m.projected != null ? barH(m.projected) : 0;
-                const dim = hover != null && hover !== m.i;
-                // Rótulo do realizado some quando colado no rótulo da projeção.
-                const showValueLabel = m.value > 0 && !(ph > 0 && ph - h < 14);
+                const active = hover === m.i;
                 return (
                   <g key={m.i}>
+                    {active && <rect x={x0 + 3} y={pad.top - 6} width={colW - 6} height={plotH + 6} rx="6" fill="var(--bg-2)" />}
                     {ph > 0 && (
-                      <path d={barPath(cx, ph)} fill="var(--accent-bright)" fillOpacity="0.1"
-                        stroke="var(--accent-bright)" strokeWidth="1" strokeDasharray="3 3" opacity={dim ? 0.35 : 0.9} />
+                      <path d={barPath(cx, ph)} fill={`url(#${hatchId})`} stroke="var(--accent-bright)" strokeWidth="1.5" strokeDasharray="4 3" />
                     )}
-                    {h > 0 && (
-                      <path
-                        d={barPath(cx, h)}
-                        fill="var(--accent-bright)"
-                        opacity={dim ? 0.35 : m.partial ? 0.7 : 1}
-                      />
+                    {h > 0 && <path d={barPath(cx, h)} fill="var(--accent-bright)" />}
+                    {m.yoy != null && m.yoy > 0 && (
+                      <line x1={cx - barW / 2 - 4} x2={cx + barW / 2 + 4} y1={y(m.yoy)} y2={y(m.yoy)}
+                        stroke="var(--fg-2)" strokeWidth="2" strokeLinecap="round" style={{ paintOrder: "stroke" }} />
                     )}
                     {ph > 0 && (
-                      <text x={cx} y={y(m.projected) - 5} textAnchor="middle" fontSize={compact ? 9 : 10.5} fontWeight="600"
-                        fill="var(--fg-3)" fontFamily="var(--mono)" opacity={dim ? 0.4 : 1}>≈{_rmShort(m.projected)}</text>
+                      <text x={cx} y={y(m.projected) - 6} textAnchor="middle" fontSize="10.5" fontWeight="600"
+                        fill="var(--accent-bright)" style={{ fontVariantNumeric: "tabular-nums" }}>≈{_rmShort(m.projected)}</text>
                     )}
-                    {showValueLabel && (
-                      <text x={cx} y={y(m.value) - 5} textAnchor="middle" fontSize={compact ? 9 : 10.5} fontWeight="600"
-                        fill="var(--fg-1)" fontFamily="var(--mono)" opacity={dim ? 0.4 : 1}>{_rmShort(m.value)}</text>
-                    )}
-                    <text x={cx} y={H - 8} textAnchor="middle" fontSize="10.5" fill={m.future ? "var(--fg-3)" : "var(--fg-2)"} opacity={m.future && m.projected == null ? 0.5 : 1}>{m.label}</text>
+                    <text x={cx} y={H - 6} textAnchor="middle" fontSize="10.5"
+                      fill={m.partial ? "var(--fg-0)" : "var(--fg-3)"} fontWeight={m.partial ? 600 : 400}
+                      opacity={m.future && m.projected == null ? 0.55 : 1}>{m.label}</text>
                     {(!m.future || m.projected != null) && (
-                      <rect x={pad.left + colW * m.i} y={pad.top} width={colW} height={plotH + pad.bottom} fill="transparent"
+                      <rect x={x0} y={pad.top} width={colW} height={plotH + pad.bottom} fill="transparent"
                         style={{ cursor: "pointer" }}
                         onMouseEnter={() => setHover(m.i)}
                         onClick={() => setHover((h0) => h0 === m.i ? null : m.i)} />
@@ -1247,30 +1872,27 @@ function RevenueMonthlyCard({ compact = false }) {
             </svg>
             {hm && (
               <div style={{
-                position: "absolute", left: tipLeft, top: Math.max(0, y(Math.max(hm.value, hm.projected || 0)) - 22), transform: "translate(-50%, -100%)",
-                width: 240, padding: "10px 12px", borderRadius: 8, pointerEvents: "none", zIndex: 5,
-                background: "var(--bg-1)", border: "1px solid var(--line)", boxShadow: "0 6px 20px rgba(0,0,0,0.25)",
-                display: "flex", flexDirection: "column", gap: 6,
+                position: "absolute", left: tipLeft, top: Math.max(0, y(Math.max(hm.value, hm.projected || 0, hm.yoy || 0)) - 14), transform: "translate(-50%, -100%)",
+                width: 236, padding: "10px 12px", borderRadius: 10, pointerEvents: "none", zIndex: 5,
+                background: "var(--tip-bg)", color: "var(--tip-fg)", boxShadow: "var(--shadow-float)",
+                display: "flex", flexDirection: "column", gap: 4, fontSize: 12, lineHeight: 1.45,
               }}>
-                <div style={{ fontSize: 11, color: "var(--fg-3)", textTransform: "capitalize" }}>
+                <div style={{ fontWeight: 600, textTransform: "capitalize" }}>
                   {_RM_MONTHS_LONG[hm.i]} {year}{hm.partial ? " · em andamento" : hm.future ? " · projeção" : ""}
                 </div>
                 {hm.future ? (
                   <>
-                    <div className="mono" style={{ fontSize: 15, fontWeight: 700, color: "var(--fg-0)" }}>≈ {_rmBRL(hm.projected)}</div>
-                    <GrowthLine label={`vs projeção ${hm.prevLabel}`} cur={hm.projected} base={curProj} />
+                    <_DashTipRow label="Projeção" value={`≈ ${_rmBRL(hm.projected)}`} strong />
+                    <GrowthLine label={`vs projeção de ${hm.prevLabel}`} cur={hm.projected} base={curProj} />
                     <GrowthLine label={`vs ${_RM_MONTHS[hm.i].toLowerCase()}/${year - 1}`} cur={hm.projected} base={hm.yoy} />
                   </>
                 ) : hm.partial ? (
                   <>
-                    <div className="mono" style={{ fontSize: 15, fontWeight: 700, color: "var(--fg-0)" }}>{_rmBRL(hm.value)}</div>
-                    <GrowthLine label={`até ontem vs mesmo período de ${hm.prevLabel}`} cur={mtd.cur} base={mtd.prev} />
+                    <_DashTipRow label="Até agora" value={_rmBRL(hm.value)} strong />
+                    <GrowthLine label={`até ontem vs ${hm.prevLabel}`} cur={mtd.cur} base={mtd.prev} />
                     {hm.projected != null && (
                       <>
-                        <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 11.5 }}>
-                          <span style={{ color: "var(--fg-3)" }}>Projeção do mês</span>
-                          <span className="mono" style={{ color: "var(--fg-0)", fontWeight: 600 }}>≈ {_rmBRL(hm.projected)}</span>
-                        </div>
+                        <_DashTipRow label="Projeção do mês" value={`≈ ${_rmBRL(hm.projected)}`} />
                         <GrowthLine label={`projeção vs ${hm.prevLabel}`} cur={hm.projected} base={hm.prev} />
                         <GrowthLine label={`projeção vs ${_RM_MONTHS[hm.i].toLowerCase()}/${year - 1}`} cur={hm.projected} base={hm.yoy} />
                       </>
@@ -1278,13 +1900,14 @@ function RevenueMonthlyCard({ compact = false }) {
                   </>
                 ) : (
                   <>
-                    <div className="mono" style={{ fontSize: 15, fontWeight: 700, color: "var(--fg-0)" }}>{_rmBRL(hm.value)}</div>
+                    <_DashTipRow label={String(year)} value={_rmBRL(hm.value)} strong />
+                    {hm.yoy != null && <_DashTipRow label={String(year - 1)} value={_rmBRL(hm.yoy)} />}
                     <GrowthLine label={`vs ${hm.prevLabel}`} cur={hm.value} base={hm.prev} />
                     <GrowthLine label={`vs ${_RM_MONTHS[hm.i].toLowerCase()}/${year - 1}`} cur={hm.value} base={hm.yoy} />
                   </>
                 )}
                 {hm.projected != null && (
-                  <div style={{ fontSize: 10.5, color: "var(--fg-3)", borderTop: "1px solid var(--line)", paddingTop: 6 }}>
+                  <div style={{ fontSize: 11, opacity: 0.7, borderTop: "1px solid color-mix(in srgb, var(--tip-fg) 18%, transparent)", paddingTop: 6, marginTop: 2 }}>
                     Projeção: média de cada dia da semana nos últimos {proj.days} dias
                   </div>
                 )}
@@ -1293,101 +1916,7 @@ function RevenueMonthlyCard({ compact = false }) {
           </div>
         )}
       </div>
-    </div>
-  );
-}
-
-function RankingCard({ cmvDaily = [], movements = [], sharedSplits = {}, dbOnline = false }) {
-  const ranking = useMemo(() => {
-    // Margem de contribuição (R$) = faturamento − COGS real das saídas de estoque.
-    // revenue_entries.cogs é placeholder (zero); o COGS real vem de stock_movements
-    // ponderado pelo unit_cost — mesma fórmula do CmvByOpCard e do módulo CMV
-    // (out + loss/expiration com operação, excluindo compose_cmv=false; ajustes +
-    // desperdício sem operação rateados pelo faturamento).
-    const byOp = {};
-    const ensure = (key) => {
-      if (!byOp[key]) byOp[key] = { op: key, revenue: 0, cogs: 0 };
-      return byOp[key];
-    };
-    for (const row of cmvDaily) {
-      if (!row.op) continue;
-      ensure(row.op).revenue += row.revenue || 0;
-    }
-    // Uso compartilhado (requisição com splits) rateado pelos pct; o resto cai 100% na op.
-    for (const mv of movements) {
-      if (mv.kind !== "out" && mv.kind !== "loss" && mv.kind !== "expiration") continue;
-      if (mv.composeCmv === false) continue;
-      if (isNonCmvMovement(mv)) continue;
-      const cost = Math.abs(mv.delta || 0) * (mv.unitCost || 0);
-      if (!cost) continue;
-      const splits = mv.referenceId ? sharedSplits[mv.referenceId] : null;
-      if (splits && splits.length > 0) {
-        const totalPct = splits.reduce((s, x) => s + (x.pct || 0), 0) || 1;
-        for (const sp of splits) {
-          const slug = MOCK.opById(sp.op)?.slug || sp.op;
-          if (!slug || slug === "—") continue;
-          ensure(slug).cogs += cost * ((sp.pct || 0) / totalPct);
-        }
-      } else {
-        const key = mv.op;
-        if (!key || key === "—") continue;
-        ensure(key).cogs += cost;
-      }
-    }
-    // Custo compartilhado (sem operação) rateado por faturamento: ajustes (só perdas Δ<0;
-    // sobras não compõem CMV) + desperdício sem op.
-    let sharedCost = 0;
-    for (const mv of movements) {
-      if (mv.composeCmv === false) continue;
-      if (mv.kind === "adjust") {
-        if (Number(mv.delta || 0) >= 0) continue; // sobras não compõem CMV
-        sharedCost += Math.abs(Number(mv.delta || 0)) * Number(mv.unitCost || 0);
-      } else if ((mv.kind === "loss" || mv.kind === "expiration") && (!mv.op || mv.op === "—")) {
-        sharedCost += Math.abs(Number(mv.delta) || 0) * Number(mv.unitCost || 0);
-      }
-    }
-    const totalRev = Object.values(byOp).reduce((s, r) => s + r.revenue, 0);
-    if (totalRev > 0 && sharedCost !== 0) {
-      for (const r of Object.values(byOp)) {
-        r.cogs += sharedCost * (r.revenue / totalRev);
-      }
-    }
-    return Object.values(byOp)
-      .filter((r) => r.revenue > 0 || r.cogs > 0)
-      .map((r) => ({ op: r.op, contribution: r.revenue - r.cogs }))
-      .sort((a, b) => b.contribution - a.contribution);
-  }, [cmvDaily, movements, sharedSplits]);
-
-  const fmtBRL = (v) => `R$ ${Number(v || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-  return (
-    <div className="card">
-      <div className="card-header">
-        <div>
-          <h3 className="card-title">Ranking · margem de contribuição</h3>
-          <span className="card-sub" style={{ display: "block", marginTop: 4 }}>Por operação · receita − CMV real (R$)</span>
-        </div>
-      </div>
-      <div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 0 }}>
-        {ranking.length === 0 ? (
-          <div style={{ padding: "20px 0", textAlign: "center", fontSize: 12, color: "var(--fg-3)" }}>
-            {dbOnline ? "Sem faturamento no período" : "DB offline"}
-          </div>
-        ) : ranking.map((r, i) => {
-          const op = MOCK.opById(r.op);
-          return (
-            <div key={r.op} style={{ display: "grid", gridTemplateColumns: "20px 1fr 140px", gap: 12, alignItems: "center", padding: "10px 0", borderBottom: i < ranking.length - 1 ? "1px solid var(--line-soft)" : "none" }}>
-              <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)", letterSpacing: "0.04em" }}>0{i + 1}</span>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ width: 6, height: 6, borderRadius: 50, background: op.color }} />
-                <span style={{ fontSize: 12.5, color: "var(--fg-0)" }}>{op.name}</span>
-              </div>
-              <span className="mono" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 500, textAlign: "right" }}>{fmtBRL(r.contribution)}</span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
+    </section>
   );
 }
 
@@ -1407,12 +1936,12 @@ const _mcPct = (cur, base) => (base > 0 ? ((cur - base) / base) * 100 : null);
 
 // Δ% com seta · consumo/custo subindo = vermelho, caindo = verde.
 function _McDelta({ pct, isNew, size = 11.5 }) {
-  if (isNew) return <span className="mono" style={{ fontSize: size, color: "var(--info)" }}>novo</span>;
-  if (pct == null) return <span className="mono" style={{ fontSize: size, color: "var(--fg-3)" }}>—</span>;
+  if (isNew) return <span className="tnum" style={{ fontSize: size, color: "var(--info)" }}>novo</span>;
+  if (pct == null) return <span className="tnum" style={{ fontSize: size, color: "var(--fg-3)" }}>—</span>;
   const flat = Math.abs(pct) < 0.5;
   const color = flat ? "var(--fg-2)" : pct > 0 ? "var(--crit)" : "var(--ok)";
   return (
-    <span className="mono" style={{ fontSize: size, color, fontWeight: 600, whiteSpace: "nowrap" }}>
+    <span className="tnum" style={{ fontSize: size, color, fontWeight: 600, whiteSpace: "nowrap" }}>
       {flat ? "= " : pct > 0 ? "▲ +" : "▼ −"}{Math.abs(pct).toFixed(flat ? 0 : 1).replace(".", ",")}%
     </span>
   );
@@ -1559,17 +2088,17 @@ function MonthlyConsumptionCard({ compact = false }) {
 
   const segBtn = (id, label) => (
     <button type="button" key={id} onClick={() => { setSort(id); setShowAll(false); }} style={{
-      padding: "4px 10px", borderRadius: 999, fontSize: 11.5, cursor: "pointer", flexShrink: 0,
-      border: `1px solid ${sort === id ? "var(--accent-line)" : "var(--line)"}`,
-      background: sort === id ? "var(--accent-soft)" : "transparent",
-      color: sort === id ? "var(--fg-0)" : "var(--fg-2)",
+      height: 28, padding: "0 11px", borderRadius: 999, fontSize: 12.5, fontWeight: 500, cursor: "pointer", flexShrink: 0, fontFamily: "inherit",
+      border: `1px solid ${sort === id ? "var(--fg-0)" : "var(--line)"}`,
+      background: sort === id ? "var(--fg-0)" : "var(--bg-1)",
+      color: sort === id ? "var(--bg-1)" : "var(--fg-2)",
     }}>{label}</button>
   );
 
   const stat = (label, value, extra) => (
     <div style={{ minWidth: 0 }}>
-      <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>{label}</div>
-      <div className="mono" style={{ fontSize: compact ? 14 : 16, fontWeight: 700, color: "var(--fg-0)", marginTop: 3, whiteSpace: "nowrap" }}>{value}</div>
+      <div style={{ fontSize: 12, color: "var(--fg-3)" }}>{label}</div>
+      <div className="tnum" style={{ fontSize: compact ? 15 : 17, fontWeight: 600, letterSpacing: "-0.02em", color: "var(--fg-0)", marginTop: 3, whiteSpace: "nowrap" }}>{value}</div>
       {extra && <div style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 2, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>{extra}</div>}
     </div>
   );
@@ -1604,7 +2133,7 @@ function MonthlyConsumptionCard({ compact = false }) {
           {/* Resumo */}
           <div style={{
             display: "grid", gridTemplateColumns: compact ? "1fr 1fr" : "repeat(4, 1fr)", gap: compact ? 12 : 16,
-            padding: compact ? "12px 14px" : "14px 16px", borderBottom: "1px solid var(--line-soft)",
+            padding: compact ? "12px 16px" : "16px 20px",
           }}>
             {stat("Consumido no mês", _mcBRL(data.total.cur),
               data.total.exp != null
@@ -1624,8 +2153,8 @@ function MonthlyConsumptionCard({ compact = false }) {
           {!compact && (
             <div style={{
               display: "grid", gridTemplateColumns: COLS, gap: 12,
-              padding: "8px 16px", fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)",
-              letterSpacing: "0.06em", textTransform: "uppercase", borderBottom: "1px solid var(--line-soft)",
+              padding: "8px 20px", fontSize: 12, color: "var(--fg-3)", background: "var(--bg-2)",
+              borderTop: "1px solid var(--line)", borderBottom: "1px solid var(--line)",
             }}>
               <span>Item</span>
               <span style={{ textAlign: "right" }}>Este mês</span>
@@ -1650,10 +2179,10 @@ function MonthlyConsumptionCard({ compact = false }) {
                 return (
                   <div key={it.id} style={{ padding: "10px 14px", borderBottom: border, display: "flex", flexDirection: "column", gap: 4 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
-                      <span style={{ minWidth: 0, fontSize: 12, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.name || "—"}</span>
+                      <span style={{ minWidth: 0, fontSize: 13, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.name || "—"}</span>
                       <_McDelta pct={it.qtyPct} isNew={it.isNew} />
                     </div>
-                    <div className="mono" style={{ fontSize: 10.5, color: "var(--fg-2)", display: "flex", justifyContent: "space-between", gap: 8 }}>
+                    <div className="tnum" style={{ fontSize: 10.5, color: "var(--fg-2)", display: "flex", justifyContent: "space-between", gap: 8 }}>
                       <span>{_mcQty(it.curQty, it.unit)} · {_mcBRL(it.curCost)}</span>
                       <span style={{ color: "var(--fg-3)" }}>esp. {it.expQty != null ? _mcQty(it.expQty, it.unit) : "—"}</span>
                     </div>
@@ -1664,26 +2193,26 @@ function MonthlyConsumptionCard({ compact = false }) {
                 );
               }
               return (
-                <div key={it.id} style={{ display: "grid", gridTemplateColumns: COLS, gap: 12, alignItems: "center", padding: "9px 16px", borderBottom: border }}>
+                <div key={it.id} style={{ display: "grid", gridTemplateColumns: COLS, gap: 12, alignItems: "center", padding: "10px 20px", borderBottom: border }}>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 12, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.name || "—"}</div>
+                    <div style={{ fontSize: 13, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.name || "—"}</div>
                     <div style={{ fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>
                       {it.share.toFixed(1).replace(".", ",")}% do consumo do mês{price ? ` · ${price}` : ""}
                     </div>
                   </div>
                   <div style={{ textAlign: "right" }}>
-                    <div className="mono" style={{ fontSize: 11.5, color: "var(--fg-0)" }}>{_mcBRL(it.curCost)}</div>
-                    <div className="mono" style={{ fontSize: 10.5, color: "var(--fg-2)" }}>{_mcQty(it.curQty, it.unit)}</div>
+                    <div className="tnum" style={{ fontSize: 11.5, color: "var(--fg-0)" }}>{_mcBRL(it.curCost)}</div>
+                    <div className="tnum" style={{ fontSize: 10.5, color: "var(--fg-2)" }}>{_mcQty(it.curQty, it.unit)}</div>
                   </div>
                   <div style={{ textAlign: "right" }}>
-                    <div className="mono" style={{ fontSize: 11.5, color: "var(--fg-2)" }}>{it.expQty != null ? _mcBRL(it.expCost) : "—"}</div>
-                    <div className="mono" style={{ fontSize: 10.5, color: "var(--fg-3)" }}>{it.expQty != null ? _mcQty(it.expQty, it.unit) : ""}</div>
+                    <div className="tnum" style={{ fontSize: 11.5, color: "var(--fg-2)" }}>{it.expQty != null ? _mcBRL(it.expCost) : "—"}</div>
+                    <div className="tnum" style={{ fontSize: 10.5, color: "var(--fg-3)" }}>{it.expQty != null ? _mcQty(it.expQty, it.unit) : ""}</div>
                   </div>
                   <div style={{ textAlign: "right" }}><_McDelta pct={it.qtyPct} isNew={it.isNew} /></div>
                   <div style={{ textAlign: "right" }}>
-                    <div className="mono" style={{ fontSize: 11, color: "var(--fg-1)" }}>{_mcQty(it.projQty, it.unit)}</div>
+                    <div className="tnum" style={{ fontSize: 11, color: "var(--fg-1)" }}>{_mcQty(it.projQty, it.unit)}</div>
                     <div style={{ fontSize: 10.5, color: "var(--fg-3)", display: "flex", gap: 4, justifyContent: "flex-end" }}>
-                      <span className="mono">média {it.avgQty != null ? _mcQty(it.avgQty, it.unit) : "—"}</span>
+                      <span className="tnum">média {it.avgQty != null ? _mcQty(it.avgQty, it.unit) : "—"}</span>
                       {projVsAvg != null && <_McDelta pct={projVsAvg} size={10} />}
                     </div>
                   </div>
@@ -1705,7 +2234,7 @@ function MonthlyConsumptionCard({ compact = false }) {
   );
 }
 
-function StockByCategoryCard({ stock = [], onClick, compact = false }) {
+function StockByCategoryCard({ stock = [], onClick, compact = false, style }) {
   const data = useMemo(() => {
     const byCat = {};
     let totalValue = 0;
@@ -1722,226 +2251,52 @@ function StockByCategoryCard({ stock = [], onClick, compact = false }) {
 
   const top10 = data.arr.slice(0, 10);
   const max = top10[0]?.val || 1;
-  const palette = ["var(--ok)", "var(--crit)", "var(--fg-3)", "var(--accent-bright)", "var(--warn)", "var(--info)", "#a78bfa", "#f472b6", "#34d399", "#fbbf24"];
-
-  const fmtBRL = (v) => `R$ ${(v || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const valStr = data.totalValue.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const [intPart, decPart] = valStr.split(",");
 
   return (
-    <div className="card" style={{ cursor: onClick ? "pointer" : "default" }} onClick={onClick}>
-      <div className="card-header" style={{ alignItems: "flex-start" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <I.Stock size={14} style={{ color: "var(--fg-2)" }} />
-          <div>
-            <h3 className="card-title" style={{ marginBottom: 2 }}>Produtos em estoque</h3>
-            <div style={{ fontSize: 11, color: "var(--fg-3)" }}>Visão geral e principais categorias</div>
-          </div>
-        </div>
-      </div>
-
-      <div style={{ padding: "12px 16px 4px", display: "grid", gridTemplateColumns: "2fr 1fr", gap: 18, alignItems: "flex-end" }}>
-        <div>
-          <div className="h-eyebrow" style={{ marginBottom: 4 }}>Valor em estoque total</div>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 4 }}>
-            <span style={{ fontSize: 16, color: "var(--fg-2)", fontFamily: "var(--mono)" }}>R$</span>
-            <span className="mono" style={{ fontSize: compact ? 26 : 38, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.025em", lineHeight: 1 }}>
-              {intPart}
-            </span>
-            <span className="mono" style={{ fontSize: 18, color: "var(--fg-2)" }}>,{decPart}</span>
-          </div>
-        </div>
-        <div style={{ textAlign: "right" }}>
-          <div className="h-eyebrow" style={{ marginBottom: 4 }}>Produtos cadastrados</div>
-          <div className="mono" style={{ fontSize: compact ? 20 : 28, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.02em" }}>
-            {data.totalItems}
-          </div>
-        </div>
-      </div>
-
-      <div style={{ padding: "14px 16px 6px", display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--fg-2)" }}>
-        <I.ArrowUp size={11} style={{ color: "var(--ok)" }} />
-        Valor em estoque por categoria (Top 10)
-      </div>
-
-      {compact ? (
-        // Celular: barras horizontais — 10 colunas com R$ por extenso não cabem em 360px.
-        <div style={{ padding: "6px 16px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
-          {top10.length === 0 ? (
-            <div style={{ textAlign: "center", color: "var(--fg-3)", fontSize: 12 }}>Sem itens cadastrados.</div>
-          ) : top10.map((g, i) => (
-            <div key={g.cat} style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 11.5 }}>
-                <span style={{ color: "var(--fg-2)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{g.cat}</span>
-                <span className="mono" style={{ color: "var(--fg-1)", whiteSpace: "nowrap" }}>{fmtBRL(g.val)}</span>
+    <DashSection compact={compact} style={style}
+      title="Estoque por categoria" sub={`10 maiores por valor · ${data.totalItems.toLocaleString("pt-BR")} insumos`}
+      action={onClick ? <DashLink onClick={onClick}>Abrir estoque</DashLink> : null}>
+      {top10.length === 0 ? (
+        <div style={{ padding: "12px 0", textAlign: "center", color: "var(--fg-3)", fontSize: 13 }}>Sem itens cadastrados.</div>
+      ) : (
+        <div role="list" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {top10.map((g) => (
+            <div key={g.cat} role="listitem" style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12.5 }}>
+                <span style={{ color: "var(--fg-1)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={g.cat}>{g.cat}</span>
+                <span className="tnum" style={{ color: "var(--fg-0)", fontWeight: 500, whiteSpace: "nowrap" }}>
+                  {_dashBRL0(g.val)}
+                  <span style={{ color: "var(--fg-3)", fontWeight: 400 }}> · {data.totalValue > 0 ? _dashPct((g.val / data.totalValue) * 100) : "—"}</span>
+                </span>
               </div>
-              <div style={{ height: 6, borderRadius: 3, background: "var(--bg-3, var(--line))" }}>
-                <div style={{ width: `${max > 0 ? Math.max(2, (g.val / max) * 100) : 2}%`, height: "100%", borderRadius: 3, background: palette[i % palette.length] }} />
+              <div style={{ height: 6, borderRadius: 3, background: "var(--band-0)", overflow: "hidden" }}>
+                <div style={{ width: `${Math.max(1.5, (g.val / max) * 100)}%`, height: "100%", borderRadius: "0 3px 3px 0", background: "var(--accent-bright)" }} />
               </div>
             </div>
           ))}
         </div>
-      ) : (
-      <div style={{ padding: "8px 16px 18px", display: "grid", gridTemplateColumns: `repeat(${Math.max(top10.length, 1)}, 1fr)`, gap: 10, alignItems: "end", minHeight: 200 }}>
-        {top10.length === 0 ? (
-          <div style={{ textAlign: "center", color: "var(--fg-3)", fontSize: 12 }}>Sem itens cadastrados.</div>
-        ) : top10.map((g, i) => {
-          const h = max > 0 ? Math.max(8, (g.val / max) * 160) : 8;
-          return (
-            <div key={g.cat} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
-              <span className="mono" style={{ fontSize: 10.5, color: "var(--fg-1)", whiteSpace: "nowrap" }}>{fmtBRL(g.val)}</span>
-              <div style={{
-                width: "100%", maxWidth: 96, height: h,
-                background: palette[i % palette.length],
-                borderRadius: "3px 3px 0 0",
-                transition: "height 200ms",
-              }} />
-              <span style={{ fontSize: 11, color: "var(--fg-2)", textAlign: "center", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }} title={g.cat}>
-                {g.cat}
-              </span>
-            </div>
-          );
-        })}
-      </div>
       )}
-    </div>
-  );
-}
-
-function PeriodPicker({ value, onChange, label }) {
-  const [open, setOpen] = useState(false);
-  const opts = [
-    { id: "1d",        label: "Hoje" },
-    { id: "yesterday", label: "Ontem" },
-    { id: "7d",        label: "Últimos 7 dias" },
-    { id: "30d",       label: "Últimos 30 dias" },
-    { id: "mtd",       label: "Mês atual" },
-    { id: "lastmonth", label: "Mês passado" },
-  ];
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = () => setOpen(false);
-    document.addEventListener("click", onDoc);
-    return () => document.removeEventListener("click", onDoc);
-  }, [open]);
-  return (
-    <div style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
-      <button className="btn" data-size="sm" onClick={() => setOpen((o) => !o)}>
-        <I.Calendar size={13} />{label}
-        <I.Chevron size={11} />
-      </button>
-      {open && (
-        <div style={{
-          position: "absolute", top: "calc(100% + 4px)", right: 0,
-          background: "var(--bg-2)", border: "1px solid var(--line-strong)",
-          borderRadius: 4, padding: 4, zIndex: 50, minWidth: 180,
-          boxShadow: "0 8px 24px -8px rgba(0,0,0,0.5)",
-        }}>
-          {opts.map((o) => (
-            <button key={o.id} onClick={() => { onChange(o.id); setOpen(false); }} style={{
-              display: "block", width: "100%", textAlign: "left",
-              padding: "7px 10px", fontSize: 12,
-              background: o.id === value ? "var(--bg-3)" : "transparent",
-              border: "none", borderRadius: 2,
-              color: o.id === value ? "var(--fg-0)" : "var(--fg-1)",
-            }}>{o.label}</button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ============= ModuleKpi · KPI clicável com badge tonal e ícone =============
-function ModuleKpi({ label, value, sub, tone, icon, onClick }) {
-  const valueColor =
-    tone === "ok"   ? "var(--ok)" :
-    tone === "info" ? "var(--info)" :
-    tone === "warn" ? "var(--warn)" :
-    tone === "crit" ? "var(--crit)" :
-    "var(--fg-0)";
-  return (
-    <div onClick={onClick} className="kpi" style={{
-      cursor: onClick ? "pointer" : "default",
-      transition: "border-color 120ms",
-    }}>
-      <div className="label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        {icon && <span style={{ color: valueColor, opacity: 0.7 }}>{icon}</span>}
-        {label}
-      </div>
-      <div className="value" style={{ color: valueColor }}>{value}</div>
-      {sub && (
-        <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em", marginTop: 4 }}>
-          {sub}
-        </div>
-      )}
-    </div>
-  );
-}
-
-
-// FlowKpi · card minimalista com rótulo e valor total em R$ (sem delta nem sparkline)
-function FlowKpi({ label, value, tone, sub, onClick, loading }) {
-  const color = tone === "in" ? "var(--ok)" : tone === "out" ? "var(--crit)" : "var(--fg-0)";
-  const fmt = Number(value || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  return (
-    <div className="kpi"
-         onClick={loading ? undefined : onClick}
-         role={onClick && !loading ? "button" : undefined}
-         tabIndex={onClick && !loading ? 0 : undefined}
-         onKeyDown={onClick && !loading ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } : undefined}
-         style={onClick && !loading ? { cursor: "pointer" } : undefined}
-         title={onClick && !loading ? "Ver histórico do período" : undefined}>
-      <div className="label">{label}</div>
-      {loading ? (
-        <div className="skel" style={{ height: 30, width: "60%", marginTop: 4 }} />
-      ) : (
-        <div className="value" style={{ color }}>R$ {fmt}</div>
-      )}
-      {sub && <div className="sub" style={{ fontSize: 10.5, color: "var(--fg-3)", marginTop: 6 }}>{sub}</div>}
-    </div>
-  );
-}
-
-// TimeKpi · card de tempo (mm ss) para os tempos gerais de delivery.
-// `color` espelha a cor da camada no gráfico de tempos da Logística.
-function TimeKpi({ label, seconds, sub, color, loading, onClick }) {
-  return (
-    <div className="kpi"
-         onClick={loading ? undefined : onClick}
-         role={onClick && !loading ? "button" : undefined}
-         tabIndex={onClick && !loading ? 0 : undefined}
-         onKeyDown={onClick && !loading ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } : undefined}
-         style={onClick && !loading ? { cursor: "pointer" } : undefined}
-         title={onClick && !loading ? "Ver tempo por operação e turno" : undefined}>
-      <div className="label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        {color && <span style={{ width: 8, height: 8, borderRadius: 2, background: color, flexShrink: 0 }} />}
-        {label}
-      </div>
-      {loading ? (
-        <div className="skel" style={{ height: 30, width: "55%", marginTop: 4 }} />
-      ) : (
-        <div className="value" style={color ? { color } : undefined}>{_fmtDeliverDur(seconds)}</div>
-      )}
-      {sub && <div className="sub" style={{ fontSize: 10.5, color: "var(--fg-3)", marginTop: 6 }}>{sub}</div>}
-    </div>
+    </DashSection>
   );
 }
 
 window.Dashboard               = Dashboard;
 window.KpiCard                 = KpiCard;
-window.FlowKpi                 = FlowKpi;
-window.ModuleKpi               = ModuleKpi;
 window.StockFlowDetailModal    = StockFlowDetailModal;
 window.computeDashboardMetrics = computeDashboardMetrics;
 // Expostos p/ a versão mobile (MobileDashboard) — mesma lógica de negócio, layout próprio.
-window.computeKpi              = computeKpi;
 window.dashPeriodRange         = dashPeriodRange;
 window.dashRangeYMD            = _dashRangeYMD;
 window.computeComprasMes       = computeComprasMes;
 window.fmtDeliverDur           = _fmtDeliverDur;
-window.CmvByOpCard             = CmvByOpCard;
-window.RankingCard             = RankingCard;
 window.RevenueMonthlyCard      = RevenueMonthlyCard;
 window.MonthlyConsumptionCard  = MonthlyConsumptionCard;
 window.StockByCategoryCard     = StockByCategoryCard;
+// Layout novo (redesign dez/2026) · compartilhados com o MobileDashboard
+window.useRevenueYearRows      = useRevenueYearRows;
+window.computeOpBreakdown      = computeOpBreakdown;
+window.computeDashHealth       = computeDashHealth;
+window.DashHealthCard          = DashHealthCard;
+window.DashOpsCard             = DashOpsCard;
+window.DashStockCard           = DashStockCard;
+window.DashLogisticsCard       = DashLogisticsCard;

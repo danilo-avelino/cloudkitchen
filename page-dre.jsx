@@ -12,6 +12,7 @@
 // ---------- Helpers locais ao DRE ----------
 
 const MONTH_LABELS_PT_DRE = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+const MONTH_NAMES_PT_DRE = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 
 function dre_periodRange(period) {
   const [y, m] = period.split("-").map(Number);
@@ -360,6 +361,8 @@ function Dre() {
   const [revenueEntries, setRevenueEntries] = useState([]);
   const [stockSnapshot, setStockSnapshot] = useState({ initial: 0, final: 0, initialAt: null, finalAt: null });
   const [closedPeriods, setClosedPeriods] = useState([]);
+  // Mês anterior · só para a coluna "vs mês anterior" da DRE.
+  const [prevData, setPrevData] = useState(null);
   const [viewingSub, setViewingSub] = useState(null);
   const [editingEntry, setEditingEntry] = useState(null);
   const [confirmDeleteEntry, setConfirmDeleteEntry] = useState(null);
@@ -404,6 +407,20 @@ function Dre() {
         if (snapRes.data) setStockSnapshot(snapRes.data);
         if (revRes.data)  setRevenueEntries(revRes.data);
         if (closedRes.data) setClosedPeriods(closedRes.data);
+
+        // Mês anterior (comparação) · carregado depois para não atrasar a tela.
+        const pd = new Date(yy, mm - 2, 1);
+        const prevP = `${pd.getFullYear()}-${String(pd.getMonth() + 1).padStart(2, "0")}`;
+        const prevEnd = `${prevP}-${String(new Date(pd.getFullYear(), pd.getMonth() + 1, 0).getDate()).padStart(2, "0")}`;
+        setPrevData(null);
+        Promise.all([
+          dbListFinanceEntries?.(tid, prevP) || { data: null },
+          dbGetStockValueSnapshots?.(tid, prevP) || { data: null },
+          dbListRevenueEntries?.(tid, `${prevP}-01`, prevEnd) || { data: null },
+        ]).then(([pe, ps, pr]) => {
+          if (cancelled) return;
+          setPrevData({ period: prevP, entries: pe.data || [], stockSnapshot: ps.data || { initial: 0, final: 0 }, revenueEntries: pr.data || [] });
+        });
       } finally {
         if (!cancelled) setPageLoading(false);
       }
@@ -689,36 +706,60 @@ function Dre() {
   const ConfirmDialog = window.ConfirmDialog;
   const EntryDraft    = window.EntryDraft;
 
-  return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div style={{ padding: "20px 28px 0" }}>
-        <div className="h-eyebrow" style={{ marginBottom: 6 }}>Competência · {MOCK.STOCK_BALANCE.monthLabel}</div>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16 }}>
-          <h1 className="h-title">DRE &amp; Fechamento</h1>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <select className="select" value={period} onChange={(e) => setPeriod(e.target.value)}>
-              {periodOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-            {tab === "dre" && (
-              <>
-                <button className="btn" data-size="sm" onClick={() => setShowStructure(true)}>
-                  <I.Edit size={13} />Editar estrutura
-                </button>
-                <button className="btn" data-size="sm" onClick={exportDre} disabled={exporting}>
-                  {exporting ? "Exportando…" : "Exportar DRE"}
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-        <DreTabs tab={tab} setTab={setTab} closedPeriods={closedPeriods} period={period} />
-      </div>
+  const required  = checklistForPeriod.filter((c) => c.required);
+  const pendReq   = required.filter((c) => c.status !== "filled");
+  const jaFechado = isPeriodClosed(closedPeriods, period);
+  const pLabel    = periodOptions.find((o) => o.value === period)?.label || period.replace("-", "/");
+  const prevSummary = prevData && prevData.period !== period
+    ? computeDreSummary({ entries: prevData.entries.filter((e) => monthOf(e.comp) === prevData.period), categories, subcategories, period: prevData.period, stockSnapshot: prevData.stockSnapshot, revenueEntries: prevData.revenueEntries, source })
+    : null;
 
-      <div style={{ flex: 1, overflow: "auto" }}>
+  return (
+    <div style={{ height: "100%", overflow: "auto" }}>
+      <CkPageHead
+        eyebrow={`${pLabel} · ${jaFechado ? "mês fechado" : required.length ? `fechamento: ${required.length - pendReq.length} de ${required.length} impeditivos` : "sem impeditivos no checklist"}`}
+        title="DRE & Fechamento"
+        actions={<>
+          <select className="select" aria-label="Competência" value={period} onChange={(e) => setPeriod(e.target.value)} style={{ height: 38, borderRadius: 10, fontSize: 13 }}>
+            {periodOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+          {tab === "fechamento" && (jaFechado ? (
+            <button className="btn" onClick={() => setConfirmReopenPeriod({ period })} style={{ height: 38, borderRadius: 10, color: "var(--warn)" }}>
+              <I.Edit size={13} />Reabrir {pLabel.split(/[\/ ]/)[0].toLowerCase()}
+            </button>
+          ) : (
+            <button className="btn" data-variant="primary" onClick={() => setConfirmClosePeriod({ period })} disabled={pendReq.length > 0}
+                    title={pendReq.length ? `Resolva ${pendReq.length} impeditivo(s) antes de fechar` : undefined} style={{ height: 38, borderRadius: 10 }}>
+              <I.Lock size={13} />Fechar {pLabel.split(/[\/ ]/)[0].toLowerCase()}
+            </button>
+          ))}
+          {tab === "dre" && (
+            <>
+              <button className="btn" onClick={() => setShowStructure(true)} style={{ height: 38, borderRadius: 10 }}>
+                <I.Edit size={13} />Editar estrutura
+              </button>
+              <button className="btn" onClick={exportDre} disabled={exporting} style={{ height: 38, borderRadius: 10 }}>
+                <I.ArrowDown size={13} />{exporting ? "Carregando…" : "Exportar PDF"}
+              </button>
+            </>
+          )}
+        </>}
+      />
+      <CkTabs value={tab} onChange={setTab} tabs={[
+        { id: "dre", label: "DRE" },
+        { id: "fechamento", label: jaFechado ? "Fechamento · fechado" : "Fechamento", count: !jaFechado && pendReq.length ? pendReq.length : undefined, tone: "crit" },
+      ]} />
+
+      <div>
         {tab === "dre" && (
           <DREView entries={inPeriod} categories={categories} subcategories={subcategories}
                    period={period} stockSnapshot={stockSnapshot} revenueEntries={revenueEntries}
-                   source={source} onViewSub={setViewingSub} />
+                   source={source} onViewSub={setViewingSub}
+                   prevSummary={prevSummary} prevLabel={prevData ? (periodOptions.find((o) => o.value === prevData.period)?.label || prevData.period) : null}
+                   closing={{ required, pendReq, jaFechado, label: pLabel,
+                     onClose: () => setConfirmClosePeriod({ period }),
+                     onReopen: () => setConfirmReopenPeriod({ period }),
+                     onGoClosing: () => setTab("fechamento") }} />
         )}
         {tab === "fechamento" && (
           <ClosingView
@@ -732,8 +773,7 @@ function Dre() {
             entries={entries}
             revenueEntries={revenueEntries}
             stockSnapshot={stockSnapshot}
-            onGoToChecklist={() => window.showToast?.("Checklist está no módulo Financeiro", { tone: "info", ttl: 3500 })}
-            onRequestClose={(p) => setConfirmClosePeriod({ period: p })}
+            onGoToChecklist={() => { window.location.hash = "#/financeiro"; }}
             onRequestReopen={(p) => setConfirmReopenPeriod({ period: p })}
             onSelectPeriod={setPeriod}
           />
@@ -830,50 +870,15 @@ function Dre() {
   );
 }
 
-function DreTabs({ tab, setTab, closedPeriods, period }) {
-  const closed = isPeriodClosed(closedPeriods, period);
-  const tabs = [
-    { id: "dre",        label: "DRE" },
-    { id: "fechamento", label: "Fechamento", badge: closed ? "fechado" : null },
-  ];
-  return (
-    <div style={{ display: "flex", gap: 0, marginTop: 16, borderBottom: "1px solid var(--line)" }}>
-      {tabs.map(({ id, label, badge }) => {
-        const active = tab === id;
-        return (
-          <button key={id} onClick={() => setTab(id)} style={{
-            background: "transparent", border: "none",
-            padding: "10px 14px", fontSize: 12.5,
-            color: active ? "var(--fg-0)" : "var(--fg-2)",
-            fontWeight: active ? 500 : 400, letterSpacing: "-0.005em",
-            borderBottom: `2px solid ${active ? "var(--accent-bright)" : "transparent"}`,
-            marginBottom: -1, display: "inline-flex", alignItems: "center", gap: 8,
-          }}>
-            {label}
-            {badge && (
-              <span style={{
-                fontFamily: "var(--mono)", fontSize: 10, padding: "1px 6px",
-                borderRadius: 99, letterSpacing: "0.04em",
-                background: "var(--accent-soft)", color: "var(--ok)",
-                border: "1px solid var(--accent-line)",
-                display: "inline-flex", alignItems: "center", gap: 4,
-              }}><I.Lock size={9} />{badge}</span>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 // ---------- DRE ----------
-function DREView({ entries, categories, subcategories, period, stockSnapshot = { initial: 0, final: 0 }, revenueEntries = [], source = "mock", onViewSub }) {
+function DREView({ entries, categories, subcategories, period, stockSnapshot = { initial: 0, final: 0 }, revenueEntries = [], source = "mock", onViewSub, prevSummary = null, prevLabel = null, closing = null }) {
   const fmt = window.fmt;
   const fmtDate = window.fmtDate;
   const summary = computeDreSummary({ entries, categories, subcategories, period, stockSnapshot, revenueEntries, source });
   const { byCat, receita, receitaLiq, lucroBruto, lucroLiq, ei, ef, comprasTotal, cmvReal } = summary;
+  const pv = prevSummary;
 
-  const pct = (v) => receita > 0 ? ((v / receita) * 100).toFixed(1) + "%" : "—";
+  const pct = (v) => receita > 0 ? ((v / receita) * 100).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + "%" : "—";
 
   const sorted = [...categories].sort((a, b) => a.order - b.order);
   const aboveLucroBruto  = sorted.filter((c) => ["revenue", "deduction", "cogs"].includes(c.kind));
@@ -896,60 +901,20 @@ function DREView({ entries, categories, subcategories, period, stockSnapshot = {
         .reduce((s, e) => s + (Number(e.value) || 0), 0))
     : 0;
 
+  const prevShort = prevLabel ? prevLabel.split(" ")[0].slice(0, 3).toLowerCase() : "ant.";
+  const th = { fontSize: 12, color: "var(--fg-3)", fontWeight: 400, textAlign: "right", padding: "8px 16px", background: "transparent", textTransform: "none", letterSpacing: 0, fontFamily: "inherit" };
+
   return (
-    <div style={{ padding: "20px 28px 32px", display: "flex", flexDirection: "column", gap: 16 }} className="stagger">
-      <div className="card" style={{ borderColor: "var(--accent-line)", background: "linear-gradient(180deg, rgba(45,140,102,0.05), transparent 70%)" }}>
-        <div className="card-body" style={{ display: "grid", gridTemplateColumns: "1.6fr 1fr 1fr 1fr 1fr", gap: 20, alignItems: "center" }}>
-          <div>
-            <div className="h-eyebrow" style={{ marginBottom: 6 }}>CMV Real · método contábil</div>
-            <div style={{ fontFamily: "var(--mono)", fontSize: 13, color: "var(--fg-1)", letterSpacing: "-0.005em" }}>
-              {ei > 0
-                ? <>Estoque inicial <span style={{ color: "var(--fg-3)" }}>+</span> Compras <span style={{ color: "var(--fg-3)" }}>−</span> Estoque final</>
-                : <>Compras <span style={{ color: "var(--fg-3)" }}>(sem inventário inicial)</span></>}
-            </div>
-          </div>
-          <DreStat label={`EI${stockSnapshot.initialAt ? ` · ${fmtDate(eiDate)}` : ""}`} value={fmt(ei)} />
-          <DreStat label="(+) Compras" value={fmt(comprasTotal)} />
-          {ei > 0 && (
-            <DreStat label={`EF${stockSnapshot.finalAt ? ` · ${fmtDate(efDate)}` : ""}`} value={fmt(ef)} />
-          )}
-          <DreStat label="= CMV real" value={fmt(cmvReal)} accent sub={receita ? `${((cmvReal / receita) * 100).toFixed(1)}% da receita` : ""} />
-        </div>
-      </div>
-
-      {repassesMes > 0 && (
-        <div className="card">
-          <div className="card-body" style={{ display: "grid", gridTemplateColumns: "1.6fr 1fr", gap: 20, alignItems: "center" }}>
-            <div>
-              <div className="h-eyebrow" style={{ marginBottom: 6 }}>Rede de suprimentos · visão gerencial</div>
-              <div style={{ fontSize: 12.5, color: "var(--fg-2)", lineHeight: 1.5 }}>
-                Valor repassado (a custo) às unidades da rede no mês. Não é receita — já está
-                abatido das Compras acima, então o CMV real mede só o consumo próprio.
-              </div>
-            </div>
-            <DreStat label="Repasses à rede no mês" value={fmt(repassesMes)} />
-          </div>
-        </div>
-      )}
-
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h3 className="card-title">DRE · {period.replace("-", "/")}</h3>
-            <span className="card-sub" style={{ display: "block", marginTop: 4 }}>Por data de competência · {entries.length} lançamentos · estrutura editável</span>
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <span className="badge" data-tone="ok">Receita {fmt(receita)}</span>
-            <span className="badge" data-tone={lucroLiq > 0 ? "ok" : "crit"}>Lucro líq. {fmt(lucroLiq)}</span>
-          </div>
-        </div>
-        <table className="table">
+    <div className="rv-grid-2" style={{ padding: "20px 32px 28px", display: "grid", gridTemplateColumns: "minmax(0,1.6fr) minmax(0,1fr)", gap: 16, alignItems: "start" }}>
+      <CkCard flush title={`DRE · ${period.replace("-", "/")}`}
+        sub={`Competência · ${entries.length} lançamentos${pv ? ` · comparado a ${prevLabel}` : ""} · clique numa linha para abrir`}>
+        <table className="table dre-table" style={{ borderTop: "1px solid var(--line)" }}>
           <thead>
             <tr>
-              <th style={{ width: "44%" }}>Conta</th>
-              <th className="num">Valor</th>
-              <th className="num">% receita</th>
-              <th>Composição</th>
+              <th style={{ ...th, textAlign: "left", width: "48%" }}>Linha</th>
+              <th style={th}>Valor</th>
+              <th style={th}>% receita</th>
+              <th style={th}>vs {prevShort}</th>
             </tr>
           </thead>
           <tbody>
@@ -964,6 +929,8 @@ function DREView({ entries, categories, subcategories, period, stockSnapshot = {
                 <DreRow key={c.id}
                   label={`${sign === "−" ? "(−) " : ""}${c.name}`}
                   value={byCat[c.id]?.total || 0}
+                  prev={pv ? (pv.byCat[c.id]?.total || 0) : null}
+                  cost={c.kind !== "revenue"}
                   pct={pct(byCat[c.id]?.total || 0)}
                   sign={sign}
                   strong={c.kind === "revenue"}
@@ -974,13 +941,15 @@ function DREView({ entries, categories, subcategories, period, stockSnapshot = {
                 />
               );
             })}
-            <DreSub label="= Receita líquida" value={receitaLiq} pct={pct(receitaLiq)} />
-            <DreSub label="= Lucro bruto" value={lucroBruto} pct={pct(lucroBruto)} tone={lucroBruto > 0 ? "ok" : "crit"} />
+            <DreSub label="= Receita líquida" value={receitaLiq} prev={pv?.receitaLiq} pct={pct(receitaLiq)} />
+            <DreSub label="= Lucro bruto" value={lucroBruto} prev={pv?.lucroBruto} pct={pct(lucroBruto)} tone={lucroBruto > 0 ? "ok" : "crit"} />
 
             {belowLucroBruto.map((c) => (
               <DreRow key={c.id}
                 label={`(−) ${c.name}`}
                 value={byCat[c.id]?.total || 0}
+                prev={pv ? (pv.byCat[c.id]?.total || 0) : null}
+                cost
                 pct={pct(byCat[c.id]?.total || 0)}
                 sign="−"
                 byCat={byCat[c.id]?.bySub || {}}
@@ -989,15 +958,105 @@ function DREView({ entries, categories, subcategories, period, stockSnapshot = {
               />
             ))}
 
-            <DreSub label="= Lucro líquido" value={lucroLiq} pct={pct(lucroLiq)} tone={lucroLiq > 0 ? "ok" : "crit"} bold />
+            <DreSub label="= Lucro líquido" value={lucroLiq} prev={pv?.lucroLiq} pct={pct(lucroLiq)} tone={lucroLiq > 0 ? "ok" : "crit"} bold />
           </tbody>
         </table>
-        <div style={{ padding: "12px 16px", borderTop: "1px solid var(--line-soft)", fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.04em" }}>
-          * EF projetado · finalize o inventário do mês em <a href="#" style={{ color: "var(--accent-bright)", textDecoration: "none" }}>Estoque → Inventário</a>.
+        <div style={{ padding: "10px 16px", borderTop: "1px solid var(--line-soft)", fontSize: 12, color: "var(--fg-3)" }}>
+          EF projetado até o inventário do mês ser finalizado em Estoque › Inventário.
         </div>
+      </CkCard>
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
+        {closing && <DreClosingCard closing={closing} />}
+
+        <CkCard bodyStyle={{ padding: "16px 20px", gap: 4 }}>
+          <h2 style={{ margin: 0, fontSize: 12.5, fontWeight: 500, color: "var(--fg-3)" }}>Lucro líquido · {period.replace("-", "/")}</h2>
+          <span style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
+            <span className="tnum" style={{ fontSize: 28, fontWeight: 600, letterSpacing: "-0.03em", color: lucroLiq >= 0 ? "var(--fg-0)" : "var(--crit)" }}>{fmt(lucroLiq)}</span>
+            {receita > 0 && <span className="tnum" style={{ fontSize: 13, fontWeight: 600, color: lucroLiq >= 0 ? "var(--ok)" : "var(--crit)" }}>{pct(lucroLiq)} da receita</span>}
+          </span>
+          {pv && <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)" }}>{prevLabel}: {fmt(pv.lucroLiq)}</span>}
+        </CkCard>
+
+        <CkCard title="CMV real · método contábil" sub={ei > 0 ? "Estoque inicial + compras − estoque final" : "Compras (sem inventário inicial)"} bodyStyle={{ gap: 8, fontSize: 13 }}>
+          <div style={{ display: "flex", justifyContent: "space-between" }}><span style={{ color: "var(--fg-2)" }}>EI{stockSnapshot.initialAt ? ` · ${fmtDate(eiDate)}` : ""}</span><span className="tnum">{fmt(ei)}</span></div>
+          <div style={{ display: "flex", justifyContent: "space-between" }}><span style={{ color: "var(--fg-2)" }}>(+) Compras</span><span className="tnum">{fmt(comprasTotal)}</span></div>
+          {ei > 0 && <div style={{ display: "flex", justifyContent: "space-between" }}><span style={{ color: "var(--fg-2)" }}>(−) EF{stockSnapshot.finalAt ? ` · ${fmtDate(efDate)}` : ""}</span><span className="tnum">{fmt(ef)}</span></div>}
+          <div style={{ display: "flex", justifyContent: "space-between", paddingTop: 8, borderTop: "1px solid var(--line)" }}>
+            <strong style={{ fontWeight: 600 }}>= CMV real</strong>
+            <span className="tnum" style={{ fontWeight: 600 }}>{fmt(cmvReal)}{receita ? <span style={{ color: "var(--fg-3)", fontWeight: 400 }}> · {pct(cmvReal)}</span> : null}</span>
+          </div>
+        </CkCard>
+
+        {repassesMes > 0 && (
+          <CkCard title="Repasses à rede no mês" sub="Valor repassado (a custo) às unidades. Já abatido das compras: o CMV real mede só o consumo próprio.">
+            <span className="tnum" style={{ fontSize: 20, fontWeight: 600 }}>{fmt(repassesMes)}</span>
+          </CkCard>
+        )}
       </div>
     </div>
   );
+}
+
+// Cartão lateral · impeditivos do fechamento (itens obrigatórios das contas do mês).
+function DreClosingCard({ closing }) {
+  const { required, pendReq, jaFechado, label, onClose, onReopen, onGoClosing } = closing;
+  const done = required.length - pendReq.length;
+  const w = required.length ? done / required.length * 100 : 100;
+  const list = [...pendReq, ...required.filter((c) => c.status === "filled")].slice(0, 6);
+  const [busy, setBusy] = useState(false);
+  const act = (fn) => { if (busy) return; setBusy(true); try { fn(); } finally { setTimeout(() => setBusy(false), 600); } };
+  return (
+    <CkCard title={`Fechamento · ${label}`} right={<span className="tnum" style={{ fontSize: 12.5, fontWeight: 600, color: "var(--fg-2)", flexShrink: 0 }}>{jaFechado ? "fechado" : `${done} de ${required.length}`}</span>} bodyStyle={{ gap: 12 }}>
+      <span style={{ height: 8, background: "var(--bg-3)", borderRadius: 4, overflow: "hidden" }}>
+        <span style={{ display: "block", height: "100%", width: `${jaFechado ? 100 : w}%`, background: "var(--ok)", borderRadius: 4 }} />
+      </span>
+      {required.length === 0 && <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Nenhuma conta obrigatória no checklist deste mês.</span>}
+      <div>
+        {list.map((c) => {
+          const on = c.status === "filled";
+          return (
+            <div key={c.id} style={{ display: "flex", alignItems: "flex-start", gap: 12, padding: "8px 2px" }}>
+              <span aria-hidden="true" style={{ flex: "none", marginTop: 1, width: 20, height: 20, borderRadius: 6, border: `1.5px solid ${on ? "var(--ok)" : "var(--line-strong)"}`, background: on ? "var(--ok)" : "transparent", display: "grid", placeItems: "center", color: "#fff" }}>
+                {on && <I.Check size={12} />}
+              </span>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 13.5, fontWeight: 500, color: on ? "var(--fg-2)" : "var(--fg-0)" }}>{c.label}</span>
+                <span style={{ fontSize: 12, color: "var(--fg-3)" }}>{on ? `lançado · ${window.fmt(c.actual || 0)}` : c.due ? `vence dia ${c.due}` : "sem lançamento"}</span>
+              </span>
+            </div>
+          );
+        })}
+        {required.length > list.length && (
+          <button type="button" onClick={onGoClosing} style={{ background: "none", border: 0, padding: "4px 2px", fontSize: 12.5, color: "var(--accent-bright)", cursor: "pointer", fontFamily: "inherit" }}>
+            Ver todos os {required.length} itens
+          </button>
+        )}
+      </div>
+      {jaFechado ? (
+        <button className="btn" onClick={() => act(onReopen)} disabled={busy} style={{ height: 40, borderRadius: 10, justifyContent: "center", color: "var(--warn)" }}>
+          {busy ? "Carregando…" : "Reabrir mês"}
+        </button>
+      ) : (
+        <button className="btn" data-variant="primary" onClick={() => act(pendReq.length ? onGoClosing : onClose)} disabled={busy} style={{ height: 40, borderRadius: 10, justifyContent: "center" }}>
+          {busy ? "Carregando…" : pendReq.length ? `Faltam ${pendReq.length} para fechar` : `Fechar ${label.split(" ")[0].toLowerCase()}`}
+        </button>
+      )}
+      <p style={{ margin: 0, fontSize: 12, color: "var(--fg-3)" }}>Fechar marca o mês como conferido. Dá para reabrir depois para corrigir lançamentos.</p>
+    </CkCard>
+  );
+}
+
+// Coluna "vs mês anterior" · variação do valor; custo que sobe é ruim.
+function DreDelta({ value, prev, cost }) {
+  if (prev == null) return <span style={{ color: "var(--fg-4)" }}>—</span>;
+  const a = Math.abs(value), b = Math.abs(prev);
+  if (b < 0.005) return <span style={{ color: "var(--fg-4)" }}>{a < 0.005 ? "—" : "novo"}</span>;
+  // Custo compara em módulo; resultado (pode ser negativo) compara com sinal.
+  const d = cost ? (a / b - 1) * 100 : (value - prev) / b * 100;
+  const good = cost ? d <= 0 : d >= 0;
+  const c = Math.abs(d) < 0.5 ? "var(--fg-3)" : good ? "var(--ok)" : "var(--crit)";
+  return <span style={{ fontSize: 12.5, fontWeight: 500, color: c }}>{ckDeltaText(d)}</span>;
 }
 
 function DreStat({ label, value, accent, sub }) {
@@ -1010,7 +1069,7 @@ function DreStat({ label, value, accent, sub }) {
   );
 }
 
-function DreRow({ label, value, pct, sign, byCat, subcategories, strong, faded, note, onViewSub }) {
+function DreRow({ label, value, prev, cost, pct, sign, byCat, subcategories, strong, faded, note, onViewSub }) {
   const fmt = window.fmt;
   const [open, setOpen] = useState(false);
   const subs = byCat ? Object.entries(byCat).filter(([id, v]) => {
@@ -1028,12 +1087,12 @@ function DreRow({ label, value, pct, sign, byCat, subcategories, strong, faded, 
             {hasDetail && <I.Chevron size={11} style={{ transform: open ? "none" : "rotate(-90deg)", transition: "transform 120ms", color: "var(--fg-3)" }} />}
             {!hasDetail && <span style={{ width: 11 }} />}
             {label}
-            {note && <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em", marginLeft: 6 }}>{note}</span>}
+            {note && <span style={{ fontSize: 11.5, color: "var(--fg-3)", marginLeft: 6 }}>{note}</span>}
           </span>
         </td>
         <td className="num">{display}</td>
         <td className="num" style={{ color: "var(--fg-3)" }}>{pct}</td>
-        <td className="dim" style={{ fontSize: 11.5 }}>{subs.length} {subs.length === 1 ? "subcategoria" : "subcategorias"}</td>
+        <td className="num"><DreDelta value={value} prev={prev} cost={cost} /></td>
       </tr>
       {open && subs.map(([subId, val]) => {
         const sub = subcategories.find((s) => s.id === subId);
@@ -1065,15 +1124,13 @@ function DreRow({ label, value, pct, sign, byCat, subcategories, strong, faded, 
               {val < 0 ? "+" : ""}{fmt(Math.abs(val))}
             </td>
             <td className="num" style={{ color: "var(--fg-3)" }}>{Math.abs(sharePct).toFixed(1)}%</td>
-            <td className="dim" style={{ fontSize: 11 }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                <span style={{ display: "inline-block", width: 100, height: 3, background: "var(--bg-3)", borderRadius: 1, overflow: "hidden" }}>
+            <td className="dim num" style={{ fontSize: 11 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}>
+                <span style={{ display: "inline-block", width: 60, height: 3, background: "var(--bg-3)", borderRadius: 1, overflow: "hidden" }}>
                   <span style={{ display: "block", width: `${Math.min(100, Math.abs(sharePct))}%`, height: "100%", background: sub.color }} />
                 </span>
                 {canView && (
-                  <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--accent-bright)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
-                    editar →
-                  </span>
+                  <span style={{ fontSize: 11.5, color: "var(--accent-bright)" }}>editar</span>
                 )}
               </span>
             </td>
@@ -1084,7 +1141,7 @@ function DreRow({ label, value, pct, sign, byCat, subcategories, strong, faded, 
   );
 }
 
-function DreSub({ label, value, pct, tone, bold }) {
+function DreSub({ label, value, prev, pct, tone, bold }) {
   const fmt = window.fmt;
   const color = tone === "ok" ? "var(--ok)" : tone === "crit" ? "var(--crit)" : "var(--fg-0)";
   return (
@@ -1097,7 +1154,7 @@ function DreSub({ label, value, pct, tone, bold }) {
       </td>
       <td className="num" style={{ borderTop: "1px solid var(--line-strong)", borderBottom: "1px solid var(--line-strong)", fontSize: bold ? 15 : 13, color, fontWeight: 500 }}>{fmt(value)}</td>
       <td className="num" style={{ borderTop: "1px solid var(--line-strong)", borderBottom: "1px solid var(--line-strong)", color: "var(--fg-2)" }}>{pct}</td>
-      <td style={{ borderTop: "1px solid var(--line-strong)", borderBottom: "1px solid var(--line-strong)" }} />
+      <td className="num" style={{ borderTop: "1px solid var(--line-strong)", borderBottom: "1px solid var(--line-strong)" }}><DreDelta value={value} prev={prev} /></td>
     </tr>
   );
 }
@@ -1106,7 +1163,7 @@ function DreSub({ label, value, pct, tone, bold }) {
 function ClosingView({
   period, categories, subcategories, checklistForPeriod, closedPeriods,
   tenantId, source, entries, revenueEntries, stockSnapshot,
-  onGoToChecklist, onRequestClose, onRequestReopen, onSelectPeriod,
+  onGoToChecklist, onRequestReopen, onSelectPeriod,
 }) {
   const [year, setYear] = useState(period.slice(0, 4));
   const [yearData, setYearData] = useState({});
@@ -1122,12 +1179,7 @@ function ClosingView({
     return () => { cancelled = true; };
   }, [year, tenantId, categories, subcategories, source]);
 
-  const required   = checklistForPeriod.filter((c) => c.required);
-  const pendentes  = required.filter((c) => c.status !== "filled");
-  const opcionaisPend = checklistForPeriod.filter((c) => !c.required && c.status !== "filled");
-  const podeFechar = pendentes.length === 0;
   const jaFechado  = isPeriodClosed(closedPeriods, period);
-  const closedItem = (closedPeriods || []).find((c) => c.period === period);
 
   const yearsAvailable = useMemo(() => {
     const now = new Date().getFullYear();
@@ -1136,241 +1188,129 @@ function ClosingView({
     return Array.from(set).filter((y) => Number.isFinite(y)).sort((a, b) => b - a);
   }, [closedPeriods, period]);
 
-  return (
-    <div style={{ padding: "20px 28px 32px", display: "flex", flexDirection: "column", gap: 20 }} className="stagger">
-      <ClosingValidationCard
-        period={period}
-        required={required}
-        pendentes={pendentes}
-        opcionaisPend={opcionaisPend}
-        podeFechar={podeFechar}
-        jaFechado={jaFechado}
-        closedItem={closedItem}
-        subcategories={subcategories}
-        onGoToChecklist={onGoToChecklist}
-        onRequestClose={() => onRequestClose(period)}
-        onRequestReopen={() => onRequestReopen(period)}
-      />
+  const data = dreClosingData({ checklistForPeriod, closedPeriods, yearData, year, period });
+  const [f0, setF0] = useState("all");
+  const impRows = data.imp.filter((r) => f0 === "all" || r.f === f0);
+  const monthName = MONTH_NAMES_PT_DRE[Number(period.slice(5, 7)) - 1].toLowerCase();
 
-      {closedPeriods && closedPeriods.length > 0 && (
-        <ClosedPeriodsList
+  return (
+    <div style={{ paddingBottom: 32 }}>
+      <CkKpiRow items={data.kpis} />
+      <CkTableCard
+        title={`Impeditivos de ${monthName}`}
+        sub={jaFechado ? "Mês fechado · reabra para corrigir lançamentos retroativos" : "O mês só fecha quando todos estiverem resolvidos"}
+        right={<CkSeg value={f0} onChange={setF0} options={[
+          { id: "all", label: "Todos", count: data.imp.length },
+          { id: "open", label: "Pendentes", count: data.imp.filter((r) => r.f === "open").length },
+          { id: "ok", label: "Resolvidos", count: data.imp.filter((r) => r.f === "ok").length },
+        ]} />}
+        cols="minmax(0,2fr) minmax(0,1.2fr) 130px 120px"
+        head={[{ label: "Etapa" }, { label: "Onde resolver" }, { label: "Situação" }, { label: "" }]}
+        empty={data.imp.length ? "Nada encontrado." : "Nenhum impeditivo marcado no checklist do Financeiro."}
+        rows={impRows.map((r) => ({
+          key: r.id,
+          bg: r.late ? "var(--crit-soft)" : undefined,
+          cells: [
+            <CkCell2 main={r.label} sub={r.sub} strong />,
+            <span style={{ color: "var(--fg-2)" }}>Financeiro › Contas do mês</span>,
+            <CkPill tone={r.f === "ok" ? "ok" : "crit"}>{r.f === "ok" ? "Resolvido" : "Impeditivo"}</CkPill>,
+            <span style={{ display: "flex", justifyContent: "flex-end" }}>
+              {r.f === "open" && <button className="btn" data-size="sm" onClick={onGoToChecklist}>Resolver</button>}
+            </span>,
+          ],
+        }))}
+      />
+      <CkTableCard
+        title={`Comparativo anual · ${year}`}
+        sub="Só meses fechados entram no acumulado"
+        right={<select className="select" aria-label="Ano" value={year} onChange={(e) => setYear(e.target.value)} style={{ width: 100 }}>
+          {yearsAvailable.map((y) => <option key={y} value={String(y)}>{y}</option>)}
+        </select>}
+        cols="minmax(0,1.1fr) 1fr 90px 1fr minmax(0,1.2fr) 110px 110px"
+        head={[{ label: "Mês" }, { label: "Receita", align: "right" }, { label: "CMV", align: "right" }, { label: "Lucro líquido", align: "right" }, { label: "Margem" }, { label: "Situação" }, { label: "" }]}
+        empty={loading ? "Carregando dados do ano…" : "Nenhum mês com dados neste ano."}
+        rows={loading ? [] : data.months.map((m) => {
+          const dim = m.closed ? "var(--fg-0)" : "var(--fg-3)";
+          const pct = m.receita > 0 ? (m.lucroLiq / m.receita) * 100 : null;
+          return {
+            key: m.period,
+            bg: m.period === period ? "var(--accent-soft)" : undefined,
+            cells: [
+              <button type="button" onClick={() => onSelectPeriod?.(m.period)} title="Abrir este mês" style={{ background: "none", border: 0, padding: 0, cursor: "pointer", color: "var(--fg-0)", fontWeight: 600, fontSize: 13.5 }}>{m.name}</button>,
+              <span className="tnum" style={{ display: "block", textAlign: "right", color: dim }}>{m.receita ? window.fmtShort(m.receita) : "—"}</span>,
+              <span className="tnum" style={{ display: "block", textAlign: "right", color: dim }}>{m.receita > 0 ? `${((m.cogs / m.receita) * 100).toFixed(1).replace(".", ",")}%` : "—"}</span>,
+              <span className="tnum" style={{ display: "block", textAlign: "right", color: m.lucroLiq < 0 ? "var(--crit)" : dim, fontWeight: 600 }}>{m.receita || m.lucroLiq ? (m.lucroLiq < 0 ? "−" : "") + window.fmtShort(Math.abs(m.lucroLiq)) : "—"}</span>,
+              pct == null ? <span style={{ color: "var(--fg-3)" }}>—</span> : <CkShare pct={Math.max(0, Math.min(100, pct * 5))} color={pct < 0 ? "var(--crit)" : pct < 15 ? "var(--warn)" : "var(--ok)"} label={`${pct.toFixed(1).replace(".", ",")}%`} />,
+              <CkPill tone={m.closed ? "ok" : "warn"}>{m.closed ? "Fechado" : "Aberto"}</CkPill>,
+              <span style={{ display: "flex", justifyContent: "flex-end" }}>
+                {m.closed && <button className="btn" data-size="sm" data-variant="ghost" style={{ color: "var(--warn)" }} onClick={() => onRequestReopen(m.period)}>Reabrir</button>}
+              </span>,
+            ],
+          };
+        })}
+      />
+      <div style={{ padding: "16px 32px 0" }}>
+        <YearComparisonCard
+          year={year}
+          yearsAvailable={yearsAvailable}
+          onYearChange={setYear}
+          yearData={yearData}
+          loading={loading}
+          categories={categories}
+          subcategories={subcategories}
           closedPeriods={closedPeriods}
           currentPeriod={period}
-          onSelectPeriod={onSelectPeriod}
-          onRequestReopen={onRequestReopen}
+          collapsed={collapsed}
+          onToggleCollapse={(catId) => setCollapsed((c) => ({ ...c, [catId]: !c[catId] }))}
         />
-      )}
-
-      <YearComparisonCard
-        year={year}
-        yearsAvailable={yearsAvailable}
-        onYearChange={setYear}
-        yearData={yearData}
-        loading={loading}
-        categories={categories}
-        subcategories={subcategories}
-        closedPeriods={closedPeriods}
-        currentPeriod={period}
-        collapsed={collapsed}
-        onToggleCollapse={(catId) => setCollapsed((c) => ({ ...c, [catId]: !c[catId] }))}
-      />
-    </div>
-  );
-}
-
-function ClosingValidationCard({ period, required, pendentes, opcionaisPend, podeFechar, jaFechado, closedItem, subcategories, onGoToChecklist, onRequestClose, onRequestReopen }) {
-  const fmt = window.fmt;
-  const fmtDate = window.fmtDate;
-  const findSubcategory = window.findSubcategory;
-  const getChecklistUrgency = window.getChecklistUrgency;
-
-  const totalRequired = required.length;
-  const filledRequired = totalRequired - pendentes.length;
-  const progress = totalRequired > 0 ? (filledRequired / totalRequired) * 100 : 100;
-
-  const tone = jaFechado ? "closed" : podeFechar ? "ready" : "blocked";
-  const themes = {
-    closed:  { bg: "linear-gradient(180deg, rgba(45,140,102,0.10), transparent 80%)", border: "var(--accent-line)", label: "Mês fechado", labelColor: "var(--ok)", iconBg: "var(--accent-soft)" },
-    ready:   { bg: "linear-gradient(180deg, rgba(45,140,102,0.06), transparent 80%)", border: "var(--accent-line)", label: "Pronto para fechar", labelColor: "var(--ok)", iconBg: "var(--accent-soft)" },
-    blocked: { bg: "linear-gradient(180deg, rgba(176,69,69,0.06), transparent 80%)", border: "var(--crit-line)", label: `${pendentes.length} impeditivo(s) pendente(s)`, labelColor: "var(--crit)", iconBg: "var(--crit-soft)" },
-  };
-  const theme = themes[tone];
-
-  return (
-    <div className="card" style={{ borderColor: theme.border, background: theme.bg }}>
-      <div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16 }}>
-          <div style={{ display: "flex", gap: 14, alignItems: "flex-start", flex: 1, minWidth: 0 }}>
-            <div style={{
-              width: 36, height: 36, borderRadius: 6, background: theme.iconBg,
-              border: `1px solid ${theme.border}`,
-              display: "grid", placeItems: "center", flexShrink: 0,
-            }}>
-              {jaFechado ? <I.Lock size={16} style={{ color: theme.labelColor }} />
-                : podeFechar ? <I.Check size={16} style={{ color: theme.labelColor }} />
-                : <I.AlertTriangle size={16} style={{ color: theme.labelColor }} />}
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="h-eyebrow" style={{ marginBottom: 4 }}>
-                Fechamento · {period.replace("-", "/")}
-              </div>
-              <div style={{ fontSize: 16, fontWeight: 500, color: theme.labelColor, letterSpacing: "-0.01em", marginBottom: 4 }}>
-                {theme.label}
-              </div>
-              <div style={{ fontSize: 12, color: "var(--fg-2)" }}>
-                {jaFechado
-                  ? <>Mês formalmente fechado{closedItem?.closed_at ? <> em {fmtDate(window.spDay(closedItem.closed_at))}</> : null}. Reabra para corrigir lançamentos retroativos.</>
-                  : podeFechar
-                    ? <>Todos os {totalRequired} impeditivos do checklist estão preenchidos. Você pode marcar o mês como fechado.</>
-                    : <>O fechamento está bloqueado até que todos os impeditivos do checklist sejam preenchidos. O checklist está no módulo <strong style={{ color: "var(--fg-0)" }}>Financeiro</strong>.</>}
-              </div>
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-            {jaFechado ? (
-              <button className="btn" data-variant="ghost" data-size="sm" onClick={onRequestReopen} style={{ color: "var(--warn)" }}>
-                <I.Edit size={11} />Reabrir mês
-              </button>
-            ) : podeFechar ? (
-              <button className="btn" data-variant="primary" data-size="sm" onClick={onRequestClose}>
-                <I.Lock size={11} />Fechar mês
-              </button>
-            ) : (
-              <button className="btn" data-size="sm" onClick={onGoToChecklist}>
-                Ir ao checklist <I.Chevron size={10} style={{ transform: "rotate(-90deg)" }} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-            <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
-              Impeditivos · {filledRequired}/{totalRequired} preenchidos
-            </span>
-            {opcionaisPend.length > 0 && (
-              <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em" }}>
-                + {opcionaisPend.length} opcional(is) pendente(s) — não bloqueiam
-              </span>
-            )}
-          </div>
-          <div style={{ height: 4, background: "var(--bg-3)", borderRadius: 2, overflow: "hidden" }}>
-            <div style={{
-              height: "100%", width: `${progress}%`,
-              background: podeFechar ? "var(--ok)" : "var(--crit)",
-              transition: "width 240ms ease-out",
-            }} />
-          </div>
-        </div>
-
-        {pendentes.length > 0 && (
-          <div style={{ background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 4, overflow: "hidden" }}>
-            <div style={{ padding: "10px 14px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", gap: 8 }}>
-              <I.AlertTriangle size={12} style={{ color: "var(--crit)" }} />
-              <span style={{ fontSize: 12.5, color: "var(--fg-0)", fontWeight: 500 }}>
-                {pendentes.length} {pendentes.length === 1 ? "impeditivo pendente" : "impeditivos pendentes"}
-              </span>
-              <span style={{ fontSize: 11, color: "var(--fg-3)" }}>· precisam ser preenchidos para liberar o fechamento</span>
-            </div>
-            <table className="table" style={{ margin: 0 }}>
-              <thead>
-                <tr>
-                  <th style={{ width: 32 }}></th>
-                  <th>Item</th>
-                  <th>Subcategoria</th>
-                  <th>Vencimento</th>
-                  <th>Responsável</th>
-                  <th className="num">Esperado</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pendentes.map((c) => {
-                  const sub = findSubcategory(subcategories, c.cat);
-                  const urg = getChecklistUrgency(c, period);
-                  const t = urg.level === "overdue" ? "crit" : urg.level === "soon" ? "warn" : "info";
-                  const lbl = urg.level === "overdue" ? "Vencido"
-                    : c.status === "estimated" ? "Estimado" : "Pendente";
-                  return (
-                    <tr key={c.id} style={{ cursor: "pointer" }} onClick={onGoToChecklist}>
-                      <td>
-                        <span style={{
-                          display: "inline-block", width: 14, height: 14, borderRadius: 3,
-                          border: "1.5px solid var(--crit)", background: "transparent",
-                        }} />
-                      </td>
-                      <td className="row-strong">{c.label}</td>
-                      <td className="dim">
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                          <span style={{ width: 4, height: 4, borderRadius: 50, background: sub?.color || "#888" }} />
-                          {sub?.name || "—"}
-                        </span>
-                      </td>
-                      <td className="mono" style={{ fontSize: 11.5, color: urg.level === "overdue" ? "var(--crit)" : "var(--fg-2)" }}>
-                        {c.due ? `dia ${String(c.due).padStart(2, "0")}` : "—"}
-                        {urg.level !== "none" && urg.daysLeft != null && (
-                          <div style={{ fontFamily: "var(--mono)", fontSize: 10, marginTop: 2, letterSpacing: "0.04em", color: urg.level === "overdue" ? "var(--crit)" : "var(--warn)" }}>
-                            {urg.level === "overdue" ? `vencido há ${Math.abs(urg.daysLeft)}d` : urg.daysLeft === 0 ? "vence hoje" : `em ${urg.daysLeft}d`}
-                          </div>
-                        )}
-                      </td>
-                      <td className="dim" style={{ fontSize: 11.5 }}>{c.owner || "—"}</td>
-                      <td className="num" style={{ color: "var(--fg-2)" }}>{fmt(c.expected || 0)}</td>
-                      <td><span className="badge" data-tone={t}>{lbl}</span></td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
       </div>
     </div>
   );
 }
 
-function ClosedPeriodsList({ closedPeriods, currentPeriod, onSelectPeriod, onRequestReopen }) {
-  const fmtDate = window.fmtDate;
-  const sorted = [...closedPeriods].sort((a, b) => (b.period || "").localeCompare(a.period || ""));
-  return (
-    <div className="card">
-      <div className="card-header">
-        <div>
-          <h3 className="card-title">Meses fechados</h3>
-          <span className="card-sub" style={{ display: "block", marginTop: 4 }}>{sorted.length} {sorted.length === 1 ? "mês" : "meses"} formalmente fechados</span>
-        </div>
-      </div>
-      <div style={{ padding: 12, display: "flex", flexWrap: "wrap", gap: 8 }}>
-        {sorted.map((c) => {
-          const isCurrent = c.period === currentPeriod;
-          return (
-            <div key={c.period} style={{
-              display: "inline-flex", alignItems: "center", gap: 8,
-              padding: "6px 10px", borderRadius: 4,
-              background: isCurrent ? "var(--accent-soft)" : "var(--bg-2)",
-              border: `1px solid ${isCurrent ? "var(--accent-line)" : "var(--line)"}`,
-            }}>
-              <I.Lock size={10} style={{ color: "var(--ok)" }} />
-              <button type="button" onClick={() => onSelectPeriod?.(c.period)}
-                      title="Selecionar este período no header"
-                      style={{ background: "transparent", border: "none", color: "var(--fg-0)", fontSize: 12, fontWeight: 500, padding: 0, cursor: "pointer", letterSpacing: "-0.005em" }}>
-                {c.period.replace("-", "/")}
-              </button>
-              <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em" }}>
-                {c.closed_at ? fmtDate(window.spDay(c.closed_at)) : ""}
-              </span>
-              <button type="button" onClick={() => onRequestReopen?.(c.period)}
-                      title="Reabrir mês"
-                      className="btn" data-variant="ghost" data-size="sm"
-                      style={{ padding: "2px 6px", color: "var(--warn)" }}>
-                <I.Edit size={10} />
-              </button>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
+// Dados da aba Fechamento (desktop + celular): impeditivos do checklist do
+// mês + linha por mês do ano. Acumulado do ano só conta meses fechados.
+function dreClosingData({ checklistForPeriod, closedPeriods, yearData, year, period }) {
+  const required = (checklistForPeriod || []).filter((c) => c.required);
+  const urgOf = window.getChecklistUrgency;
+  const imp = required.map((c) => {
+    const ok = c.status === "filled";
+    const urg = !ok && urgOf ? urgOf(c, period) : null;
+    const late = urg?.level === "overdue";
+    const bits = [];
+    if (c.due) bits.push(`vence dia ${String(c.due).padStart(2, "0")}`);
+    if (late && urg.daysLeft != null) bits.push(`vencido há ${Math.abs(urg.daysLeft)}d`);
+    if (ok && c.actual != null) bits.push(`lançado ${window.fmt(c.actual)}`);
+    else if (c.expected) bits.push(`esperado ${window.fmt(c.expected)}`);
+    if (c.owner) bits.push(c.owner);
+    return { id: c.id, label: c.label, sub: bits.join(" · "), f: ok ? "ok" : "open", late };
+  });
+  const done = imp.filter((r) => r.f === "ok").length;
+
+  const now = new Date();
+  const lastM = Number(year) < now.getFullYear() ? 12 : Number(year) > now.getFullYear() ? 0 : now.getMonth() + 1;
+  const months = [];
+  for (let i = 0; i < 12; i++) {
+    const p = `${year}-${String(i + 1).padStart(2, "0")}`;
+    const closed = isPeriodClosed(closedPeriods, p);
+    const s = yearData?.[p];
+    if (i + 1 > lastM && !closed) continue;
+    months.push({ period: p, name: MONTH_NAMES_PT_DRE[i], closed, receita: s?.receita || 0, cogs: s?.cogs || 0, lucroLiq: s?.lucroLiq || 0 });
+  }
+  months.reverse();
+  const closedM = months.filter((m) => m.closed);
+  const recAno = closedM.reduce((a, m) => a + m.receita, 0);
+  const lucAno = closedM.reduce((a, m) => a + m.lucroLiq, 0);
+  const rangeTxt = closedM.length
+    ? `${closedM[closedM.length - 1].name.slice(0, 3).toLowerCase()} a ${closedM[0].name.slice(0, 3).toLowerCase()}`
+    : "nenhum mês fechado";
+  const kpis = [
+    { label: "Progresso", value: required.length ? `${done} de ${required.length}` : "—", sub: required.length ? "impeditivos resolvidos" : "sem impeditivos no checklist", tone: required.length && done < required.length ? "crit" : undefined },
+    { label: `Receita de ${year}`, value: window.fmtShort(recAno), sub: rangeTxt },
+    { label: `Lucro líquido de ${year}`, value: (lucAno < 0 ? "−" : "") + window.fmtShort(Math.abs(lucAno)), sub: recAno > 0 ? `${((lucAno / recAno) * 100).toFixed(1).replace(".", ",")}% da receita` : "só meses fechados", tone: lucAno < 0 ? "crit" : undefined },
+    { label: "Meses fechados", value: String(closedM.length), sub: rangeTxt },
+  ];
+  return { imp, done, total: required.length, months, kpis };
 }
 
 function YearComparisonCard({ year, yearsAvailable, onYearChange, yearData, loading, categories, subcategories, closedPeriods, currentPeriod, collapsed, onToggleCollapse }) {
@@ -1507,7 +1447,7 @@ function YearComparisonCard({ year, yearsAvailable, onYearChange, yearData, load
     <div className="card">
       <div className="card-header" style={{ alignItems: "center" }}>
         <div>
-          <h3 className="card-title">Comparativo anual da DRE · {year}</h3>
+          <h3 className="card-title">Comparativo por conta · {year}</h3>
           <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
             Apenas meses formalmente fechados exibem valores · meses em aberto aparecem como "—" para evitar comparação com dados parciais · clique numa categoria para recolher/expandir
           </span>
@@ -1972,6 +1912,8 @@ function NewSubcategoryRow({ categoryId, onCancel, onSave }) {
 }
 
 window.Dre = Dre;
+window.dreClosingData = dreClosingData;
+window.loadYearSummaries = loadYearSummaries;
 window.computeDreSummary = computeDreSummary; // reusado pela versão mobile (MobileDre)
 // DreStat é usado também pelo Checklist de fechamento do Financeiro (page-finance.jsx).
 window.DreStat = DreStat;

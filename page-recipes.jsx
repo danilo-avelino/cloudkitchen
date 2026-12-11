@@ -521,23 +521,19 @@ function Recipes({ scope }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div style={{ padding: "20px 28px 0", display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
-        <div>
-          <div className="h-eyebrow" style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 10 }}>
-            {items.length} {labelPlural} · {activeOpLabel} · {activeCatLabel}
-          </div>
-          <h1 className="h-title">Fichas técnicas</h1>
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn" data-size="sm" onClick={recomputeAllCosts} disabled={recomputing}
+      <CkPageHead
+        eyebrow={`${items.length} ${labelPlural} · ${activeOpLabel} · ${activeCatLabel}`}
+        title="Fichas técnicas"
+        actions={<>
+          <button className="btn" onClick={recomputeAllCosts} disabled={recomputing}
                   title="Recalcula custos: estoque → preparos → fichas técnicas">
             {recomputing ? "Recalculando…" : "↻ Recalcular custos"}
           </button>
-          <button className="btn" data-variant="primary" data-size="sm" onClick={() => setCreating(true)}>
+          <button className="btn" data-variant="primary" onClick={() => setCreating(true)}>
             <I.Plus size={13} />{isPrep ? "Novo preparo" : "Nova ficha"}
           </button>
-        </div>
-      </div>
+        </>}
+      />
 
       {/* Tab switcher: Fichas | Preparos */}
       <ModeTabs mode={mode} setMode={(m) => { setMode(m); setSelected(null); }}
@@ -545,7 +541,7 @@ function Recipes({ scope }) {
 
       {/* Filtros: Operação (chips) + Categoria (select) */}
       <div style={{
-        padding: "12px 28px 14px", display: "flex", alignItems: "center", gap: 12,
+        padding: "12px 32px 14px", display: "flex", alignItems: "center", gap: 12,
         borderBottom: "1px solid var(--line)", flexWrap: "wrap",
       }}>
         <span style={filterLabelStyle}>Operação</span>
@@ -553,7 +549,7 @@ function Recipes({ scope }) {
           <FilterChip active={filterOp === "all"} onClick={() => setFilterOp("all")}>Todas</FilterChip>
           {MOCK.OPERATIONS.filter((o) => o.id !== "all").map((o) => (
             <FilterChip key={o.id} active={filterOp === o.id} dotColor={o.color} onClick={() => setFilterOp(o.id)}>
-              {o.short}
+              {o.name}
             </FilterChip>
           ))}
         </div>
@@ -683,41 +679,18 @@ function Recipes({ scope }) {
 }
 
 const filterLabelStyle = {
-  fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)",
-  letterSpacing: "0.08em", textTransform: "uppercase",
+  fontSize: 12.5, color: "var(--fg-3)",
 };
 
 const capitalize = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 
 // ===== Tabs (Fichas | Preparos) =====
 function ModeTabs({ mode, setMode, counts }) {
-  const tabs = [
-    { id: "recipes",      label: "Fichas técnicas", count: counts.recipes },
-    { id: "preparations", label: "Preparos",        count: counts.preparations },
-  ];
   return (
-    <div style={{ display: "flex", gap: 0, padding: "0 28px", borderTop: "1px solid var(--line)", marginTop: 16 }}>
-      {tabs.map(({ id, label, count }) => {
-        const active = mode === id;
-        return (
-          <button key={id} onClick={() => setMode(id)} style={{
-            background: "transparent", border: "none",
-            padding: "12px 14px", fontSize: 13,
-            color: active ? "var(--fg-0)" : "var(--fg-2)",
-            fontWeight: active ? 500 : 400, letterSpacing: "-0.005em",
-            borderBottom: `2px solid ${active ? "var(--accent-bright)" : "transparent"}`,
-            marginBottom: -1, display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer",
-          }}>
-            {label}
-            <span style={{
-              fontFamily: "var(--mono)", fontSize: 10, padding: "1px 6px",
-              background: active ? "var(--bg-3)" : "transparent",
-              color: "var(--fg-3)", borderRadius: 8, letterSpacing: "0.04em",
-            }}>{count}</span>
-          </button>
-        );
-      })}
-    </div>
+    <CkTabs value={mode} onChange={setMode} tabs={[
+      { id: "recipes",      label: "Fichas técnicas", count: counts.recipes },
+      { id: "preparations", label: "Preparos",        count: counts.preparations },
+    ]} />
   );
 }
 
@@ -756,12 +729,12 @@ function ListRow({ item, mode, isActive, onSelect, menuOpen, onToggleMenu, onEdi
         {recipeCat && (
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span style={{ width: 4, height: 4, borderRadius: 50, background: recipeCat.color }} />
-            <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.04em", textTransform: "uppercase" }}>
+            <span style={{ fontSize: 12, color: "var(--fg-3)" }}>
               {recipeCat.label}
             </span>
           </div>
         )}
-        <div style={{ display: "flex", justifyContent: "space-between", fontFamily: "var(--mono)", fontSize: 11 }}>
+        <div className="tnum" style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
           {isPrep ? (
             <>
               <span style={{ color: "var(--fg-2)" }}>{item.yieldQty} {item.yieldUnit}</span>
@@ -1063,11 +1036,11 @@ function Editor({ item, mode, source, stockItems = [], availablePreparations, on
         <div style={{ flex: 1 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
             <span style={{ width: 8, height: 8, borderRadius: 50, background: op.color }} />
-            <span className="mono" style={{ fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>
+            <span style={{ fontSize: 13, color: "var(--fg-3)" }}>
               {op.name}{isPrep ? " · preparo" : ""}
             </span>
           </div>
-          <h2 style={{ margin: 0, fontSize: 28, fontWeight: 500, color: "var(--fg-0)", letterSpacing: "-0.025em" }}>{item.name}</h2>
+          <h2 style={{ margin: 0, fontSize: 28, fontWeight: 600, color: "var(--fg-0)", letterSpacing: "-0.025em" }}>{item.name}</h2>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           <button className="btn" data-size="sm" onClick={onEdit}>
@@ -1081,20 +1054,18 @@ function Editor({ item, mode, source, stockItems = [], availablePreparations, on
             <button className="btn" data-size="sm" onClick={() => notImplemented("Histórico de custo")}>Histórico de custo</button>
           )}
           {source === "db" ? (
-            <span className="mono" title="Insumos, custos e edições vão para o banco assim que você confirma."
+            <span title="Insumos, custos e edições vão para o banco assim que você confirma."
                   style={{
                     display: "inline-flex", alignItems: "center", gap: 5, alignSelf: "center",
-                    padding: "0 4px", fontSize: 10, letterSpacing: "0.08em",
-                    textTransform: "uppercase", color: "var(--ok)",
+                    padding: "0 4px", fontSize: 12, color: "var(--ok)",
                   }}>
               <I.Check size={11} />salvo automaticamente
             </span>
           ) : (
-            <span className="mono" title="Sem conexão com o banco — as alterações ficam só nesta sessão."
+            <span title="Sem conexão com o banco — as alterações ficam só nesta sessão."
                   style={{
                     display: "inline-flex", alignItems: "center", gap: 5, alignSelf: "center",
-                    padding: "0 4px", fontSize: 10, letterSpacing: "0.08em",
-                    textTransform: "uppercase", color: "var(--warn)",
+                    padding: "0 4px", fontSize: 12, color: "var(--warn)",
                   }}>
               <I.AlertTriangle size={11} />somente local
             </span>
@@ -1239,13 +1210,12 @@ function FilterChip({ active, dotColor, onClick, children }) {
   return (
     <button onClick={onClick} style={{
       display: "inline-flex", alignItems: "center", gap: 6,
-      padding: "5px 10px", fontSize: 11.5,
-      background: active ? "var(--bg-3)" : "var(--bg-2)",
-      border: `1px solid ${active ? "var(--line-strong)" : "var(--line)"}`,
-      color: active ? "var(--fg-0)" : "var(--fg-2)",
-      fontWeight: active ? 500 : 400,
-      borderRadius: 4, cursor: "pointer",
-      letterSpacing: "0.04em", fontFamily: "var(--mono)",
+      padding: "5px 12px", fontSize: 13,
+      background: active ? "var(--fg-0)" : "var(--bg-1)",
+      border: `1px solid ${active ? "var(--fg-0)" : "var(--line)"}`,
+      color: active ? "var(--bg-1)" : "var(--fg-2)",
+      fontWeight: 500,
+      borderRadius: 999, cursor: "pointer", fontFamily: "inherit",
     }}>
       {dotColor && <span style={{ width: 6, height: 6, borderRadius: 50, background: dotColor }} />}
       {children}
@@ -1429,7 +1399,7 @@ function RecipeModal({ mode, initial, defaultOp, defaultCat, onCancel, onSubmit 
               {opObj && (
                 <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
                   <span style={{ width: 8, height: 8, borderRadius: 50, background: opObj.color }} />
-                  <span className="mono" style={{ fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+                  <span className="tnum" style={{ fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.06em" }}>
                     {opObj.short} {opObj.iFood ? `· ${opObj.iFood}` : ""}
                   </span>
                 </div>
@@ -1486,7 +1456,7 @@ function RecipeModal({ mode, initial, defaultOp, defaultCat, onCancel, onSubmit 
           {isPrep ? (
             <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 128px", gap: 12 }}>
               <Field label="Rendimento" hint="Quantidade que esse preparo rende.">
-                <input className="input mono" inputMode="decimal" value={yieldQty}
+                <input className="input tnum" inputMode="decimal" value={yieldQty}
                        onChange={(e) => setYieldQty(e.target.value)} placeholder="1" required />
               </Field>
               <Field label="Unidade">
@@ -1513,7 +1483,7 @@ function RecipeModal({ mode, initial, defaultOp, defaultCat, onCancel, onSubmit 
                        onChange={(e) => setPrice(e.target.value)} placeholder="0,00" />
               </Field>
               <Field label="Rendimento" hint="Quantas porções/unidades esta ficha rende.">
-                <input className="input mono" inputMode="decimal" value={yieldQty}
+                <input className="input tnum" inputMode="decimal" value={yieldQty}
                        onChange={(e) => setYieldQty(e.target.value)} placeholder="1" />
               </Field>
               <Field label="Unidade">
@@ -1644,7 +1614,7 @@ function IngredientSearchCombo({ sources, sourceKey, name, onPick, onTypeName, a
             <>
               {stock.length > 0 && (
                 <>
-                  <div style={{ padding: "6px 12px", fontSize: 9.5, color: "var(--fg-3)", textTransform: "uppercase", letterSpacing: "0.08em", background: "var(--bg-2)" }}>
+                  <div style={{ padding: "6px 12px", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", background: "var(--bg-2)" }}>
                     Estoque
                   </div>
                   {stock.map((s) => (
@@ -1661,7 +1631,7 @@ function IngredientSearchCombo({ sources, sourceKey, name, onPick, onTypeName, a
               )}
               {preps.length > 0 && (
                 <>
-                  <div style={{ padding: "6px 12px", fontSize: 9.5, color: "var(--fg-3)", textTransform: "uppercase", letterSpacing: "0.08em", background: "var(--bg-2)" }}>
+                  <div style={{ padding: "6px 12px", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", background: "var(--bg-2)" }}>
                     Preparos
                   </div>
                   {preps.map((s) => (
@@ -1941,19 +1911,19 @@ function IngredientModal({ initial, stockItems, availablePreparations = [], excl
 
         <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 92px minmax(0,1fr)", gap: 12 }}>
           <FormRow label="Quantidade">
-            <input className="input mono" inputMode="decimal" value={qtyVal}
+            <input className="input tnum" inputMode="decimal" value={qtyVal}
                    onChange={(e) => setQtyVal(e.target.value)} placeholder="0,16" />
           </FormRow>
           <FormRow label="Unidade"
                    hint={measureUnits.length ? measureUnits.join(" / ") : (sourceKey ? "vem da origem" : null)}>
             {measureUnits.length > 0 ? (
-              <select className="select mono" value={unit} onChange={(e) => changeMeasure(e.target.value)}
+              <select className="select tnum" value={unit} onChange={(e) => changeMeasure(e.target.value)}
                       title="Medida usada nesta ficha · o custo é convertido junto">
                 {measureUnits.map((u) => <option key={u} value={u}>{u}</option>)}
               </select>
             ) : (
               <input
-                className="input mono"
+                className="input tnum"
                 value={unit}
                 onChange={(e) => setUnit(e.target.value)}
                 placeholder="kg"
@@ -1966,7 +1936,7 @@ function IngredientModal({ initial, stockItems, availablePreparations = [], excl
           <FormRow label="Custo unit. (R$)"
                    hint={converted ? `convertido · R$/${unit}` : (sourceKey ? "vem da origem" : "opcional")}>
             <input
-              className="input mono"
+              className="input tnum"
               inputMode="decimal"
               value={unitCost}
               onChange={(e) => { setUnitCost(e.target.value); setCostEdited(false); }}
@@ -1998,7 +1968,7 @@ function IngredientModal({ initial, stockItems, availablePreparations = [], excl
                    ? "qtd × custo unitário (vem da origem)"
                    : (costEdited ? "valor manual · não recalcula automaticamente" : "qtd × custo unitário (auto)")}>
           <input
-            className="input mono"
+            className="input tnum"
             inputMode="decimal"
             value={cost}
             onChange={(e) => { setCost(e.target.value); setCostEdited(true); }}
@@ -2094,14 +2064,14 @@ function StockWeightModal({ item, targetUnit, saving, onCancel, onSubmit }) {
               background: i % 2 ? "var(--bg-2)" : "transparent",
             }}>
               <span style={{ color: "var(--fg-3)" }}>{label}</span>
-              <span className="mono" style={{ color: "var(--fg-0)", textAlign: "right" }}>{value}</span>
+              <span className="tnum" style={{ color: "var(--fg-0)", textAlign: "right" }}>{value}</span>
             </div>
           ))}
         </div>
 
         <FormRow label="Peso por unidade (g)"
                  hint="Salvo no cadastro do insumo — a Produção usa o mesmo peso para calcular aproveitamento e desperdício.">
-          <input className="input mono" autoFocus inputMode="decimal" value={grams}
+          <input className="input tnum" autoFocus inputMode="decimal" value={grams}
                  onChange={(e) => setGrams(e.target.value)} placeholder="ex.: 3000 para 3 kg"
                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } }} />
         </FormRow>

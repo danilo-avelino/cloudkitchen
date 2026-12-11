@@ -88,7 +88,7 @@ function MpChips({ value, onChange, options }) {
           }}>
             {o.label}
             {o.count > 0 && (
-              <span style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: active ? "var(--fg-2)" : "var(--fg-3)" }}>{o.count}</span>
+              <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 10.5, color: active ? "var(--fg-2)" : "var(--fg-3)" }}>{o.count}</span>
             )}
           </button>
         );
@@ -434,7 +434,7 @@ function MProdToday({ plans, openOrders, inFlight, byId, onProduce, onReturn, on
               <div key={o.id} style={_mpCard(waiting && e.tone === "crit" ? "crit" : waiting && e.tone === "warn" ? "warn" : undefined)}>
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontFamily: "var(--mono)", fontSize: 13, color: "var(--fg-0)", fontWeight: 600 }}>{o.code}</div>
+                    <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 13, color: "var(--fg-0)", fontWeight: 600 }}>{o.code}</div>
                     <div style={{ fontSize: 11.5, color: "var(--fg-2)", marginTop: 2 }}>
                       {waiting
                         ? `aguardando devolução · há ${e.label} · ${_mpFmt(o.totalInputCost)}`
@@ -513,11 +513,11 @@ function MProduceCard({ item, recipe, plan, byId, inFlight, onProduce }) {
             {plan.max != null ? ` · máx ${plan.max.toLocaleString("pt-BR")}` : ""}
             {recipe ? "" : " · sem receita"}
           </div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 15, color: "var(--fg-0)", fontWeight: 700, marginTop: 4 }}>
+          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 15, color: "var(--fg-0)", fontWeight: 700, marginTop: 4 }}>
             produzir {_mpQty(plan.produce)} {item.unit}
           </div>
           {plan.batches != null && (
-            <div style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>
+            <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>
               {plan.batches} {plan.batches === 1 ? "lote" : "lotes"} de {_mpQty(plan.lote)}
               {over > 0 && (
                 // O arredondamento mantém a sobra em ≤ 50% do lote, exceto quando
@@ -560,7 +560,7 @@ function MProduceCard({ item, recipe, plan, byId, inFlight, onProduce }) {
                   <span style={{ color: "var(--fg-2)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {l.ing ? l.ing.name : l.itemId}
                   </span>
-                  <span style={{ fontFamily: "var(--mono)", color: l.short ? "var(--crit)" : "var(--fg-1)", flexShrink: 0 }}>
+                  <span style={{ fontVariantNumeric: "tabular-nums", color: l.short ? "var(--crit)" : "var(--fg-1)", flexShrink: 0 }}>
                     {_mpQty(l.qty)} {l.unit || l.ing?.unit || ""}
                     <span style={{ color: "var(--fg-3)" }}> · saldo {l.ing ? _mpQty(l.ing.qty || 0) : "—"}</span>
                   </span>
@@ -581,7 +581,7 @@ function MProdLevelCard({ item, plan }) {
     <div style={_mpCard()}>
       <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
         <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: "var(--fg-0)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.name}</span>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 12.5, color: "var(--fg-2)", flexShrink: 0 }}>
+        <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12.5, color: "var(--fg-2)", flexShrink: 0 }}>
           {(item.qty || 0).toLocaleString("pt-BR")} {item.unit}
         </span>
       </div>
@@ -660,7 +660,7 @@ function ProdOrderCard({ order, onTap }) {
       <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--fg-0)", fontWeight: 600 }}>{order.code}</span>
+            <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--fg-0)", fontWeight: 600 }}>{order.code}</span>
             {el && <MBadge tone={el.tone === "crit" ? "crit" : el.tone === "warn" ? "warn" : "neutral"}>há {el.label}</MBadge>}
           </div>
           <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -669,7 +669,7 @@ function ProdOrderCard({ order, onTap }) {
         </div>
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 5 }}>
           <MBadge tone={m.tone}>{m.label}</MBadge>
-          <span style={{ fontFamily: "var(--mono)", fontSize: 12.5, color: "var(--fg-0)", fontWeight: 600 }}>{_mpFmt(order.totalInputCost != null ? order.totalInputCost : order.estCost)}</span>
+          <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12.5, color: "var(--fg-0)", fontWeight: 600 }}>{_mpFmt(order.totalInputCost != null ? order.totalInputCost : order.estCost)}</span>
         </div>
       </div>
     </MobileCard>
@@ -681,8 +681,8 @@ function ProdOrderSheet({ order, busy, onClose, onReturn, onCancelOrder, onDelet
   const Row = ({ l, draft }) => (
     <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid var(--line-soft)" }}>
       <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{l.name}</span>
-      <span style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--fg-2)" }}>{l.qty.toLocaleString("pt-BR")} {l.unit}</span>
-      <span style={{ fontFamily: "var(--mono)", fontSize: 12.5, color: "var(--fg-0)", fontWeight: 600, width: 84, textAlign: "right" }}>{draft ? "—" : _mpFmt(l.lineCost)}</span>
+      <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--fg-2)" }}>{l.qty.toLocaleString("pt-BR")} {l.unit}</span>
+      <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12.5, color: "var(--fg-0)", fontWeight: 600, width: 84, textAlign: "right" }}>{draft ? "—" : _mpFmt(l.lineCost)}</span>
     </div>
   );
   const footer = (
@@ -718,7 +718,7 @@ function ProdOrderSheet({ order, busy, onClose, onReturn, onCancelOrder, onDelet
         {order.inputs.map((l) => <Row key={l.id} l={l} draft={order.status === "draft"} />)}
         <div style={{ display: "flex", justifyContent: "space-between", padding: "10px 0 2px", fontSize: 13 }}>
           <span style={{ color: "var(--fg-2)", fontWeight: 600 }}>Custo total dos insumos</span>
-          <span style={{ fontFamily: "var(--mono)", color: "var(--fg-0)", fontWeight: 700 }}>{_mpFmt(order.totalInputCost != null ? order.totalInputCost : order.estCost)}</span>
+          <span style={{ fontVariantNumeric: "tabular-nums", color: "var(--fg-0)", fontWeight: 700 }}>{_mpFmt(order.totalInputCost != null ? order.totalInputCost : order.estCost)}</span>
         </div>
       </div>
 
@@ -735,11 +735,11 @@ function ProdOrderSheet({ order, busy, onClose, onReturn, onCancelOrder, onDelet
               <div key={l.id} style={{ padding: "8px 0", borderBottom: "1px solid var(--line-soft)" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                   <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{l.name}</span>
-                  <span style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--fg-2)" }}>{l.returnedQty != null ? l.returnedQty.toLocaleString("pt-BR") : "—"} porç.</span>
-                  <span style={{ fontFamily: "var(--mono)", fontSize: 12.5, color: "var(--fg-0)", fontWeight: 600, width: 84, textAlign: "right" }}>{l.costShare != null ? _mpFmt(l.costShare) : "—"}</span>
+                  <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--fg-2)" }}>{l.returnedQty != null ? l.returnedQty.toLocaleString("pt-BR") : "—"} porç.</span>
+                  <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12.5, color: "var(--fg-0)", fontWeight: 600, width: 84, textAlign: "right" }}>{l.costShare != null ? _mpFmt(l.costShare) : "—"}</span>
                 </div>
                 {l.unitCost != null && (
-                  <div style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>
+                  <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>
                     {_mpFmt(l.unitCost)}/porção
                     {l.expectedQty > 0 ? ` · esperado ${l.expectedQty.toLocaleString("pt-BR")}` : ""}
                   </div>
@@ -764,7 +764,7 @@ function CmvMiniStat({ label, value, tone, sub }) {
   const color = tone === "warn" ? "var(--warn)" : tone === "crit" ? "var(--crit)" : "var(--fg-0)";
   return (
     <div style={{ padding: "10px 8px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)", textAlign: "center" }}>
-      <div style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--fg-3)", textTransform: "uppercase" }}>{label}</div>
+      <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 9, color: "var(--fg-3)" }}>{label}</div>
       <div style={{ fontSize: 15, fontWeight: 700, marginTop: 3, color }}>{value}</div>
       {sub && <div style={{ fontSize: 10, color: "var(--fg-3)", marginTop: 2 }}>{sub}</div>}
     </div>
@@ -905,15 +905,15 @@ function ProdBatchForm({ tid, stockItems, recipes, nextCode, initialRecipeId, in
               <div key={i} style={{ ..._mpFormCard, display: "flex", alignItems: "center", gap: 10 }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 13.5, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{item?.name || "—"}</div>
-                  <div style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" }}>
+                  <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11, color: "var(--fg-3)" }}>
                     saldo {(item?.qty ?? 0).toLocaleString("pt-BR")} {item?.unit}
                   </div>
                 </div>
                 <div style={{ textAlign: "right", flexShrink: 0 }}>
-                  <div style={{ fontFamily: "var(--mono)", fontSize: 14, fontWeight: 700, color: qtyN > (item?.qty || 0) ? "var(--crit)" : "var(--fg-0)" }}>
+                  <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 14, fontWeight: 700, color: qtyN > (item?.qty || 0) ? "var(--crit)" : "var(--fg-0)" }}>
                     {qtyN.toLocaleString("pt-BR", { maximumFractionDigits: 3 })} {item?.unit}
                   </div>
-                  <div style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--fg-3)" }}>
+                  <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-3)" }}>
                     {item && qtyN > 0 ? _mpFmt(qtyN * (item.cost || 0)) : "—"}
                   </div>
                 </div>
@@ -933,7 +933,7 @@ function ProdBatchForm({ tid, stockItems, recipes, nextCode, initialRecipeId, in
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <input value={l.qty} inputMode="decimal" placeholder={`Qtd${item ? ` (${item.unit})` : ""}`} onChange={(e) => setLine(i, { qty: e.target.value })} style={{ ...mInput, height: 40 }} />
-                <span style={{ fontFamily: "var(--mono)", fontSize: 12.5, color: "var(--fg-2)", width: 96, textAlign: "right", flexShrink: 0 }}>{item && qtyN > 0 ? _mpFmt(qtyN * (item.cost || 0)) : "—"}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12.5, color: "var(--fg-2)", width: 96, textAlign: "right", flexShrink: 0 }}>{item && qtyN > 0 ? _mpFmt(qtyN * (item.cost || 0)) : "—"}</span>
               </div>
             </div>
           );
@@ -958,7 +958,7 @@ function ProdBatchForm({ tid, stockItems, recipes, nextCode, initialRecipeId, in
                 {_mpPortion(l.item) && (
                   <span style={{ fontSize: 10.5, color: "var(--fg-3)" }}>porção {_mpPortion(l.item)}</span>
                 )}
-                <span style={{ fontFamily: "var(--mono)", fontSize: 14, color: "var(--fg-0)", fontWeight: 700 }}>
+                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 14, color: "var(--fg-0)", fontWeight: 700 }}>
                   {_mpQty(l.expected)}
                 </span>
               </div>
@@ -1102,7 +1102,7 @@ function ProdReturnForm({ order, stockItems, onClose, onSaved }) {
                       {fromRecipe ? (
                         <>
                           <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--fg-1)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item?.name || l.name}</div>
-                          <div style={{ fontFamily: "var(--mono)", fontSize: 11, color: portion ? "var(--fg-3)" : "var(--warn)" }}>
+                          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11, color: portion ? "var(--fg-3)" : "var(--warn)" }}>
                             {portion ? `porção ${portion}` : "porção não cadastrada"}
                             {l.expectedQty > 0 ? ` · esperado ${l.expectedQty.toLocaleString("pt-BR")}` : ""}
                           </div>
@@ -1121,7 +1121,7 @@ function ProdReturnForm({ order, stockItems, onClose, onSaved }) {
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <input value={l.qty} inputMode="decimal" placeholder="Porções" onChange={(e) => setLine(i, { qty: e.target.value })} style={{ ...mInput, height: 40 }} />
-                    <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--fg-2)", width: 110, textAlign: "right", flexShrink: 0 }}>{prev != null && isFinite(prev) ? `≈ ${_mpFmt(prev)}/porç.` : ""}</span>
+                    <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 11.5, color: "var(--fg-2)", width: 110, textAlign: "right", flexShrink: 0 }}>{prev != null && isFinite(prev) ? `≈ ${_mpFmt(prev)}/porç.` : ""}</span>
                   </div>
                 </div>
               );
@@ -1177,34 +1177,15 @@ function MProdCatalog({ items, orders, onEdit }) {
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <MSectionLabel>{items.length} {items.length === 1 ? "item ativo" : "itens ativos"} · custo da porção vem da última devolução</MSectionLabel>
-      {items.map((it) => (
-        <MobileCard key={it.id} onClick={() => onEdit(it)}
-          tone={it.status === "crit" ? "crit" : it.status === "warn" ? "warn" : undefined}>
-          <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14.5, color: "var(--fg-0)", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{it.name}</div>
-              <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 3 }}>
-                {it.cat || "sem categoria"}
-                {_mpPortion(it) ? ` · porção ${_mpPortion(it)}` : " · porção não definida"}
-              </div>
-              <div style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", marginTop: 3 }}>
-                última produção {lastProd[it.id] ? new Date(lastProd[it.id]).toLocaleDateString("pt-BR") : "—"}
-              </div>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, flexShrink: 0 }}>
-              <span style={{ fontFamily: "var(--mono)", fontSize: 13, fontWeight: 700,
-                             color: it.status === "crit" ? "var(--crit)" : it.status === "warn" ? "var(--warn)" : "var(--fg-0)" }}>
-                {(it.qty || 0).toLocaleString("pt-BR")} un
-              </span>
-              <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--fg-2)" }}>
-                {it.cost > 0 ? `${_mpFmt(it.cost)}/porç.` : "—"}
-              </span>
-            </div>
-          </div>
-        </MobileCard>
-      ))}
+    <div>
+      <CkMTitle>Catálogo de transformados · {items.length} {items.length === 1 ? "ativo" : "ativos"}</CkMTitle>
+      <CkMList style={{ margin: 0 }} rows={items.map((it) => ({
+        key: it.id, title: it.name, onClick: () => onEdit(it),
+        sub: `${it.cat || "sem categoria"} · ${_mpPortion(it) ? `porção ${_mpPortion(it)}` : "porção não definida"} · última produção ${lastProd[it.id] ? new Date(lastProd[it.id]).toLocaleDateString("pt-BR") : "—"}`,
+        value: <span style={{ color: it.status === "crit" ? "var(--crit)" : it.status === "warn" ? "var(--warn)" : "var(--fg-0)" }}>{(it.qty || 0).toLocaleString("pt-BR")} un</span>,
+        valueSub: <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{it.cost > 0 ? `${_mpFmt(it.cost)}/porç.` : "—"}</span>,
+      }))} />
+      <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 8 }}>O custo da porção vem da última devolução da produção.</div>
     </div>
   );
 }
@@ -1315,19 +1296,15 @@ function MProdRecipes({ recipes, byId, onEdit }) {
   }
   const nameOf = (id) => byId[id]?.name || "?";
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <MSectionLabel>templates de lote · insumos → porções esperadas</MSectionLabel>
-      {recipes.map((r) => (
-        <MobileCard key={r.id} onClick={() => onEdit(r)}>
-          <div style={{ fontSize: 14.5, color: "var(--fg-0)", fontWeight: 500 }}>{r.name}</div>
-          <div style={{ fontSize: 11.5, color: "var(--fg-2)", marginTop: 4, lineHeight: 1.45 }}>
-            {r.inputs.map((l) => `${nameOf(l.itemId)} (${l.qty.toLocaleString("pt-BR")} ${l.unit})`).join(", ") || "—"}
-          </div>
-          <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 4, lineHeight: 1.45 }}>
-            → {r.outputs.map((l) => `${nameOf(l.itemId)}${l.expectedQty ? ` · ${l.expectedQty.toLocaleString("pt-BR")} porções` : ""}`).join(", ") || "—"}
-          </div>
-        </MobileCard>
-      ))}
+    <div>
+      <CkMTitle>Receitas de produção · insumos → porções esperadas</CkMTitle>
+      <CkMList style={{ margin: 0 }} rows={recipes.map((r) => ({
+        key: r.id, title: r.name, onClick: () => onEdit(r),
+        sub: <>
+          {r.inputs.map((l) => `${nameOf(l.itemId)} (${l.qty.toLocaleString("pt-BR")} ${l.unit})`).join(", ") || "—"}
+          <br />→ {r.outputs.map((l) => `${nameOf(l.itemId)}${l.expectedQty ? ` · ${l.expectedQty.toLocaleString("pt-BR")} porções` : ""}`).join(", ") || "—"}
+        </>,
+      }))} />
     </div>
   );
 }
@@ -1494,29 +1471,13 @@ function MProdInsights({ orders, stockItems }) {
           sub={a.totalWaste > 0 ? `≈ ${_mpFmt(a.wasteCostEst)} no custo` : "sem desperdício"} />
       </div>
 
-      <div style={{ marginTop: 16 }}><MSectionLabel>Por transformado · {periodLabel}</MSectionLabel></div>
-      {a.items.length === 0 ? (
-        <div style={{ textAlign: "center", padding: "32px 12px", color: "var(--fg-3)", fontSize: 12.5 }}>
-          Nenhuma produção concluída no período — as análises aparecem após a primeira devolução lançada.
-        </div>
-      ) : (
-        <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
-          {a.items.map((r) => (
-            <div key={r.itemId} style={_mpCard()}>
-              <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
-                <span style={{ flex: 1, minWidth: 0, fontSize: 14, color: "var(--fg-0)", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</span>
-                <span style={{ fontFamily: "var(--mono)", fontSize: 13, color: "var(--fg-0)", fontWeight: 700, flexShrink: 0 }}>{_mpFmt(r.cost)}</span>
-              </div>
-              <div style={{ fontSize: 11.5, color: "var(--fg-2)", marginTop: 4 }}>
-                {r.ordersCount} {r.ordersCount === 1 ? "produção" : "produções"} · {r.portions.toLocaleString("pt-BR")} porções
-              </div>
-              <div style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)", marginTop: 3 }}>
-                médio {r.avgUnitCost != null ? _mpFmt(r.avgUnitCost) : "—"}/porç. · último {r.lastUnitCost != null ? _mpFmt(r.lastUnitCost) : "—"}/porç.
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      <CkMTitle>Por transformado · {periodLabel}</CkMTitle>
+      <CkMList style={{ margin: 0 }}
+        empty="Nenhuma produção concluída no período — as análises aparecem após a primeira devolução lançada."
+        rows={a.items.map((r) => ({
+          key: r.itemId, title: r.name, value: _mpFmt(r.cost),
+          sub: `${r.ordersCount} ${r.ordersCount === 1 ? "produção" : "produções"} · ${r.portions.toLocaleString("pt-BR")} porções · médio ${r.avgUnitCost != null ? _mpFmt(r.avgUnitCost) : "—"} · último ${r.lastUnitCost != null ? _mpFmt(r.lastUnitCost) : "—"}/porç.`,
+        }))} />
     </>
   );
 }
@@ -1574,56 +1535,31 @@ function MProdConsumption({ tid, isCentral, transfers, stockItems }) {
   const netTotal = netList.reduce((s, r) => s + r.value, 0);
   const periodLabel = typeof trPeriodLabel === "function" ? trPeriodLabel(period, from, to) : "";
 
-  const row = (key, title, sub, qty, value, isInventory) => (
-    <div key={key} style={_mpCard()}>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
-        <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: "var(--fg-0)", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {title}
-        </span>
-        {isInventory && <MBadge tone="warn">inventário</MBadge>}
-        <span style={{ fontFamily: "var(--mono)", fontSize: 13, color: "var(--fg-0)", fontWeight: 700, flexShrink: 0 }}>{_mpFmt(value)}</span>
-      </div>
-      <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 3 }}>
-        {sub} · {_mpQty(qty)} porções
-      </div>
-    </div>
-  );
+  const row = (key, title, sub, qty, value, isInventory, total) => ({
+    key, title, value: _mpFmt(value),
+    sub: `${sub} · ${_mpQty(qty)} porções${total > 0 ? ` · ${((value / total) * 100).toFixed(1).replace(".", ",")}% do consumo` : ""}`,
+    valueSub: isInventory ? <CkPill tone="warn">inventário</CkPill> : undefined,
+  });
 
   return (
     <>
       <MpPeriodFilter period={period} onPeriod={setPeriod} from={from} onFrom={setFrom} to={to} onTo={setTo} />
 
-      <MSectionLabel>Por operação · {_mpFmt(opTotal)} · {periodLabel}</MSectionLabel>
-      <div style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 4, lineHeight: 1.45 }}>
-        transformados baixados no consumo da própria unidade e faltas de inventário (a custo)
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+        <CmvMiniStat label="Consumo" value={byOp ? _mpFmt(opTotal) : "—"} sub={periodLabel} />
+        <CmvMiniStat label="Transformados" value={byOp ? new Set(byOp.map((r) => r.item)).size : "—"} sub="com saída" />
       </div>
-      <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
-        {loadError ? (
-          <div style={{ textAlign: "center", padding: "28px 12px", color: "var(--crit)", fontSize: 12.5 }}>Erro ao carregar as saídas: {loadError}</div>
-        ) : byOp == null ? (
-          <div style={{ textAlign: "center", padding: "28px 12px", color: "var(--fg-3)", fontSize: 12.5 }}>Carregando consumo…</div>
-        ) : byOp.length === 0 ? (
-          <div style={{ textAlign: "center", padding: "28px 12px", color: "var(--fg-3)", fontSize: 12.5, lineHeight: 1.5 }}>
-            Nenhum transformado consumido no período — as baixas por requisição e os ajustes de inventário alimentam esta lista.
-          </div>
-        ) : byOp.map((r, i) => row(`op-${i}`, r.item, r.op, r.qty, r.value, r.isInventory))}
-      </div>
+
+      <CkMTitle>Por operação</CkMTitle>
+      <CkMList style={{ margin: 0 }}
+        empty={loadError ? `Erro ao carregar as saídas: ${loadError}` : byOp == null ? "Carregando consumo…" : "Nenhum transformado consumido no período — as baixas por requisição e os ajustes de inventário alimentam esta lista."}
+        rows={loadError || !byOp ? [] : byOp.map((r, i) => row(`op-${i}`, r.item, r.op, r.qty, r.value, r.isInventory, opTotal))} />
 
       {isCentral && (
         <>
-          <div style={{ marginTop: 18 }}>
-            <MSectionLabel>Por unidade da rede · {_mpFmt(netTotal)} · {periodLabel}</MSectionLabel>
-          </div>
-          <div style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 4, lineHeight: 1.45 }}>
-            transformados enviados e recebidos pelas unidades (a custo)
-          </div>
-          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
-            {netList.length === 0 ? (
-              <div style={{ textAlign: "center", padding: "28px 12px", color: "var(--fg-3)", fontSize: 12.5 }}>
-                Nenhum transformado transferido para a rede no período.
-              </div>
-            ) : netList.map((r, i) => row(`net-${i}`, r.item, r.unidade, r.qty, r.value, false))}
-          </div>
+          <CkMTitle>Por unidade da rede · {_mpFmt(netTotal)}</CkMTitle>
+          <CkMList style={{ margin: 0 }} empty="Nenhum transformado transferido para a rede no período."
+            rows={netList.map((r, i) => row(`net-${i}`, r.item, r.unidade, r.qty, r.value, false, netTotal))} />
         </>
       )}
     </>

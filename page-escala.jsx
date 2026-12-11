@@ -139,7 +139,7 @@ function EscalaDayModal({ member, iso, cell, onClose, onSave }) {
             return (
               <button key={s} type="button" onClick={() => setStatus(s)} disabled={saving}
                 style={{ padding: "10px 4px", borderRadius: 6, cursor: "pointer", border: on ? "2px solid var(--fg-0)" : "1px solid var(--line-strong)", background: ESC_TONE[s].bg, color: ESC_TONE[s].fg, display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
-                <span style={{ fontFamily: "var(--mono)", fontWeight: 700, fontSize: 13 }}>{STATUS_META[s].code}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 700, fontSize: 13 }}>{STATUS_META[s].code}</span>
                 <span style={{ fontSize: 11 }}>{STATUS_META[s].label}</span>
               </button>
             );
@@ -183,7 +183,7 @@ function EscalaMemberModal({ initial, sectors, onClose, onSave }) {
       {WEEKDAYS_LONG.map((d, i) => <option key={i} value={String(i)}>{d}</option>)}
     </select>
   );
-  const section = (t) => <div style={{ fontFamily: "var(--mono)", fontSize: 10.5, letterSpacing: "0.08em", color: "var(--fg-3)", textTransform: "uppercase", marginTop: 4 }}>{t}</div>;
+  const section = (t) => <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 10.5, letterSpacing: "0.08em", color: "var(--fg-3)", marginTop: 4 }}>{t}</div>;
 
   return (
     <Modal title={initial ? "Editar colaborador" : "Novo colaborador"} width={640}
@@ -218,7 +218,7 @@ function EscalaMemberModal({ initial, sectors, onClose, onSave }) {
             return (
               <button key={r} type="button" onClick={() => setF((c) => ({ ...c, regime: r }))}
                 style={{ textAlign: "left", padding: "10px 12px", borderRadius: 6, cursor: "pointer", border: `1px solid ${on ? "var(--accent-bright)" : "var(--line-strong)"}`, background: on ? "var(--accent-soft)" : "var(--bg-2)", color: "var(--fg-1)" }}>
-                <div style={{ fontFamily: "var(--mono)", fontWeight: 600, color: on ? "var(--accent-bright)" : "var(--fg-0)" }}>{r}</div>
+                <div style={{ fontVariantNumeric: "tabular-nums", fontWeight: 600, color: on ? "var(--accent-bright)" : "var(--fg-0)" }}>{r}</div>
                 <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 2 }}>{desc}</div>
               </button>
             );
@@ -248,13 +248,13 @@ function EscalaMemberModal({ initial, sectors, onClose, onSave }) {
         <div style={{ background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 6, padding: "10px 12px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 8 }}>
             <span style={{ color: "var(--fg-3)" }}>Prévia · próximas 4 semanas</span>
-            <span style={{ fontFamily: "var(--mono)", color: "var(--accent-bright)" }}>≈ {fmtHours(weekly)}/semana</span>
+            <span style={{ fontVariantNumeric: "tabular-nums", color: "var(--accent-bright)" }}>≈ {fmtHours(weekly)}/semana</span>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 3 }}>
-            {WEEKDAYS_SHORT.map((w) => <div key={w} style={{ textAlign: "center", fontSize: 10, color: "var(--fg-3)", fontFamily: "var(--mono)" }}>{w}</div>)}
+            {WEEKDAYS_SHORT.map((w) => <div key={w} style={{ textAlign: "center", fontSize: 10, color: "var(--fg-3)", fontVariantNumeric: "tabular-nums" }}>{w}</div>)}
             {preview.map((p) => (
               <div key={p.day} title={`${_escDayLabel(p.day)} · ${STATUS_META[p.status].label}`}
-                style={{ height: 22, borderRadius: 3, display: "grid", placeItems: "center", fontSize: 10, fontFamily: "var(--mono)", fontWeight: 600, background: ESC_TONE[p.status].bg, color: ESC_TONE[p.status].fg }}>
+                style={{ height: 22, borderRadius: 3, display: "grid", placeItems: "center", fontSize: 10, fontVariantNumeric: "tabular-nums", fontWeight: 600, background: ESC_TONE[p.status].bg, color: ESC_TONE[p.status].fg }}>
                 {p.day.slice(8, 10)}
               </div>
             ))}
@@ -310,7 +310,7 @@ function EscalaGrid({ data, ym, setYm }) {
         {kpis.map((k) => (
           <div key={k.label} className="card"><div className="card-body" style={{ padding: "12px 14px" }}>
             <div style={{ fontSize: 12, color: "var(--fg-3)" }}>{k.label}</div>
-            <div style={{ fontFamily: "var(--mono)", fontSize: 22, fontWeight: 600, color: k.tone || "var(--fg-0)", margin: "4px 0 2px" }}>{k.value}</div>
+            <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 22, fontWeight: 600, color: k.tone || "var(--fg-0)", margin: "4px 0 2px" }}>{k.value}</div>
             <div style={{ fontSize: 11.5, color: "var(--fg-3)" }}>{k.hint}</div>
           </div></div>
         ))}
@@ -331,7 +331,7 @@ function EscalaGrid({ data, ym, setYm }) {
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 11.5, color: "var(--fg-3)" }}>
           {STATUSES.map((s) => (
             <span key={s} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <span style={{ minWidth: 22, height: 16, borderRadius: 3, display: "inline-grid", placeItems: "center", fontFamily: "var(--mono)", fontSize: 9.5, fontWeight: 700, background: ESC_TONE[s].bg, color: ESC_TONE[s].fg }}>{STATUS_META[s].code}</span>
+              <span style={{ minWidth: 22, height: 16, borderRadius: 3, display: "inline-grid", placeItems: "center", fontVariantNumeric: "tabular-nums", fontSize: 9.5, fontWeight: 700, background: ESC_TONE[s].bg, color: ESC_TONE[s].fg }}>{STATUS_META[s].code}</span>
               {STATUS_META[s].label}
             </span>
           ))}
@@ -342,10 +342,10 @@ function EscalaGrid({ data, ym, setYm }) {
         <table style={{ borderCollapse: "separate", borderSpacing: 0, width: "100%", minWidth: 220 + month.days.length * 30, fontSize: 12 }}>
           <thead>
             <tr>
-              <th style={{ position: "sticky", left: 0, zIndex: 2, background: "var(--bg-1)", textAlign: "left", padding: "8px 12px", minWidth: 210, borderBottom: "1px solid var(--line)", color: "var(--fg-3)", fontFamily: "var(--mono)", fontSize: 10.5, letterSpacing: "0.06em", fontWeight: 500 }}>COLABORADOR</th>
+              <th style={{ position: "sticky", left: 0, zIndex: 2, background: "var(--bg-1)", textAlign: "left", padding: "8px 12px", minWidth: 210, borderBottom: "1px solid var(--line)", color: "var(--fg-3)", fontVariantNumeric: "tabular-nums", fontSize: 10.5, letterSpacing: "0.06em", fontWeight: 500 }}>COLABORADOR</th>
               {month.days.map((iso) => (
                 <th key={iso} style={{ padding: "4px 0", minWidth: 30, borderBottom: "1px solid var(--line)", fontWeight: 500, textAlign: "center", ...headCell(iso) }}>
-                  <div style={{ fontSize: 9.5, fontFamily: "var(--mono)" }}>{WEEKDAYS_SHORT[weekday(iso)]}</div>
+                  <div style={{ fontSize: 9.5, fontVariantNumeric: "tabular-nums" }}>{WEEKDAYS_SHORT[weekday(iso)]}</div>
                   <div style={{ fontSize: 12.5, fontWeight: 600 }}>{+iso.slice(8, 10)}</div>
                 </th>
               ))}
@@ -360,7 +360,7 @@ function EscalaGrid({ data, ym, setYm }) {
                   <tr key={r.member.id}>
                     <th style={{ position: "sticky", left: 0, zIndex: 1, background: "var(--bg-1)", textAlign: "left", padding: "3px 12px", borderTop: "1px solid var(--line-soft)", fontWeight: 400 }}>
                       <div style={{ color: "var(--fg-0)", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 200 }}>{r.member.name}</div>
-                      <div style={{ color: "var(--fg-3)", fontSize: 11, whiteSpace: "nowrap" }}>{r.member.role_title || "—"} · <span style={{ fontFamily: "var(--mono)" }}>{r.member.regime}</span> · {escRuleSummary(r.member)}</div>
+                      <div style={{ color: "var(--fg-3)", fontSize: 11, whiteSpace: "nowrap" }}>{r.member.role_title || "—"} · <span style={{ fontVariantNumeric: "tabular-nums" }}>{r.member.regime}</span> · {escRuleSummary(r.member)}</div>
                     </th>
                     {r.cells.map((c) => {
                       const tone = ESC_TONE[c.status];
@@ -369,25 +369,25 @@ function EscalaGrid({ data, ym, setYm }) {
                         <td key={c.day} style={{ padding: 2, borderTop: "1px solid var(--line-soft)", background: c.day === today ? "var(--warn-soft)" : undefined }}>
                           <button type="button" disabled={out} onClick={() => setEditing({ member: r.member, iso: c.day, cell: c })}
                             title={`${r.member.name} · ${_escDayLabel(c.day)} · ${STATUS_META[c.status].label}${c.manual ? " (ajuste manual)" : ""}${c.note ? ` — ${c.note}` : ""}`}
-                            style={{ position: "relative", width: "100%", height: 26, borderRadius: 3, border: 0, cursor: out ? "default" : "pointer", background: tone.bg, color: tone.fg, fontFamily: "var(--mono)", fontSize: 10, fontWeight: 700 }}>
+                            style={{ position: "relative", width: "100%", height: 26, borderRadius: 3, border: 0, cursor: out ? "default" : "pointer", background: tone.bg, color: tone.fg, fontVariantNumeric: "tabular-nums", fontSize: 10, fontWeight: 700 }}>
                             {STATUS_META[c.status].code}
                             {c.manual && <span aria-hidden="true" style={{ position: "absolute", top: 2, right: 2, width: 5, height: 5, borderRadius: "50%", background: "var(--fg-0)" }} />}
                           </button>
                         </td>
                       );
                     })}
-                    <td style={{ padding: "3px 10px", borderTop: "1px solid var(--line-soft)", textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-1)" }}>{fmtHours(r.weeklyHours)}</td>
+                    <td style={{ padding: "3px 10px", borderTop: "1px solid var(--line-soft)", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--fg-1)" }}>{fmtHours(r.weeklyHours)}</td>
                   </tr>
                 ))}
               </React.Fragment>
             ))}
-            <tr><td colSpan={month.days.length + 2} style={{ position: "sticky", left: 0, padding: "12px 12px 4px", borderTop: "1px solid var(--line-strong)", color: "var(--fg-3)", fontFamily: "var(--mono)", fontSize: 10.5, letterSpacing: "0.06em", background: "var(--bg-1)" }}>COBERTURA DO DIA (pessoas trabalhando)</td></tr>
+            <tr><td colSpan={month.days.length + 2} style={{ position: "sticky", left: 0, padding: "12px 12px 4px", borderTop: "1px solid var(--line-strong)", color: "var(--fg-3)", fontVariantNumeric: "tabular-nums", fontSize: 10.5, letterSpacing: "0.06em", background: "var(--bg-1)" }}>COBERTURA DO DIA (pessoas trabalhando)</td></tr>
             {month.coverage.filter((c) => c.hasPeople && (sector === "all" || (c.sector || "none") === sector)).map((cv) => (
               <tr key={cv.sector || "none"}>
                 <th style={{ position: "sticky", left: 0, zIndex: 1, background: "var(--bg-1)", textAlign: "left", padding: "3px 12px", fontWeight: 400, color: "var(--fg-1)" }}>{cv.label}</th>
                 {cv.perDay.map((n, j) => {
                   const low = cv.low[j];
-                  return <td key={j} title={cv.mins[j] ? `${n} de ${cv.mins[j]} mínimo` : `${n} · sem mínimo`} style={{ textAlign: "center", fontFamily: "var(--mono)", fontSize: 11, fontWeight: 600, padding: 2, color: low ? "var(--crit)" : "var(--fg-3)", background: low ? "var(--crit-soft)" : undefined }}>{cv.mins[j] ? `${n}/${cv.mins[j]}` : n}</td>;
+                  return <td key={j} title={cv.mins[j] ? `${n} de ${cv.mins[j]} mínimo` : `${n} · sem mínimo`} style={{ textAlign: "center", fontVariantNumeric: "tabular-nums", fontSize: 11, fontWeight: 600, padding: 2, color: low ? "var(--crit)" : "var(--fg-3)", background: low ? "var(--crit-soft)" : undefined }}>{cv.mins[j] ? `${n}/${cv.mins[j]}` : n}</td>;
                 })}
                 <td />
               </tr>
@@ -443,54 +443,37 @@ function EscalaMembers({ data }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-        <input className="input" style={{ width: 260 }} placeholder="Buscar colaborador…" value={q} onChange={(e) => setQ(e.target.value)} />
-        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--fg-2)" }}>
-          <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} /> Mostrar inativos
-        </label>
-        <button className="btn" data-variant="primary" data-size="sm" style={{ marginLeft: "auto" }} onClick={() => setModal("new")}><I.Plus size={13} /> Novo colaborador</button>
-      </div>
-
-      {rows.length === 0 ? (
-        <div style={{ fontSize: 13, color: "var(--fg-3)", padding: "20px 0" }}>{members.length === 0 ? "Nenhum colaborador ainda. Cadastre o primeiro." : "Nenhum colaborador corresponde ao filtro."}</div>
-      ) : (
-        <div className="card" style={{ overflowX: "auto" }}><div className="card-body" style={{ padding: 0 }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 820 }}>
-            <thead>
-              <tr style={{ textAlign: "left", color: "var(--fg-3)", fontSize: 11.5, textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                <th style={{ padding: "10px 14px" }}>Nome</th>
-                <th style={{ padding: "10px 14px" }}>Setor</th>
-                <th style={{ padding: "10px 14px" }}>Regime</th>
-                <th style={{ padding: "10px 14px" }}>Regra</th>
-                <th style={{ padding: "10px 14px" }}>Horário</th>
-                <th style={{ padding: "10px 14px" }}>Status</th>
-                <th style={{ padding: "10px 14px", width: 84 }}></th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((m) => (
-                <tr key={m.id} style={{ borderTop: "1px solid var(--line)", opacity: m.active ? 1 : 0.55 }}>
-                  <td style={{ padding: "10px 14px" }}>
-                    <div style={{ color: "var(--fg-0)" }}>{m.name}</div>
-                    <div style={{ color: "var(--fg-3)", fontSize: 11.5 }}>{m.role_title || "—"}</div>
-                  </td>
-                  <td style={{ padding: "10px 14px", color: memberSectorId(m, sectors) ? "var(--fg-1)" : "var(--fg-3)" }}>{escSectorName(m, sectors)}</td>
-                  <td style={{ padding: "10px 14px", fontFamily: "var(--mono)", color: "var(--fg-1)" }}>{m.regime}</td>
-                  <td style={{ padding: "10px 14px", color: "var(--fg-1)" }}>{escRuleSummary(m)}</td>
-                  <td style={{ padding: "10px 14px", fontFamily: "var(--mono)", color: "var(--fg-1)" }}>{escHoursLabel(m)}{m.break_minutes ? <span style={{ color: "var(--fg-3)" }}> ({m.break_minutes} min)</span> : null}</td>
-                  <td style={{ padding: "10px 14px", color: m.active ? "var(--accent-bright)" : "var(--fg-3)" }}>{m.dismissal_date ? `Saiu ${m.dismissal_date.slice(8, 10)}/${m.dismissal_date.slice(5, 7)}` : (m.active ? "Ativo" : "Inativo")}</td>
-                  <td style={{ padding: "10px 14px" }}>
-                    <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-                      <button className="btn" data-variant="ghost" data-size="sm" title="Editar" onClick={() => setModal(m)}><I.Edit size={13} /></button>
-                      <button className="btn" data-variant="ghost" data-size="sm" title="Excluir" onClick={() => setConfirm(m)}><I.Trash size={13} /></button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div></div>
-      )}
+      <CkTableCard style={{ padding: 0 }}
+        title="Colaboradores"
+        sub="A regra de escala define folgas e horas da semana"
+        right={<>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--fg-2)" }}>
+            <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} /> Mostrar inativos
+          </label>
+          <CkSearch value={q} onChange={setQ} placeholder="Buscar colaborador…" />
+          <button className="btn" data-variant="primary" data-size="sm" onClick={() => setModal("new")}><I.Plus size={13} /> Novo colaborador</button>
+        </>}
+        cols="minmax(0,1.5fr) minmax(0,1fr) 80px minmax(0,1.4fr) minmax(0,1.1fr) 100px 80px"
+        minWidth={860}
+        head={[{ label: "Pessoa" }, { label: "Setor" }, { label: "Regime" }, { label: "Regra" }, { label: "Horário" }, { label: "Situação" }, { label: "" }]}
+        empty={members.length === 0 ? "Nenhum colaborador ainda. Cadastre o primeiro." : "Nenhum colaborador corresponde ao filtro."}
+        rows={rows.map((m) => ({
+          key: m.id,
+          bg: m.active ? undefined : "var(--bg-2)",
+          cells: [
+            <CkCell2 main={m.name} sub={m.role_title || "—"} strong />,
+            <span style={{ color: memberSectorId(m, sectors) ? "var(--fg-1)" : "var(--fg-3)" }}>{escSectorName(m, sectors)}</span>,
+            <span className="tnum">{m.regime}</span>,
+            <span style={{ color: "var(--fg-1)" }}>{escRuleSummary(m)}</span>,
+            <span className="tnum">{escHoursLabel(m)}{m.break_minutes ? <span style={{ color: "var(--fg-3)" }}> ({m.break_minutes} min)</span> : null}</span>,
+            <CkPill tone={m.active && !m.dismissal_date ? "ok" : "neutral"}>{m.dismissal_date ? `Saiu ${m.dismissal_date.slice(8, 10)}/${m.dismissal_date.slice(5, 7)}` : (m.active ? "Ativo" : "Inativo")}</CkPill>,
+            <span style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
+              <button className="btn" data-variant="ghost" data-size="sm" title="Editar" onClick={() => setModal(m)}><I.Edit size={13} /></button>
+              <button className="btn" data-variant="ghost" data-size="sm" title="Excluir" onClick={() => setConfirm(m)}><I.Trash size={13} /></button>
+            </span>,
+          ],
+        }))}
+      />
 
       {modal && <EscalaMemberModal initial={modal === "new" ? null : modal} sectors={sectors} onClose={() => setModal(null)} onSave={save} />}
       <ConfirmDialog open={!!confirm} title="Excluir colaborador"
@@ -540,7 +523,7 @@ function EscalaSectorModal({ initial, onClose, onSave }) {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 6 }}>
             {WEEKDAYS_SHORT.map((w, i) => (
               <label key={w} style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "stretch" }}>
-                <span style={{ fontSize: 10.5, fontFamily: "var(--mono)", color: i === 0 ? "var(--fg-0)" : "var(--fg-3)", textAlign: "center" }}>{w}</span>
+                <span style={{ fontSize: 10.5, fontVariantNumeric: "tabular-nums", color: i === 0 ? "var(--fg-0)" : "var(--fg-3)", textAlign: "center" }}>{w}</span>
                 <input className="input" type="number" min="0" max="99" value={mins[i]} style={{ textAlign: "center", padding: "0 4px" }}
                   onChange={(e) => setMins((cur) => cur.map((v, j) => (j === i ? e.target.value : v)))} />
               </label>
@@ -584,46 +567,27 @@ function EscalaSectors({ data }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-        <div style={{ fontSize: 13, color: "var(--fg-2)", lineHeight: 1.6, flex: "1 1 320px" }}>
-          Crie os setores da unidade e defina quantas pessoas precisam estar trabalhando em cada dia da semana. A grade marca em vermelho os dias abaixo do mínimo.
-        </div>
-        <button className="btn" data-variant="primary" data-size="sm" onClick={() => setModal("new")}><I.Plus size={13} /> Novo setor</button>
-      </div>
-
-      {sectors.length === 0 ? (
-        <div style={{ fontSize: 13, color: "var(--fg-3)", padding: "20px 0" }}>Nenhum setor ainda. Crie o primeiro (ex.: Cozinha, Salão, Bar).</div>
-      ) : (
-        <div className="card" style={{ overflowX: "auto" }}><div className="card-body" style={{ padding: 0 }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 640 }}>
-            <thead>
-              <tr style={{ textAlign: "left", color: "var(--fg-3)", fontSize: 11.5, textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                <th style={{ padding: "10px 14px" }}>Setor</th>
-                {WEEKDAYS_SHORT.map((w) => <th key={w} style={{ padding: "10px 6px", textAlign: "center", fontFamily: "var(--mono)", fontSize: 10.5 }}>{w}</th>)}
-                <th style={{ padding: "10px 14px", textAlign: "right" }}>Ativos</th>
-                <th style={{ padding: "10px 14px", width: 84 }}></th>
-              </tr>
-            </thead>
-            <tbody>
-              {sectors.map((s) => (
-                <tr key={s.id} style={{ borderTop: "1px solid var(--line)" }}>
-                  <td style={{ padding: "10px 14px", color: "var(--fg-0)" }}>{s.name}</td>
-                  {(s.min_by_weekday || []).map((n, i) => (
-                    <td key={i} style={{ padding: "10px 6px", textAlign: "center", fontFamily: "var(--mono)", color: n ? "var(--fg-0)" : "var(--fg-4)" }}>{n || "—"}</td>
-                  ))}
-                  <td style={{ padding: "10px 14px", textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-1)" }}>{countOf(s.id)}</td>
-                  <td style={{ padding: "10px 14px" }}>
-                    <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-                      <button className="btn" data-variant="ghost" data-size="sm" title="Editar" onClick={() => setModal(s)}><I.Edit size={13} /></button>
-                      <button className="btn" data-variant="ghost" data-size="sm" title="Excluir" onClick={() => setConfirm(s)}><I.Trash size={13} /></button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div></div>
-      )}
+      <CkTableCard style={{ padding: 0 }}
+        title="Setores"
+        sub="Mínimo de pessoas trabalhando por dia da semana · a grade marca em vermelho os dias abaixo do mínimo"
+        right={<button className="btn" data-variant="primary" data-size="sm" onClick={() => setModal("new")}><I.Plus size={13} /> Novo setor</button>}
+        cols={`minmax(0,1.6fr) repeat(7, 48px) 80px 80px`}
+        minWidth={720}
+        head={[{ label: "Setor" }, ...WEEKDAYS_SHORT.map((w) => ({ label: w, align: "center" })), { label: "Ativos", align: "right" }, { label: "" }]}
+        empty="Nenhum setor ainda. Crie o primeiro (ex.: Cozinha, Salão, Bar)."
+        rows={sectors.map((s) => ({
+          key: s.id,
+          cells: [
+            <span style={{ fontWeight: 600, color: "var(--fg-0)" }}>{s.name}</span>,
+            ...(s.min_by_weekday || [0, 0, 0, 0, 0, 0, 0]).map((n) => <span className="tnum" style={{ display: "block", textAlign: "center", color: n ? "var(--fg-0)" : "var(--fg-4)" }}>{n || "—"}</span>),
+            <span className="tnum" style={{ display: "block", textAlign: "right" }}>{countOf(s.id)}</span>,
+            <span style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
+              <button className="btn" data-variant="ghost" data-size="sm" title="Editar" onClick={() => setModal(s)}><I.Edit size={13} /></button>
+              <button className="btn" data-variant="ghost" data-size="sm" title="Excluir" onClick={() => setConfirm(s)}><I.Trash size={13} /></button>
+            </span>,
+          ],
+        }))}
+      />
       {noSector > 0 && <div style={{ fontSize: 12, color: "var(--warn)" }}>{noSector} colaborador(es) ativo(s) sem setor — defina na aba Colaboradores.</div>}
 
       {modal && <EscalaSectorModal initial={modal === "new" ? null : modal} onClose={() => setModal(null)} onSave={save} />}
@@ -676,20 +640,12 @@ function Escala() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div style={{ padding: "20px 28px 0" }}>
-        <div className="h-eyebrow" style={{ marginBottom: 6 }}>Pessoas · Escala</div>
-        <h1 className="h-title">Escala da unidade</h1>
-        <div style={{ display: "flex", gap: 2, borderBottom: "1px solid var(--line)", marginTop: 14, flexWrap: "wrap" }}>
-          {ESC_VIEWS.map((v) => (
-            <button key={v.id} onClick={() => setView(v.id)}
-              style={{ background: "none", border: "none", cursor: "pointer", padding: "8px 14px", fontSize: 13, marginBottom: -1, color: view === v.id ? "var(--fg-0)" : "var(--fg-3)", fontWeight: view === v.id ? 600 : 400, borderBottom: view === v.id ? "2px solid var(--accent-bright)" : "2px solid transparent", display: "inline-flex", alignItems: "center", gap: 6 }}>
-              {v.label}
-              {v.soon && <span style={{ fontSize: 9.5, fontWeight: 600, color: "var(--info)", background: "var(--info-soft)", border: "1px solid var(--info-line)", borderRadius: 999, padding: "1px 6px" }}>em breve</span>}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div style={{ flex: 1, overflow: "auto", padding: "20px 28px 32px" }}>
+      <CkPageHead eyebrow="Pessoas · Escala" title="Escala da unidade" />
+      <CkTabs value={view} onChange={setView} tabs={ESC_VIEWS.map((v) => ({
+        id: v.id,
+        label: v.soon ? <>{v.label}<CkPill tone="info">em breve</CkPill></> : v.label,
+      }))} />
+      <div style={{ flex: 1, overflow: "auto", padding: "20px 32px 32px" }}>
         {view === "grade"     && <EscalaGrid data={data} ym={ym} setYm={setYm} />}
         {view === "pessoas"   && <EscalaMembers data={data} />}
         {view === "setores"   && <EscalaSectors data={data} />}

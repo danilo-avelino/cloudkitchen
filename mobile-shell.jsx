@@ -61,21 +61,25 @@ function MobileApp({ t, setTweak, scope, setScope, page, setPage, toasts, user, 
       {/* Top app bar */}
       <div style={{
         display: "flex", alignItems: "center", gap: 10, flexShrink: 0,
-        padding: "calc(8px + env(safe-area-inset-top)) 14px 8px",
-        borderBottom: "1px solid var(--line)", background: "var(--bg-1)",
+        padding: "calc(8px + env(safe-area-inset-top)) 10px 8px 16px", minHeight: 56,
+        borderBottom: "1px solid var(--line)", background: "var(--bg-0)",
       }}>
-        <img src={(import.meta.env.BASE_URL || "/") + "icon.png"} alt="" style={{ width: 26, height: 26, objectFit: "contain", flexShrink: 0 }} />
+        <img src={(import.meta.env.BASE_URL || "/") + "icon.png"} alt="" style={{ width: 30, height: 30, objectFit: "contain", flexShrink: 0 }} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 15, fontWeight: 600, color: "var(--fg-0)", letterSpacing: "-0.01em" }}>
-            {M_TITLE[page] || "StockKitchen"}
+          <div style={{ fontSize: 16, fontWeight: 600, color: "var(--fg-0)", letterSpacing: "-0.015em", lineHeight: 1.25 }}>
+            {M_TITLE[page] || "Cloud Kitchen"}
           </div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.05em", textTransform: "uppercase", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: 12, color: "var(--fg-3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {user?.tenantName || "Cloud Kitchen"}
           </div>
         </div>
+        {/* Sino · central de alertas do estoque (stock-alerts.jsx) */}
+        {allowed.includes("stock") && window.StockAlertBellMobile && (
+          <window.StockAlertBellMobile onOpenItem={(id) => window.skOpenStockItem(id, setPage)} />
+        )}
         <button onClick={() => setDrawerOpen(true)} aria-label="Menu" style={{
-          width: 40, height: 40, borderRadius: 8, flexShrink: 0,
-          background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)",
+          width: 40, height: 40, borderRadius: 10, flexShrink: 0,
+          background: "var(--bg-1)", border: "1px solid var(--line)", color: "var(--fg-2)",
           display: "grid", placeItems: "center",
         }}><I.More size={18} /></button>
       </div>
@@ -90,7 +94,7 @@ function MobileApp({ t, setTweak, scope, setScope, page, setPage, toasts, user, 
       {/* Bottom nav */}
       <div style={{
         display: "flex", flexShrink: 0, borderTop: "1px solid var(--line)", background: "var(--bg-1)",
-        padding: "0 0 env(safe-area-inset-bottom)",
+        padding: "4px 4px env(safe-area-inset-bottom)",
       }}>
         {primary.map((id) => (
           <BottomNavItem key={id} nav={MNAV_BY_ID[id]} active={page === id} onClick={() => setPage(id)} />
@@ -120,13 +124,13 @@ function MobileApp({ t, setTweak, scope, setScope, page, setPage, toasts, user, 
 function BottomNavItem({ nav, active, onClick }) {
   const Ico = I[nav.icon] || I.Dashboard;
   return (
-    <button onClick={onClick} style={{
-      flex: 1, minWidth: 0, height: 56, background: "transparent", border: "none",
+    <button onClick={onClick} aria-current={active ? "page" : undefined} style={{
+      flex: 1, minWidth: 0, height: 56, background: "transparent", border: "none", borderRadius: 10,
       display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3,
       color: active ? "var(--accent-bright)" : "var(--fg-3)",
     }}>
-      <Ico size={19} stroke={active ? 2 : 1.5} />
-      <span style={{ fontSize: 10, fontWeight: active ? 600 : 400, whiteSpace: "nowrap", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }}>
+      <Ico size={21} stroke={active ? 1.9 : 1.6} />
+      <span style={{ fontSize: 11, fontWeight: active ? 600 : 500, whiteSpace: "nowrap", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }}>
         {nav.short || nav.label}
       </span>
     </button>
@@ -138,24 +142,25 @@ function MobileDrawer({ allowed, page, user, theme, onNavigate, onSwitchTenant, 
   const items = allowed.map((id) => MNAV_BY_ID[id]).filter(Boolean);
   const initials = user?.name?.split(" ").map((n) => n[0]).slice(0, 2).join("") || "?";
   return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 400, background: "rgba(7,8,10,0.6)", display: "flex", justifyContent: "flex-end", animation: "fadeUp 140ms ease both" }}>
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 400, background: "rgba(22,24,27,0.45)", display: "flex", justifyContent: "flex-end", animation: "fadeUp 140ms ease both" }}>
       <div onClick={(e) => e.stopPropagation()} style={{
         width: "82%", maxWidth: 340, height: "100%", background: "var(--bg-1)",
-        borderLeft: "1px solid var(--line-strong)", display: "flex", flexDirection: "column",
+        borderLeft: "1px solid var(--line)", borderRadius: "18px 0 0 18px", display: "flex", flexDirection: "column",
+        boxShadow: "var(--shadow-float)",
       }}>
         {/* Header do drawer */}
         <div style={{ padding: "calc(14px + env(safe-area-inset-top)) 16px 14px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", gap: 10 }}>
-          <div style={{ width: 34, height: 34, borderRadius: 8, background: "var(--accent)", color: "#cfeede", display: "grid", placeItems: "center", fontSize: 12, fontWeight: 600, flexShrink: 0 }}>{initials}</div>
+          <div style={{ width: 36, height: 36, borderRadius: "50%", background: "var(--accent-soft)", color: "var(--accent-bright)", display: "grid", placeItems: "center", fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>{initials}</div>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{user?.name || "Usuário"}</div>
-            <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em" }}>{(user?.role || "").toUpperCase()}</div>
+            <div style={{ fontSize: 14.5, fontWeight: 600, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{user?.name || "Usuário"}</div>
+            <div style={{ fontSize: 12, color: "var(--fg-3)" }}>{(window.ROLE_LABEL || {})[user?.role] || user?.role || ""}</div>
           </div>
-          <button onClick={onClose} aria-label="Fechar" style={{ width: 36, height: 36, borderRadius: 8, background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-2)", display: "grid", placeItems: "center" }}><I.X size={15} /></button>
+          <button onClick={onClose} aria-label="Fechar" style={{ width: 40, height: 40, borderRadius: 10, background: "var(--bg-1)", border: "1px solid var(--line)", color: "var(--fg-2)", display: "grid", placeItems: "center" }}><I.X size={16} /></button>
         </div>
 
         {/* Lista de módulos */}
         <div style={{ flex: 1, overflow: "auto", WebkitOverflowScrolling: "touch", padding: "10px 10px" }}>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.1em", textTransform: "uppercase", padding: "6px 8px" }}>Módulos</div>
+          <div style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-3)", padding: "6px 10px" }}>Módulos</div>
           {items.map((nav) => {
             const Ico = I[nav.icon] || I.Dashboard;
             const active = page === nav.id;
@@ -164,17 +169,17 @@ function MobileDrawer({ allowed, page, user, theme, onNavigate, onSwitchTenant, 
             return (
               <button key={nav.id} onClick={() => onNavigate(nav.id)} style={{
                 display: "flex", alignItems: "center", gap: 12, width: "100%",
-                padding: "12px 10px", borderRadius: 8, border: "none",
+                padding: "12px 10px", borderRadius: 10, border: "none",
                 background: active ? "var(--bg-3)" : "transparent",
                 color: active ? "var(--fg-0)" : "var(--fg-1)", textAlign: "left",
               }}>
-                <Ico size={17} stroke={1.5} style={{ color: active ? "var(--accent-bright)" : "var(--fg-2)", flexShrink: 0 }} />
-                <span style={{ flex: 1, fontSize: 14, color: adapted ? undefined : "var(--fg-2)" }}>{nav.label}</span>
+                <Ico size={18} stroke={1.6} style={{ color: active ? "var(--accent-bright)" : "var(--fg-2)", flexShrink: 0 }} />
+                <span style={{ flex: 1, fontSize: 15, fontWeight: 500, color: adapted ? undefined : "var(--fg-2)" }}>{nav.label}</span>
                 {!adapted && (
                   <span style={{
-                    flexShrink: 0, fontFamily: "var(--mono)", fontSize: 9, letterSpacing: "0.04em", textTransform: "uppercase",
-                    color: "var(--fg-3)", background: "var(--bg-2)", border: "1px solid var(--line)",
-                    borderRadius: 999, padding: "2px 7px",
+                    flexShrink: 0, fontSize: 11, fontWeight: 600,
+                    color: "var(--fg-3)", background: "var(--bg-3)",
+                    borderRadius: 999, padding: "2px 8px",
                   }}>desktop</span>
                 )}
               </button>
@@ -184,7 +189,7 @@ function MobileDrawer({ allowed, page, user, theme, onNavigate, onSwitchTenant, 
           {/* Trocar conta */}
           {tenants.length > 1 && (
             <>
-              <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.1em", textTransform: "uppercase", padding: "14px 8px 6px" }}>Conta</div>
+              <div style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-3)", padding: "14px 10px 6px" }}>Conta</div>
               {tenants.map((tn) => {
                 const active = tn.id === user?.tenantId;
                 return (
@@ -196,7 +201,7 @@ function MobileDrawer({ allowed, page, user, theme, onNavigate, onSwitchTenant, 
                     <span style={{ width: 7, height: 7, borderRadius: 50, flexShrink: 0, background: active ? "var(--accent-bright)" : "var(--fg-4)" }} />
                     <span style={{ flex: 1, minWidth: 0 }}>
                       <span style={{ display: "block", fontSize: 13, color: active ? "var(--fg-0)" : "var(--fg-1)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{tn.name}</span>
-                      <span style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--fg-3)", textTransform: "uppercase" }}>{tn.role}</span>
+                      <span style={{ fontSize: 11.5, color: "var(--fg-3)" }}>{(window.ROLE_LABEL || {})[tn.role] || tn.role}</span>
                     </span>
                     {active && <I.Check size={14} style={{ color: "var(--accent-bright)", flexShrink: 0 }} />}
                   </button>
@@ -231,7 +236,7 @@ function DesktopFallback({ page, scope, setPage, user, onLogout }) {
       {!dismissed && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: "var(--warn-soft)", borderBottom: "1px solid var(--warn-line)", flexShrink: 0 }}>
           <I.AlertTriangle size={13} style={{ color: "var(--warn)", flexShrink: 0 }} />
-          <span style={{ fontSize: 11.5, color: "var(--fg-1)", flex: 1 }}>Tela ainda não otimizada para celular.</span>
+          <span style={{ fontSize: 12.5, color: "var(--fg-1)", flex: 1 }}>Tela ainda não otimizada para celular.</span>
           <button onClick={() => setDismissed(true)} aria-label="Ok" style={{ width: 26, height: 26, borderRadius: 6, background: "transparent", border: "none", color: "var(--fg-3)", display: "grid", placeItems: "center", flexShrink: 0 }}><I.X size={13} /></button>
         </div>
       )}

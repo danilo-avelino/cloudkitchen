@@ -16,22 +16,22 @@ import {
   CMV_TARGET, cmvBand, buildWeeklyAnalysis, projectCurrentWeek,
 } from "./lib-cmv-weekly.js";
 
-const CMV_SKY      = "#38bdf8";
-const CMV_SKY_SOFT = "rgba(56,189,248,0.14)";
-const CMV_SKY_LINE = "rgba(56,189,248,0.34)";
+// "Ótimo" usa o azul informativo do tema (o azul-céu antigo sumia sobre o fundo claro).
+const CMV_SKY      = "var(--info)";
+const CMV_SKY_SOFT = "var(--info-soft)";
+const CMV_SKY_LINE = "var(--info-line)";
 
 function cmvTone(pct) {
   if (pct < 30) return { fg: CMV_SKY,        bg: CMV_SKY_SOFT,        line: CMV_SKY_LINE,        label: "Ótimo"    };
-  if (pct < 35) return { fg: "var(--ok)",    bg: "var(--accent-soft)", line: "var(--accent-line)", label: "Saudável" };
+  if (pct < 35) return { fg: "var(--ok)",    bg: "var(--ok-soft)",     line: "var(--ok-line)",     label: "Saudável" };
   if (pct < 40) return { fg: "var(--warn)",  bg: "var(--warn-soft)",   line: "var(--warn-line)",   label: "Alerta"   };
   return        { fg: "var(--crit)",  bg: "var(--crit-soft)",   line: "var(--crit-line)",   label: "Crítico"  };
 }
 
+// Fundo da célula do heatmap · cor da faixa misturada ao fundo do card (claro e escuro).
 function cmvCellBg(pct) {
-  if (pct < 30) return "rgba(56,189,248,0.5)";
-  if (pct < 35) return "rgba(45,140,102,0.55)";
-  if (pct < 40) return "rgba(194,132,58,0.55)";
-  return "rgba(176,69,69,0.7)";
+  const c = pct < 30 ? CMV_SKY : pct < 35 ? "var(--ok)" : pct < 40 ? "var(--warn)" : "var(--crit)";
+  return `color-mix(in srgb, ${c} 24%, var(--bg-1))`;
 }
 
 const _fmtBRLc  = (v) => "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -987,13 +987,13 @@ function CMV({ setPage }) {
   if (pageLoading) return <PageLoading label="Carregando CMV & margem…" variant="dashboard" />;
 
   return (
-    <div style={{ padding: "20px 28px 32px", display: "flex", flexDirection: "column", gap: 20, overflow: "auto", height: "100%" }} className="stagger">
+    <div style={{ display: "flex", flexDirection: "column", overflow: "auto", height: "100%" }}>
       {/* Header */}
-      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 12 }}>
+      <header style={{ padding: "28px 32px 0", display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div className="h-eyebrow" style={{ marginBottom: 6, color: hasData ? headerTone.fg : "var(--fg-3)" }}>
+          <div className="h-eyebrow" style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 7 }}>
             {hasData
-              ? <>CMV consolidado · <span style={{ fontWeight: 500 }}>{totals.cmv.toFixed(1)}%</span> · {headerTone.label.toLowerCase()}</>
+              ? <><span style={{ width: 8, height: 8, borderRadius: "50%", background: headerTone.fg, flexShrink: 0 }} />CMV consolidado <span className="tnum" style={{ color: "var(--fg-0)", fontWeight: 600 }}>{totals.cmv.toFixed(1)}%</span> · {headerTone.label.toLowerCase()}</>
               : "Sem dados no período"}
           </div>
           <h1 className="h-title">CMV &amp; margem</h1>
@@ -1002,49 +1002,48 @@ function CMV({ setPage }) {
             e do <strong style={{ color: "var(--fg-1)" }}>faturamento</strong> de cada operação · {periodLabel}.
           </p>
           {excluded.count > 0 && (
-            <div style={{
+            <div className="tnum" style={{
               display: "inline-flex", alignItems: "center", gap: 8,
-              marginTop: 8, padding: "4px 10px",
-              background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 99,
-              fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-2)",
-              letterSpacing: "0.04em",
+              marginTop: 10, padding: "5px 12px",
+              background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 999,
+              fontSize: 12.5, color: "var(--fg-2)",
             }} title="Configurado em Estoque · botão CMV de cada insumo">
-              <span style={{ width: 6, height: 6, borderRadius: 50, background: "var(--fg-3)" }} />
+              <span style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--fg-4)" }} />
               {excluded.count} {excluded.count === 1 ? "item excluído" : "itens excluídos"} do CMV
               <span style={{ color: "var(--fg-3)" }}>·</span>
               <span>{_fmtBRLci(excluded.total)} não computado no período</span>
             </div>
           )}
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-          {view !== "semanal" && view !== "insumos" && <CmvPeriodTabs value={period} onChange={setPeriod} />}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
           {loading && (
             <span style={{
-              display: "inline-flex", alignItems: "center", gap: 6,
-              fontFamily: "var(--mono)", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase",
-              padding: "3px 9px", borderRadius: 99,
-              color: "var(--accent-bright)", background: "var(--accent-soft)",
-              border: "1px solid var(--accent-line)", whiteSpace: "nowrap",
+              display: "inline-flex", alignItems: "center", gap: 7,
+              fontSize: 12.5, fontWeight: 500,
+              padding: "0 11px", height: 28, borderRadius: 999,
+              color: "var(--accent-bright)", background: "var(--accent-soft)", whiteSpace: "nowrap",
             }} title="Buscando dados do período selecionado">
               <span aria-hidden="true" style={{
-                width: 10, height: 10, borderRadius: "50%",
-                border: "1.5px solid var(--line-strong)", borderTopColor: "var(--accent-bright)",
+                width: 11, height: 11, borderRadius: "50%",
+                border: "1.5px solid var(--accent-line)", borderTopColor: "var(--accent-bright)",
                 animation: "pl-spin 0.9s linear infinite",
               }} />
               Atualizando…
             </span>
           )}
+          {view !== "semanal" && view !== "insumos" && <CmvPeriodTabs value={period} onChange={setPeriod} />}
         </div>
-      </div>
+      </header>
 
+      {/* Alterna entre consolidado, por item, semanal e análise de insumos */}
+      <CmvViewTabs value={view} onChange={setView} />
+
+      <div className="stagger" style={{ padding: "20px 32px 40px", display: "flex", flexDirection: "column", gap: 20 }}>
       {/* Conteúdo dependente do período · vira skeleton enquanto recarrega ao trocar o filtro */}
       {loading ? (
         <CmvLoadingSkeleton />
       ) : (
       <>
-
-      {/* Alterna entre a visão consolidada e o consolidado por item */}
-      <CmvViewTabs value={view} onChange={setView} />
 
       {view === "items" ? (
         <CmvItemsView
@@ -1086,7 +1085,7 @@ function CMV({ setPage }) {
       ) : (
       <>
       {/* KPI consolidado */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }}>
+      <CmvKpiStrip cols={4}>
         <CmvKpiCard
           label="CMV %"
           value={hasData ? `${totals.cmv.toFixed(1)}%` : "—"}
@@ -1111,36 +1110,36 @@ function CMV({ setPage }) {
           tone={hasData ? headerTone : null}
           mode="margin"
         />
-      </div>
+      </CmvKpiStrip>
 
       {/* Régua de faixas */}
       {hasData && <CmvScaleLegend pct={totals.cmv} />}
 
       {/* Heatmap */}
-      <div className="card">
-        <div className="card-header">
+      <div className="card" style={{ overflow: "hidden" }}>
+        <div className="card-header" style={{ flexWrap: "wrap" }}>
           <div>
-            <h3 className="card-title">CMV diário · operação × dia</h3>
-            <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-              Cor por faixa absoluta de CMV (não pela meta) · últimos 7 dias
+            <h3 className="card-title">CMV diário por operação</h3>
+            <span className="card-sub" style={{ display: "block", marginTop: 3 }}>
+              Últimos 7 dias · cor pela faixa de CMV (não pela meta) · clique num dia para detalhar
             </span>
           </div>
           <CmvLegendInline />
         </div>
-        <div className="card-body" style={{ overflow: "auto" }}>
+        <div className="card-body" style={{ overflow: "auto", padding: "12px 16px 16px" }}>
           {heat.rows.length === 0 ? (
-            <div style={{ padding: "24px 0", textAlign: "center", fontSize: 12, color: "var(--fg-3)" }}>
+            <div style={{ padding: "24px 0", textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>
               Sem movimentação ou faturamento nos últimos 7 dias.
             </div>
           ) : (
           <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0 }}>
             <thead>
               <tr>
-                <th style={{ width: 160, padding: "8px 12px", fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", textAlign: "left", fontWeight: 400 }}>Operação</th>
+                <th style={{ width: 170, padding: "6px 10px 8px", fontSize: 12, color: "var(--fg-3)", textAlign: "left", fontWeight: 500 }}>Operação</th>
                 {heat.days.map((d) => (
-                  <th key={d} style={{ padding: "8px 4px", fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em", textAlign: "center", fontWeight: 400 }}>{d}</th>
+                  <th key={d} className="tnum" style={{ padding: "6px 3px 8px", fontSize: 12, color: "var(--fg-3)", textAlign: "center", fontWeight: 500, whiteSpace: "nowrap" }}>{d}</th>
                 ))}
-                <th style={{ padding: "8px 12px", fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", textAlign: "right", fontWeight: 400 }}>Média</th>
+                <th style={{ padding: "6px 10px 8px", fontSize: 12, color: "var(--fg-3)", textAlign: "right", fontWeight: 500 }}>Média</th>
               </tr>
             </thead>
             <tbody>
@@ -1150,44 +1149,42 @@ function CMV({ setPage }) {
                 const avg = valid.length > 0 ? valid.reduce((s, v) => s + v, 0) / valid.length : null;
                 return (
                   <tr key={row.op}>
-                    <td style={{ padding: "8px 12px", borderTop: "1px solid var(--line-soft)" }}>
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--fg-0)" }}>
-                        <span style={{ width: 6, height: 6, borderRadius: 50, background: op?.color || "var(--fg-3)" }} />
+                    <td style={{ padding: "3px 10px" }}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 500, color: "var(--fg-0)" }}>
+                        <span style={{ width: 8, height: 8, borderRadius: "50%", background: op?.color || "var(--fg-3)", flexShrink: 0 }} />
                         {op?.name || row.op}
                       </span>
                     </td>
                     {row.values.map((v, i) => (
-                      <td key={i} style={{ padding: 4, borderTop: "1px solid var(--line-soft)" }}>
+                      <td key={i} style={{ padding: 3 }}>
                         {v == null ? (
                           <div style={{
-                            background: "var(--bg-2)", border: "1px solid var(--line)",
-                            padding: "10px 6px", textAlign: "center",
-                            fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)",
-                            borderRadius: 2,
+                            background: "var(--bg-2)", padding: "11px 6px", textAlign: "center",
+                            fontSize: 12.5, color: "var(--fg-4)", borderRadius: 8,
                           }}>—</div>
                         ) : (
-                          <div
+                          <button
+                            type="button"
+                            className="tnum sk-cmv-heat"
                             onClick={() => setDayDetail({ op: row.op, date: heat.dates[i] })}
                             style={{
+                              display: "block", width: "100%", border: 0,
                               background: cmvCellBg(v),
-                              border: "1px solid var(--line)",
-                              padding: "10px 6px", textAlign: "center",
-                              fontFamily: "var(--mono)", fontSize: 11.5,
-                              color: "var(--fg-0)", fontWeight: 500,
-                              borderRadius: 2, position: "relative", cursor: "pointer",
+                              padding: "11px 6px", textAlign: "center", fontFamily: "inherit",
+                              fontSize: 12.5, fontWeight: 600, color: "var(--fg-0)",
+                              borderRadius: 8, cursor: "pointer",
                             }}
                             title={`${v.toFixed(1)}% · clique para detalhar o dia`}
                           >
                             {v.toFixed(1)}
-                          </div>
+                          </button>
                         )}
                       </td>
                     ))}
-                    <td className="mono" style={{
-                      padding: "8px 12px", textAlign: "right",
+                    <td className="tnum" style={{
+                      padding: "3px 10px", textAlign: "right",
                       color: avg == null ? "var(--fg-3)" : cmvTone(avg).fg,
-                      fontSize: 12, fontWeight: 500,
-                      borderTop: "1px solid var(--line-soft)",
+                      fontSize: 13, fontWeight: 600,
                     }}>
                       {avg == null ? "—" : `${avg.toFixed(1)}%`}
                     </td>
@@ -1214,7 +1211,7 @@ function CMV({ setPage }) {
       {/* Por operação · faturamento × custo × CMV × margem */}
       <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 12, alignItems: "start" }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <div className="card">
+        <div className="card" style={{ overflow: "hidden" }}>
           <div className="card-header">
             <h3 className="card-title">Resultado por operação</h3>
             <span className="card-sub">Faturamento, custo de saídas e margem · {periodLabel}</span>
@@ -1240,14 +1237,14 @@ function CMV({ setPage }) {
                   <tr key={r.op}>
                     <td>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        <span style={{ width: 6, height: 6, borderRadius: 50, background: op?.color || "var(--fg-3)" }} />
+                        <span style={{ width: 8, height: 8, borderRadius: "50%", background: op?.color || "var(--fg-3)", flexShrink: 0 }} />
                         <span style={{ color: "var(--fg-0)", fontWeight: 500 }}>{op?.name || r.op}</span>
                       </span>
                     </td>
                     <td className="num">{_fmtBRLci(r.revenue)}</td>
                     <td className="num">{_fmtBRLci(r.cogs)}</td>
                     <td className="num">
-                      <span className="mono" style={{ color: tone.fg, fontWeight: 500 }}>{r.cmv.toFixed(1)}%</span>
+                      <span style={{ color: tone.fg, fontWeight: 600 }}>{r.cmv.toFixed(1)}%</span>
                     </td>
                     <td>
                       <CmvBar pct={r.cmv} max={45} tone={tone} />
@@ -1281,23 +1278,23 @@ function CMV({ setPage }) {
               const op = c.op ? MOCK.opById(c.op) : null;
               return (
                 <div key={i} style={{
-                  display: "grid", gridTemplateColumns: "1fr 100px",
-                  gap: 10, alignItems: "center",
-                  padding: "12px 16px",
+                  display: "grid", gridTemplateColumns: "1fr auto",
+                  gap: 12, alignItems: "center",
+                  padding: "12px 20px",
                   borderBottom: i < topConsumed.length - 1 ? "1px solid var(--line-soft)" : "none",
                 }}>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 12.5, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    <div style={{ fontSize: 13, fontWeight: 500, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {itemName}
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 3 }}>
-                      {op && <span style={{ width: 4, height: 4, borderRadius: 50, background: op.color }} />}
-                      <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+                      {op && <span style={{ width: 7, height: 7, borderRadius: "50%", background: op.color, flexShrink: 0 }} />}
+                      <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>
                         {op ? `${op.short} · ` : ""}{(Number(itemQty) || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} {c.unit}
                       </span>
                     </div>
                   </div>
-                  <span className="mono" style={{ fontSize: 13, color: "var(--fg-0)", fontWeight: 500, textAlign: "right" }}>
+                  <span className="tnum" style={{ fontSize: 13.5, color: "var(--fg-0)", fontWeight: 600, textAlign: "right" }}>
                     {_fmtBRLc(itemCost)}
                   </span>
                 </div>
@@ -1310,6 +1307,7 @@ function CMV({ setPage }) {
       )}
       </>
       )}
+      </div>
 
       {weekDetail && (
         <CmvWeekDetailModal
@@ -1340,29 +1338,28 @@ function CMV({ setPage }) {
 function CmvLoadingSkeleton() {
   const skel = (w, h, extra) => <div className="skel" style={{ width: w, height: h, ...(extra || {}) }} />;
   const card = (children) => (
-    <div style={{ padding: 16, background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 6, display: "flex", flexDirection: "column", gap: 12 }}>
+    <div style={{ padding: 18, background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: "var(--r-card)", display: "flex", flexDirection: "column", gap: 12 }}>
       {children}
     </div>
   );
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp 200ms ease both" }}>
-      {skel(180, 32, { borderRadius: 6 })}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }}>
+      <CmvKpiStrip cols={4}>
         {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="kpi" style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 10 }}>
-            {skel(60, 9)}
+          <div key={i} style={{ background: "var(--bg-1)", padding: "16px 18px", display: "flex", flexDirection: "column", gap: 10 }}>
+            {skel(70, 11)}
             {skel(110, 24)}
-            {skel(80, 9)}
+            {skel(90, 11)}
           </div>
         ))}
-      </div>
-      {card(<>{skel(140, 12)}{skel("100%", 200, { borderRadius: 4 })}</>)}
+      </CmvKpiStrip>
+      {card(<>{skel(140, 12)}{skel("100%", 200, { borderRadius: 8 })}</>)}
       <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 12, alignItems: "start" }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          {card(<>{skel(160, 12)}{Array.from({ length: 4 }).map((_, i) => <div key={i} className="skel" style={{ width: "100%", height: 26, borderRadius: 4 }} />)}</>)}
-          {card(<>{skel(140, 12)}{Array.from({ length: 3 }).map((_, i) => <div key={i} className="skel" style={{ width: "100%", height: 30, borderRadius: 4 }} />)}</>)}
+          {card(<>{skel(160, 12)}{Array.from({ length: 4 }).map((_, i) => <div key={i} className="skel" style={{ width: "100%", height: 26, borderRadius: 8 }} />)}</>)}
+          {card(<>{skel(140, 12)}{Array.from({ length: 3 }).map((_, i) => <div key={i} className="skel" style={{ width: "100%", height: 30, borderRadius: 8 }} />)}</>)}
         </div>
-        {card(<>{skel(140, 12)}{Array.from({ length: 6 }).map((_, i) => <div key={i} className="skel" style={{ width: "100%", height: 30, borderRadius: 4 }} />)}</>)}
+        {card(<>{skel(140, 12)}{Array.from({ length: 6 }).map((_, i) => <div key={i} className="skel" style={{ width: "100%", height: 30, borderRadius: 8 }} />)}</>)}
       </div>
     </div>
   );
@@ -1376,26 +1373,35 @@ function CmvPeriodTabs({ value, onChange }) {
     { id: "30d",       label: "30 dias" },
     { id: "mtd",       label: "Mês atual" },
   ];
+  return <CmvSeg ariaLabel="Período" options={opts} value={value} onChange={onChange} />;
+}
+
+// Controle segmentado (mesmo padrão do Dashboard) · item ativo com fundo grafite.
+// options: [{ id, label, color? }] — color desenha o ponto da operação.
+function CmvSeg({ options, value, onChange, ariaLabel }) {
   return (
-    <div style={{ display: "flex", padding: 2, background: "var(--bg-2)", borderRadius: 4, border: "1px solid var(--line)" }}>
-      {opts.map((o) => {
-        const active = o.id === value;
+    <div role="group" aria-label={ariaLabel} style={{ display: "inline-flex", flexWrap: "wrap", gap: 2, padding: 3, background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 11 }}>
+      {options.map((o) => {
+        const on = o.id === value;
         return (
-          <button key={o.id} onClick={() => onChange(o.id)} style={{
-            padding: "5px 12px", fontSize: 12,
-            background: active ? "var(--bg-3)" : "transparent",
-            border: "none", borderRadius: 2, cursor: "pointer",
-            color: active ? "var(--fg-0)" : "var(--fg-2)",
-            fontWeight: active ? 500 : 400,
-            letterSpacing: "-0.005em",
-          }}>{o.label}</button>
+          <button key={o.id} type="button" aria-pressed={on} onClick={() => onChange(o.id)}
+            className={on ? undefined : "sk-dash-tab"}
+            style={{
+              display: "inline-flex", alignItems: "center", gap: 6,
+              height: 30, padding: "0 12px", borderRadius: 8, border: 0, cursor: "pointer",
+              fontSize: 13, fontWeight: 500, fontFamily: "inherit", whiteSpace: "nowrap",
+              background: on ? "var(--fg-0)" : "transparent", color: on ? "var(--bg-1)" : "var(--fg-2)",
+            }}>
+            {o.color && <span style={{ width: 8, height: 8, borderRadius: "50%", background: o.color, flexShrink: 0 }} />}
+            {o.label}
+          </button>
         );
       })}
     </div>
   );
 }
 
-// Alterna entre a visão consolidada (heatmap + por operação) e o consolidado por item.
+// Abas da página (sublinhado, como no Estoque) · consolidado, por item, semanal e insumos.
 function CmvViewTabs({ value, onChange }) {
   const opts = [
     { id: "consolidado", label: "Consolidado" },
@@ -1404,21 +1410,45 @@ function CmvViewTabs({ value, onChange }) {
     { id: "insumos",     label: "Análise de insumos" },
   ];
   return (
-    <div style={{ display: "inline-flex", padding: 2, background: "var(--bg-2)", borderRadius: 6, border: "1px solid var(--line)", alignSelf: "flex-start" }}>
+    <nav style={{ display: "flex", flexWrap: "wrap", gap: 22, padding: "14px 32px 0", borderBottom: "1px solid var(--line)" }}>
       {opts.map((o) => {
         const active = o.id === value;
         return (
-          <button key={o.id} onClick={() => onChange(o.id)} style={{
-            padding: "6px 16px", fontSize: 12.5,
-            background: active ? "var(--bg-3)" : "transparent",
-            border: "none", borderRadius: 4, cursor: "pointer",
+          <button key={o.id} type="button" onClick={() => onChange(o.id)} aria-current={active ? "page" : undefined} style={{
+            background: "transparent", border: "none", fontFamily: "inherit",
+            padding: "10px 0 12px", fontSize: 13.5, cursor: "pointer",
             color: active ? "var(--fg-0)" : "var(--fg-2)",
-            fontWeight: active ? 500 : 400,
+            fontWeight: active ? 600 : 500,
             letterSpacing: "-0.005em",
+            borderBottom: `2px solid ${active ? "var(--accent-bright)" : "transparent"}`,
+            marginBottom: -1,
           }}>{o.label}</button>
         );
       })}
+    </nav>
+  );
+}
+
+// Faixa de KPIs · um card só, células separadas por 1px (padrão do Dashboard/Estoque).
+function CmvKpiStrip({ cols = 4, style, children }) {
+  return (
+    <div style={{
+      display: "grid", gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: 1,
+      background: "var(--line)", border: "1px solid var(--line)", borderRadius: "var(--r-card)", overflow: "hidden",
+      ...style,
+    }}>
+      {children}
     </div>
+  );
+}
+
+// Selo arredondado (fundo suave + texto no tom). dot desenha o ponto antes do texto.
+function CmvPill({ c, b, dot, children }) {
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 22, padding: "0 9px", borderRadius: 999, fontSize: 12, fontWeight: 600, color: c, background: b, whiteSpace: "nowrap", flexShrink: 0 }}>
+      {dot && <span style={{ width: 6, height: 6, borderRadius: "50%", background: c }} />}
+      {children}
+    </span>
   );
 }
 
@@ -1437,7 +1467,7 @@ function CmvSharedBox({ data, periodLabel, source }) {
           </span>
         </div>
         {data.total > 0 && (
-          <span className="mono" style={{ fontSize: 13, color: "var(--fg-0)", fontWeight: 500 }}>{_fmtBRLc(data.total)}</span>
+          <span className="tnum" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 600 }}>{_fmtBRLc(data.total)}</span>
         )}
       </div>
       <div style={{ display: "flex", flexDirection: "column" }}>
@@ -1448,19 +1478,19 @@ function CmvSharedBox({ data, periodLabel, source }) {
         ) : rows.map((r, i) => {
           const w = max > 0 ? (r.cost / max) * 100 : 0;
           return (
-            <div key={r.slug} style={{ padding: "10px 16px", borderBottom: i < rows.length - 1 ? "1px solid var(--line-soft)" : "none" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 6 }}>
+            <div key={r.slug} style={{ padding: "12px 20px", borderBottom: i < rows.length - 1 ? "1px solid var(--line-soft)" : "none" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 7 }}>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                  <span style={{ width: 6, height: 6, borderRadius: 50, background: r.color, flexShrink: 0 }} />
-                  <span style={{ color: "var(--fg-0)", fontSize: 12.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.name}</span>
+                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: r.color, flexShrink: 0 }} />
+                  <span style={{ color: "var(--fg-0)", fontSize: 13, fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.name}</span>
                 </span>
                 <span style={{ display: "inline-flex", alignItems: "baseline", gap: 8, flexShrink: 0 }}>
-                  <span className="mono" style={{ fontSize: 12.5, color: "var(--fg-0)", fontWeight: 500 }}>{_fmtBRLc(r.cost)}</span>
-                  <span className="mono" style={{ fontSize: 10.5, color: "var(--fg-3)", minWidth: 42, textAlign: "right" }}>{r.pct.toFixed(1)}%</span>
+                  <span className="tnum" style={{ fontSize: 13, color: "var(--fg-0)", fontWeight: 600 }}>{_fmtBRLc(r.cost)}</span>
+                  <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)", minWidth: 44, textAlign: "right" }}>{r.pct.toFixed(1)}%</span>
                 </span>
               </div>
-              <div style={{ position: "relative", height: 6, background: "var(--bg-3)", borderRadius: 4, overflow: "hidden" }}>
-                <div style={{ position: "absolute", left: 0, top: 0, height: "100%", width: `${w}%`, background: r.color }} />
+              <div style={{ position: "relative", height: 6, background: "var(--bg-3)", borderRadius: 999, overflow: "hidden" }}>
+                <div style={{ position: "absolute", left: 0, top: 0, height: "100%", width: `${w}%`, background: r.color, borderRadius: 999 }} />
               </div>
             </div>
           );
@@ -1482,32 +1512,10 @@ function CmvItemsView({ rows, totalCost, scope, availableOps, opFilter, onOpFilt
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {/* Filtro por operação */}
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", marginRight: 2 }}>
-          Operação
-        </span>
-        <div style={{ display: "flex", padding: 2, background: "var(--bg-2)", borderRadius: 4, border: "1px solid var(--line)", flexWrap: "wrap" }}>
-          {[{ slug: "all", name: "Todas", color: null }, ...availableOps].map((o) => {
-            const active = o.slug === opFilter;
-            return (
-              <button key={o.slug} onClick={() => onOpFilter(o.slug)} style={{
-                display: "inline-flex", alignItems: "center", gap: 6,
-                padding: "5px 12px", fontSize: 12,
-                background: active ? "var(--bg-3)" : "transparent",
-                border: "none", borderRadius: 2, cursor: "pointer",
-                color: active ? "var(--fg-0)" : "var(--fg-2)",
-                fontWeight: active ? 500 : 400,
-              }}>
-                {o.color && <span style={{ width: 6, height: 6, borderRadius: 50, background: o.color }} />}
-                {o.name}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <CmvOpFilterBar availableOps={availableOps} opFilter={opFilter} onOpFilter={onOpFilter} />
 
       {/* KPIs do escopo filtrado */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }}>
+      <CmvKpiStrip cols={4}>
         <CmvKpiCard
           label="CMV %"
           value={scope.hasData && scope.revenue > 0 ? `${scope.cmv.toFixed(1)}%` : "—"}
@@ -1530,13 +1538,13 @@ function CmvItemsView({ rows, totalCost, scope, availableOps, opFilter, onOpFilt
           value={rows.length || "—"}
           sub={`distintos · ${periodLabel}`}
         />
-      </div>
+      </CmvKpiStrip>
 
       {/* Tabela consolidada por item */}
-      <div className="card">
+      <div className="card" style={{ overflow: "hidden" }}>
         <div className="card-header">
           <div>
-            <h3 className="card-title">Consolidado por item · TOP 10 mais consumidos</h3>
+            <h3 className="card-title">Os 10 itens mais consumidos</h3>
             <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
               Participação no custo total de consumo · {periodLabel}
             </span>
@@ -1563,23 +1571,23 @@ function CmvItemsView({ rows, totalCost, scope, availableOps, opFilter, onOpFilt
               const w   = maxCost > 0 ? (r.cost / maxCost) * 100 : 0;
               return (
                 <tr key={r.id}>
-                  <td className="mono" style={{ color: "var(--fg-3)", fontSize: 11.5 }}>{i + 1}</td>
+                  <td className="tnum" style={{ color: "var(--fg-3)", fontSize: 12.5 }}>{i + 1}</td>
                   <td>
-                    <div style={{ color: "var(--fg-0)", fontWeight: 500, fontSize: 12.5 }}>{r.name}</div>
+                    <div style={{ color: "var(--fg-0)", fontWeight: 500, fontSize: 13 }}>{r.name}</div>
                     {r.category && (
-                      <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em", textTransform: "uppercase", marginTop: 2 }}>
+                      <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 2 }}>
                         {r.category}
                       </div>
                     )}
                   </td>
-                  <td className="num mono" style={{ color: "var(--fg-1)", fontSize: 12 }}>
+                  <td className="num" style={{ color: "var(--fg-1)" }}>
                     {(Number(r.qty) || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} {r.unit}
                   </td>
-                  <td className="num mono" style={{ color: "var(--fg-0)", fontWeight: 500 }}>{_fmtBRLc(r.cost)}</td>
-                  <td className="num mono" style={{ color: "var(--fg-0)" }}>{pct.toFixed(1)}%</td>
+                  <td className="num" style={{ color: "var(--fg-0)", fontWeight: 600 }}>{_fmtBRLc(r.cost)}</td>
+                  <td className="num" style={{ color: "var(--fg-0)" }}>{pct.toFixed(1)}%</td>
                   <td>
-                    <div style={{ position: "relative", height: 7, background: "var(--bg-3)", borderRadius: 4, overflow: "hidden", minWidth: 120 }}>
-                      <div style={{ position: "absolute", left: 0, top: 0, height: "100%", width: `${w}%`, background: CMV_SKY }} />
+                    <div style={{ position: "relative", height: 6, background: "var(--bg-3)", borderRadius: 999, overflow: "hidden", minWidth: 120 }}>
+                      <div style={{ position: "absolute", left: 0, top: 0, height: "100%", width: `${w}%`, background: "var(--accent-bright)", borderRadius: 999 }} />
                     </div>
                   </td>
                 </tr>
@@ -1587,11 +1595,11 @@ function CmvItemsView({ rows, totalCost, scope, availableOps, opFilter, onOpFilt
             })}
             {rest.length > 0 && (
               <tr>
-                <td className="mono" style={{ color: "var(--fg-3)", fontSize: 11.5 }}>—</td>
-                <td className="dim" style={{ fontSize: 12 }}>+ {rest.length} {rest.length === 1 ? "outro item" : "outros itens"}</td>
+                <td className="tnum" style={{ color: "var(--fg-3)", fontSize: 12.5 }}>—</td>
+                <td className="dim" style={{ fontSize: 12.5 }}>+ {rest.length} {rest.length === 1 ? "outro item" : "outros itens"}</td>
                 <td />
-                <td className="num mono dim">{_fmtBRLc(restCost)}</td>
-                <td className="num mono dim">{totalCost > 0 ? ((restCost / totalCost) * 100).toFixed(1) : "0.0"}%</td>
+                <td className="num dim">{_fmtBRLc(restCost)}</td>
+                <td className="num dim">{totalCost > 0 ? ((restCost / totalCost) * 100).toFixed(1) : "0.0"}%</td>
                 <td />
               </tr>
             )}
@@ -1605,28 +1613,14 @@ function CmvItemsView({ rows, totalCost, scope, availableOps, opFilter, onOpFilt
 // Barra de filtro por operação · chips "Todas" + uma por operação (com cor).
 function CmvOpFilterBar({ availableOps, opFilter, onOpFilter }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-      <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", marginRight: 2 }}>
-        Operação
-      </span>
-      <div style={{ display: "flex", padding: 2, background: "var(--bg-2)", borderRadius: 4, border: "1px solid var(--line)", flexWrap: "wrap" }}>
-        {[{ slug: "all", name: "Todas", color: null }, ...availableOps].map((o) => {
-          const active = o.slug === opFilter;
-          return (
-            <button key={o.slug} onClick={() => onOpFilter(o.slug)} style={{
-              display: "inline-flex", alignItems: "center", gap: 6,
-              padding: "5px 12px", fontSize: 12,
-              background: active ? "var(--bg-3)" : "transparent",
-              border: "none", borderRadius: 2, cursor: "pointer",
-              color: active ? "var(--fg-0)" : "var(--fg-2)",
-              fontWeight: active ? 500 : 400,
-            }}>
-              {o.color && <span style={{ width: 6, height: 6, borderRadius: 50, background: o.color }} />}
-              {o.name}
-            </button>
-          );
-        })}
-      </div>
+    <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+      <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Operação</span>
+      <CmvSeg
+        ariaLabel="Filtrar por operação"
+        value={opFilter}
+        onChange={onOpFilter}
+        options={[{ id: "all", label: "Todas" }, ...availableOps.map((o) => ({ id: o.slug, label: o.name, color: o.color }))]}
+      />
     </div>
   );
 }
@@ -1683,21 +1677,20 @@ function ItemCmvBars({ series, unit, trend }) {
                 onBlur={leave}
                 style={{
                   position: "relative", width: "100%", height: `${h}%`, minHeight: 4,
-                  borderRadius: "6px 6px 2px 2px", background: tColor, opacity: op,
-                  cursor: "pointer", outline: "none",
-                  boxShadow: cur ? `0 0 18px -6px ${tColor}, 0 0 0 1px color-mix(in srgb, ${tColor} 40%, transparent)` : "none",
+                  borderRadius: "4px 4px 1px 1px", background: tColor, opacity: op,
+                  cursor: "pointer",
                 }}
               >
                 <span style={{
-                  position: "absolute", left: "50%", top: -16, transform: "translateX(-50%)",
-                  fontFamily: "var(--mono)", fontSize: 10.5, whiteSpace: "nowrap",
-                  color: cur ? "var(--fg-0)" : "var(--fg-3)", fontWeight: cur ? 600 : 400,
+                  position: "absolute", left: "50%", top: -17, transform: "translateX(-50%)",
+                  fontVariantNumeric: "tabular-nums", fontSize: 11.5, whiteSpace: "nowrap",
+                  color: cur ? "var(--fg-0)" : "var(--fg-3)", fontWeight: cur ? 600 : 500,
                 }}>
                   {s.cmv != null ? s.cmv.toFixed(1) : "—"}
                 </span>
               </div>
             </div>
-            <span className="mono" style={{ textAlign: "center", fontSize: 9.5, color: cur ? tColor : "var(--fg-4)", paddingTop: 7, whiteSpace: "nowrap" }}>
+            <span className="tnum" style={{ textAlign: "center", fontSize: 11, color: cur ? "var(--fg-0)" : "var(--fg-3)", fontWeight: cur ? 600 : 400, paddingTop: 7, whiteSpace: "nowrap" }}>
               {s.tickLabel}
             </span>
           </div>
@@ -1705,21 +1698,20 @@ function ItemCmvBars({ series, unit, trend }) {
       })}
       {tip && (() => {
         const s = series[tip.i];
-        const row = (lbl, val, c) => (
+        const row = (lbl, val) => (
           <div style={{ display: "flex", justifyContent: "space-between", gap: 18, marginTop: 4, fontSize: 12 }}>
-            <span style={{ color: "var(--fg-3)" }}>{lbl}</span>
-            <span className="mono" style={{ color: c || "var(--fg-0)", fontWeight: 600 }}>{val}</span>
+            <span style={{ opacity: 0.72 }}>{lbl}</span>
+            <span className="tnum" style={{ fontWeight: 600 }}>{val}</span>
           </div>
         );
         return (
           <div role="tooltip" style={{
             position: "fixed", left: tip.x, top: tip.y, zIndex: 90, pointerEvents: "none",
-            minWidth: 160, padding: "10px 12px", background: "var(--bg-3)",
-            border: "1px solid var(--line-strong)", borderRadius: 8,
-            boxShadow: "0 20px 46px -14px rgba(0,0,0,.9)",
+            minWidth: 160, padding: "10px 12px", background: "var(--tip-bg)", color: "var(--tip-fg)",
+            borderRadius: 10, boxShadow: "var(--shadow-float)",
           }}>
-            <div className="mono" style={{ fontSize: 10, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--fg-3)", marginBottom: 5 }}>{s.rangeLabel}</div>
-            {row("CMV", s.cmv != null ? s.cmv.toFixed(2).replace(".", ",") + "%" : "—", tip.i === series.length - 1 ? tColor : "var(--fg-0)")}
+            <div className="tnum" style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>{s.rangeLabel}</div>
+            {row("CMV", s.cmv != null ? s.cmv.toFixed(2).replace(".", ",") + "%" : "—")}
             {row("Custo", _fmtBRLc(s.cost))}
             {row("Qtd usada", `${qfmt(s.qty)} ${unit || "un"}`)}
           </div>
@@ -1751,20 +1743,20 @@ function ItemCmvCard({ rank, card, onOpen }) {
       style={{
         textAlign: "left", width: "100%", font: "inherit", color: "inherit", cursor: "pointer",
         appearance: "none", display: "flex", flexDirection: "column", gap: 16,
-        background: "linear-gradient(180deg, var(--bg-2), var(--bg-1))",
+        background: "var(--bg-1)",
         border: "1px solid var(--line)", borderColor: hover ? "var(--line-strong)" : "var(--line)",
-        borderRadius: 12, padding: "18px 20px 16px",
-        transform: hover ? "translateY(-3px)" : "none",
-        boxShadow: hover ? "0 22px 48px -26px rgba(0,0,0,.85)" : "none",
+        borderRadius: "var(--r-card)", padding: "18px 20px 16px",
+        transform: hover ? "translateY(-2px)" : "none",
+        boxShadow: hover ? "var(--shadow-float)" : "none",
         transition: "transform .18s, border-color .18s, box-shadow .18s",
       }}
     >
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
-        <div className="mono" style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 9.5, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--fg-3)", minWidth: 0 }}>
-          <span style={{ width: 6, height: 6, borderRadius: 50, background: catColor(item.category), flexShrink: 0 }} />
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, color: "var(--fg-3)", minWidth: 0 }}>
+          <span style={{ width: 8, height: 8, borderRadius: "50%", background: catColor(item.category), flexShrink: 0 }} />
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.category || "Sem categoria"}</span>
         </div>
-        <span className="mono" style={{ fontSize: 11, fontWeight: 600, color: "var(--fg-4)", flexShrink: 0 }}>#{rank}</span>
+        <span className="tnum" style={{ fontSize: 12, fontWeight: 600, color: "var(--fg-3)", flexShrink: 0 }}>#{rank}</span>
       </div>
 
       <div title={item.name} style={{ fontFamily: "var(--sans)", fontSize: 16, fontWeight: 600, letterSpacing: "-0.02em", color: "var(--fg-0)", lineHeight: 1.2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: -4 }}>
@@ -1772,14 +1764,15 @@ function ItemCmvCard({ rank, card, onOpen }) {
       </div>
 
       <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 12 }}>
-        <div style={{ fontFamily: "var(--sans)", fontSize: 30, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 0.9, color: cmvNow != null ? "var(--fg-0)" : "var(--fg-3)" }}>
+        <div className="tnum" style={{ fontSize: 30, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 0.9, color: cmvNow != null ? "var(--fg-0)" : "var(--fg-3)" }}>
           {cmvNow != null ? cmvNow.toFixed(1).replace(".", ",") : "—"}
           <span style={{ fontSize: 16, color: "var(--fg-3)", fontWeight: 500, marginLeft: 1 }}>%</span>
         </div>
         <span style={{
           display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, fontWeight: 600,
-          padding: "5px 10px 5px 8px", borderRadius: 8,
-          background: `color-mix(in srgb, ${tColor} 15%, transparent)`, color: tColor,
+          fontVariantNumeric: "tabular-nums",
+          padding: "4px 10px 4px 8px", borderRadius: 999,
+          background: `color-mix(in srgb, ${tColor} 12%, transparent)`, color: tColor,
         }}>
           <TrendArrow trend={trend} /> {deltaTxt}
         </span>
@@ -1851,7 +1844,7 @@ function CmvItemsAnalysisView({ data, granularity, onGranularity, loading, sourc
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         {controls}
-        <div style={{ padding: 40, textAlign: "center", fontSize: 12, color: "var(--fg-3)" }}>Carregando análise de insumos…</div>
+        <div style={{ padding: 40, textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>Carregando análise de insumos…</div>
       </div>
     );
   }
@@ -1875,19 +1868,19 @@ function CmvItemsAnalysisView({ data, granularity, onGranularity, loading, sourc
       ) : (
         <>
           {/* KPIs · comparativo do último período completo vs anterior (empilham no mobile) */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
+          <CmvKpiStrip cols={3}>
             <InsumoWowKpi growth={revGrowth} prevLabel={fmt.short(k1)} curLabel={fmt.short(k0)} noun={fmt.noun} />
             <InsumoFatKpi value={rev0} keys={chartKeys} revByPeriod={revByPeriod} curLabel={fmt.short(k0)} noun={fmt.noun} />
             <InsumoAltaKpi count={alertCount} active={onlyUp} onToggle={() => setOnlyUp((v) => !v)} />
-          </div>
+          </CmvKpiStrip>
 
           {/* Cabeçalho + toolbar */}
           <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 20, flexWrap: "wrap" }}>
             <div>
-              <h3 style={{ fontFamily: "var(--sans)", fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em", color: "var(--fg-0)", margin: 0 }}>
-                Top <span style={{ color: "var(--accent-bright)" }}>{cards.length}</span> insumos · CMV individual {fmt.adj}
+              <h3 style={{ fontSize: 17, fontWeight: 600, letterSpacing: "-0.015em", color: "var(--fg-0)", margin: 0 }}>
+                Top <span className="tnum" style={{ color: "var(--accent-bright)" }}>{cards.length}</span> insumos · CMV individual {fmt.adj}
               </h3>
-              <p style={{ fontSize: 12.5, color: "var(--fg-3)", marginTop: 7 }}>
+              <p style={{ fontSize: 13, color: "var(--fg-3)", margin: "4px 0 0" }}>
                 Custo do insumo ÷ faturamento {fmt.noun === "mês" ? "do mês" : "da semana"} · clique no card para detalhar
               </p>
             </div>
@@ -1926,19 +1919,9 @@ function CmvItemsAnalysisView({ data, granularity, onGranularity, loading, sourc
 function InsumoGranSwitch({ value, onChange }) {
   const opts = [{ id: "week", label: "Semana" }, { id: "month", label: "Mês" }];
   return (
-    <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-      <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>Comparar por</span>
-      <div role="group" aria-label="Granularidade da comparação" style={{ display: "flex", padding: 3, background: "var(--bg-2)", borderRadius: 8, border: "1px solid var(--line)", gap: 3 }}>
-        {opts.map((o) => {
-          const on = o.id === value;
-          return (
-            <button key={o.id} type="button" onClick={() => onChange(o.id)} aria-pressed={on} style={{
-              appearance: "none", cursor: "pointer", background: on ? "var(--bg-3)" : "transparent", border: 0, borderRadius: 6,
-              fontFamily: "var(--sans)", fontSize: 12, fontWeight: on ? 500 : 400, color: on ? "var(--fg-0)" : "var(--fg-3)", padding: "6px 14px",
-            }}>{o.label}</button>
-          );
-        })}
-      </div>
+    <div style={{ display: "inline-flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
+      <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Comparar por</span>
+      <CmvSeg ariaLabel="Granularidade da comparação" options={opts} value={value} onChange={onChange} />
     </div>
   );
 }
@@ -1947,19 +1930,19 @@ function InsumoGranSwitch({ value, onChange }) {
 function InsumoWowKpi({ growth, prevLabel, curLabel, noun }) {
   const neg = growth != null && growth < 0;
   const color = growth == null ? "var(--fg-2)" : neg ? "var(--crit)" : "var(--ok)";
-  const bg = neg ? "var(--crit-soft)" : "var(--accent-soft)";
+  const bg = neg ? "var(--crit-soft)" : "var(--ok-soft)";
   return (
-    <div className="kpi" style={{ padding: "18px 20px" }}>
-      <div className="label">{noun === "mês" ? "Faturamento · mês a mês" : "Faturamento · semana s/ semana"}</div>
-      <div className="value" style={{ display: "inline-flex", alignItems: "center", gap: 10, fontSize: 32, color }}>
+    <div style={{ background: "var(--bg-1)", padding: "18px 20px", display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
+      <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>{noun === "mês" ? "Faturamento mês a mês" : "Faturamento semana a semana"}</span>
+      <span className="tnum" style={{ display: "inline-flex", alignItems: "center", gap: 10, fontSize: 28, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.1, color }}>
         <span style={{ width: 28, height: 28, borderRadius: 8, display: "inline-flex", alignItems: "center", justifyContent: "center", background: bg, color }}>
-          <TrendArrow trend={growth == null ? "flat" : neg ? "up" : "down"} size={15} />
+          <TrendArrow trend={growth == null ? "flat" : neg ? "down" : "up"} size={15} />
         </span>
         {growth == null ? "—" : `${neg ? "−" : "+"}${Math.abs(growth).toFixed(1).replace(".", ",")}%`}
-      </div>
-      <div className="mono" style={{ fontSize: 10.5, color: "var(--fg-3)", letterSpacing: "0.04em", marginTop: 6, display: "flex", alignItems: "center", gap: 8 }}>
+      </span>
+      <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)", display: "flex", alignItems: "center", gap: 8 }}>
         <span>{prevLabel}</span><span style={{ color: "var(--fg-4)" }}>→</span><span>{curLabel}</span>
-      </div>
+      </span>
     </div>
   );
 }
@@ -1969,19 +1952,19 @@ function InsumoFatKpi({ value, keys, revByPeriod, curLabel, noun }) {
   const vals = keys.map((k) => revByPeriod[k] || 0);
   const mx = Math.max(...vals, 1);
   return (
-    <div className="kpi" style={{ padding: "18px 20px" }}>
-      <div className="label">{noun === "mês" ? "Faturamento do mês" : "Faturamento da semana"}</div>
-      <div className="value" style={{ fontSize: 30 }}>{_fmtBRLci(value)}</div>
-      <div style={{ display: "flex", alignItems: "flex-end", gap: 4, height: 30, marginTop: 10 }} aria-hidden="true">
+    <div style={{ background: "var(--bg-1)", padding: "18px 20px", display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
+      <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>{noun === "mês" ? "Faturamento do mês" : "Faturamento da semana"}</span>
+      <span className="tnum" style={{ fontSize: 28, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.1, color: "var(--fg-0)" }}>{_fmtBRLci(value)}</span>
+      <div style={{ display: "flex", alignItems: "flex-end", gap: 3, height: 28, marginTop: 4 }} aria-hidden="true">
         {vals.map((v, i) => (
           <span key={i} style={{
             flex: 1, minHeight: 4, borderRadius: "3px 3px 1px 1px",
             height: `${30 + (v / mx) * 70}%`,
-            background: i === vals.length - 1 ? "var(--accent-bright)" : "var(--bg-3)",
+            background: i === vals.length - 1 ? "var(--accent-bright)" : "var(--band-2)",
           }} />
         ))}
       </div>
-      <div className="mono" style={{ fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em", marginTop: 6 }}>{curLabel}</div>
+      <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{curLabel}</span>
     </div>
   );
 }
@@ -1989,28 +1972,26 @@ function InsumoFatKpi({ value, keys, revByPeriod, curLabel, noun }) {
 // KPI · insumos com CMV em alta · clicável (toggle "só em alta", sincronizado com a toolbar).
 function InsumoAltaKpi({ count, active, onToggle }) {
   return (
-    <div
-      role="button" tabIndex={0} aria-pressed={active}
+    <button
+      type="button" aria-pressed={active}
       aria-label="Filtrar apenas insumos com CMV em alta"
       onClick={onToggle}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(); } }}
-      className="kpi"
+      className={active ? undefined : "sk-dash-cell"}
       style={{
-        padding: "18px 20px", cursor: "pointer",
-        borderColor: active ? "var(--crit-line)" : "var(--line)",
-        boxShadow: active ? "0 0 0 1px var(--crit-line)" : "none",
-        transition: "border-color .16s, box-shadow .16s",
+        background: active ? "color-mix(in srgb, var(--crit) 8%, var(--bg-1))" : "var(--bg-1)",
+        padding: "18px 20px", display: "flex", flexDirection: "column", gap: 6, minWidth: 0,
+        border: 0, textAlign: "left", cursor: "pointer", fontFamily: "inherit", color: "inherit",
       }}
     >
-      <div className="label">Insumos com CMV em alta</div>
-      <div className="value" style={{ fontSize: 32, color: "var(--crit)", display: "inline-flex", alignItems: "baseline", gap: 12 }}>
-        {count}
-        <span style={{ fontFamily: "var(--mono)", fontSize: 10.5, fontWeight: 600, color: "var(--crit)", opacity: 0.85, letterSpacing: "0.02em" }}>
-          {active ? "ativo ✓" : "clique p/ filtrar"}
+      <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Insumos com CMV em alta</span>
+      <span style={{ display: "inline-flex", alignItems: "baseline", gap: 10 }}>
+        <span className="tnum" style={{ fontSize: 28, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.1, color: count > 0 ? "var(--crit)" : "var(--fg-0)" }}>{count}</span>
+        <span style={{ fontSize: 12, fontWeight: 600, color: active ? "var(--crit)" : "var(--fg-3)" }}>
+          {active ? "Filtro ativo" : "Clique para filtrar"}
         </span>
-      </div>
-      <div className="mono" style={{ fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.04em", marginTop: 6 }}>custo subindo mais que o faturamento</div>
-    </div>
+      </span>
+      <span style={{ fontSize: 12, color: "var(--fg-3)" }}>Custo subindo mais que o faturamento</span>
+    </button>
   );
 }
 
@@ -2018,40 +1999,30 @@ function InsumoAltaKpi({ count, active, onToggle }) {
 function InsumoToolbar({ q, onQ, sort, onSort, onlyUp, onToggleUp }) {
   const sorts = [{ id: "cmv", label: "Maior CMV" }, { id: "delta", label: "Maiores altas" }, { id: "cat", label: "Categoria" }];
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 9, flexWrap: "wrap" }}>
-      <label style={{ display: "flex", alignItems: "center", gap: 8, background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 8, padding: "0 12px", height: 38 }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+      <label style={{ display: "flex", alignItems: "center", gap: 8, background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 11, padding: "0 12px", height: 38 }}>
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" style={{ color: "var(--fg-3)" }} aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.2-3.2" /></svg>
         <input
           type="search" value={q} onChange={(e) => onQ(e.target.value.trim())}
-          placeholder="buscar insumo" aria-label="Buscar insumo"
-          style={{ background: "none", border: 0, outline: "none", color: "var(--fg-0)", fontFamily: "var(--sans)", fontSize: 13, width: 120 }}
+          placeholder="Buscar insumo" aria-label="Buscar insumo"
+          style={{ background: "none", border: 0, outline: "none", color: "var(--fg-0)", fontFamily: "inherit", fontSize: 13, width: 130 }}
         />
       </label>
-      <div role="group" aria-label="Ordenar por" style={{ display: "flex", background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 8, padding: 3, gap: 3 }}>
-        {sorts.map((s) => {
-          const on = sort === s.id;
-          return (
-            <button key={s.id} type="button" onClick={() => onSort(s.id)} aria-pressed={on} style={{
-              appearance: "none", cursor: "pointer", background: on ? "var(--bg-3)" : "transparent", border: 0, borderRadius: 6,
-              fontFamily: "var(--sans)", fontSize: 12, fontWeight: on ? 500 : 400, color: on ? "var(--fg-0)" : "var(--fg-3)", padding: "6px 12px",
-            }}>{s.label}</button>
-          );
-        })}
-      </div>
+      <CmvSeg ariaLabel="Ordenar por" options={sorts} value={sort} onChange={onSort} />
       <button
         type="button" onClick={onToggleUp} aria-pressed={onlyUp}
         style={{
-          display: "inline-flex", alignItems: "center", gap: 9, height: 38, padding: "0 14px", borderRadius: 8, cursor: "pointer",
-          fontFamily: "var(--sans)", fontSize: 12, fontWeight: 500,
-          background: onlyUp ? "var(--crit-soft)" : "var(--bg-2)",
+          display: "inline-flex", alignItems: "center", gap: 9, height: 38, padding: "0 14px", borderRadius: 11, cursor: "pointer",
+          fontFamily: "inherit", fontSize: 13, fontWeight: 500,
+          background: onlyUp ? "var(--crit-soft)" : "var(--bg-1)",
           border: `1px solid ${onlyUp ? "var(--crit-line)" : "var(--line)"}`,
           color: onlyUp ? "var(--crit)" : "var(--fg-2)",
         }}
       >
-        <span style={{ position: "relative", width: 30, height: 17, borderRadius: 99, background: onlyUp ? "var(--crit)" : "var(--bg-3)", transition: ".16s" }}>
-          <span style={{ position: "absolute", top: 2, left: onlyUp ? 15 : 2, width: 13, height: 13, borderRadius: "50%", background: onlyUp ? "#2a0f0f" : "var(--fg-3)", transition: ".16s" }} />
+        <span style={{ position: "relative", width: 30, height: 17, borderRadius: 99, background: onlyUp ? "var(--crit)" : "var(--band-2)", transition: ".16s" }}>
+          <span style={{ position: "absolute", top: 2, left: onlyUp ? 15 : 2, width: 13, height: 13, borderRadius: "50%", background: "var(--bg-1)", transition: ".16s" }} />
         </span>
-        só em alta
+        Só em alta
       </button>
     </div>
   );
@@ -2065,15 +2036,15 @@ function InsumoBadge({ children, tone }) {
     muted:  { c: "var(--fg-2)",          b: "var(--bg-2)" },
   };
   const t = map[tone] || map.muted;
-  return <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 999, background: t.b, color: t.c, whiteSpace: "nowrap" }}>{children}</span>;
+  return <span style={{ fontSize: 12, fontWeight: 600, padding: "2px 9px", borderRadius: 999, background: t.b, color: t.c, whiteSpace: "nowrap" }}>{children}</span>;
 }
 
 function InsumoKpi({ label, value, sub, subColor }) {
   return (
-    <div style={{ background: "var(--bg-2)", borderRadius: 6, padding: 12 }}>
-      <div style={{ fontSize: 12, color: "var(--fg-2)" }}>{label}</div>
-      <div style={{ fontSize: 22, fontWeight: 500, color: "var(--fg-0)", marginTop: 2 }}>{value}</div>
-      {sub && <div style={{ fontSize: 11.5, color: subColor || "var(--fg-3)", marginTop: 3 }}>{sub}</div>}
+    <div style={{ background: "var(--bg-2)", border: "1px solid var(--line-soft)", borderRadius: 12, padding: "12px 14px" }}>
+      <div style={{ fontSize: 12.5, color: "var(--fg-3)" }}>{label}</div>
+      <div className="tnum" style={{ fontSize: 22, fontWeight: 600, letterSpacing: "-0.02em", color: "var(--fg-0)", marginTop: 2 }}>{value}</div>
+      {sub && <div className="tnum" style={{ fontSize: 12, color: subColor || "var(--fg-3)", marginTop: 3 }}>{sub}</div>}
     </div>
   );
 }
@@ -2081,8 +2052,8 @@ function InsumoKpi({ label, value, sub, subColor }) {
 function InsumoSection({ title, sub, first, children }) {
   return (
     <div style={{ padding: first ? "0 0 16px" : "16px 0", borderTop: first ? "none" : "1px solid var(--line-soft)" }}>
-      <div style={{ fontSize: 13, fontWeight: 500, color: "var(--fg-0)" }}>{title}</div>
-      {sub && <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 2, marginBottom: 12 }}>{sub}</div>}
+      <div style={{ fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>{title}</div>
+      {sub && <div style={{ fontSize: 12.5, color: "var(--fg-3)", marginTop: 2, marginBottom: 12 }}>{sub}</div>}
       {children}
     </div>
   );
@@ -2177,7 +2148,7 @@ function InsumoModalSkeleton() {
     <div style={{ display: "flex", flexDirection: "column", gap: 16, animation: "fadeUp 200ms ease both" }}>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }}>
         {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} style={{ background: "var(--bg-2)", borderRadius: 6, padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+          <div key={i} style={{ background: "var(--bg-2)", borderRadius: 12, padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8 }}>
             {skel(60, 9)}{skel(70, 20)}{skel(50, 9)}
           </div>
         ))}
@@ -2329,8 +2300,8 @@ function ByOpRows({ rows }) {
             <span style={{ fontSize: 13.5, color: "var(--fg-0)", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.name}</span>
             {r.isCurrent && <InsumoBadge tone="accent">aqui</InsumoBadge>}
           </div>
-          <div className="mono" style={{ width: 66, textAlign: "right", fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>{r.cmv != null ? `${r.cmv.toFixed(2)}%` : "—"}</div>
-          <div className="mono" style={{ width: 90, textAlign: "right", fontSize: 12, color: "var(--fg-3)" }}>{_fmtBRLci(r.cost)}</div>
+          <div className="tnum" style={{ width: 66, textAlign: "right", fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>{r.cmv != null ? `${r.cmv.toFixed(2)}%` : "—"}</div>
+          <div className="tnum" style={{ width: 90, textAlign: "right", fontSize: 12.5, color: "var(--fg-3)" }}>{_fmtBRLci(r.cost)}</div>
         </div>
       ))}
     </div>
@@ -2346,12 +2317,12 @@ function UsageTable({ rows, showOp }) {
           <span style={{ flex: 1, minWidth: 0, fontFamily: "var(--sans)", fontSize: 13.5, fontWeight: 500, color: "var(--fg-0)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.dish}>
             {r.dish}{showOp && r.opName ? <span style={{ color: "var(--fg-3)", fontWeight: 400 }}> · {r.opName}</span> : null}
           </span>
-          <span className="mono" style={{ fontSize: 12, color: "var(--fg-3)", flexShrink: 0 }}>{_qfmt(r.portionQty)} {r.portionUnit}</span>
+          <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)", flexShrink: 0 }}>{_qfmt(r.portionQty)} {r.portionUnit}</span>
           <span style={{ flex: "0 0 96px", display: "flex", alignItems: "center", gap: 10 }}>
-            <span style={{ flex: 1, height: 6, borderRadius: 4, background: "var(--bg-3)", overflow: "hidden" }}>
-              <span style={{ display: "block", height: "100%", borderRadius: 4, width: `${Math.min(100, r.pctOfDishCost)}%`, background: r.pctOfDishCost > 30 ? "var(--crit)" : "var(--accent-bright)" }} />
+            <span style={{ flex: 1, height: 6, borderRadius: 999, background: "var(--bg-3)", overflow: "hidden" }}>
+              <span style={{ display: "block", height: "100%", borderRadius: 999, width: `${Math.min(100, r.pctOfDishCost)}%`, background: r.pctOfDishCost > 30 ? "var(--crit)" : "var(--accent-bright)" }} />
             </span>
-            <b className="mono" style={{ fontSize: 12, color: "var(--fg-2)", width: 36, textAlign: "right", fontWeight: 600 }}>{r.pctOfDishCost.toFixed(0)}%</b>
+            <b className="tnum" style={{ fontSize: 12.5, color: "var(--fg-2)", width: 36, textAlign: "right", fontWeight: 600 }}>{r.pctOfDishCost.toFixed(0)}%</b>
           </span>
         </div>
       ))}
@@ -2362,13 +2333,13 @@ function UsageTable({ rows, showOp }) {
 function RecCard({ rec }) {
   const map = {
     accent:  { fg: "var(--accent-bright)", bg: "var(--accent-soft)", Icon: I.Star },
-    success: { fg: "var(--ok)",            bg: "var(--accent-soft)", Icon: I.ArrowDown },
+    success: { fg: "var(--ok)",            bg: "var(--ok-soft)",     Icon: I.ArrowDown },
     danger:  { fg: "var(--crit)",          bg: "var(--crit-soft)",   Icon: I.AlertTriangle },
   };
   const t = map[rec.tone] || map.accent;
   const Icon = t.Icon;
   return (
-    <div style={{ display: "flex", gap: 10, alignItems: "flex-start", background: t.bg, borderRadius: 6, padding: "10px 12px" }}>
+    <div style={{ display: "flex", gap: 10, alignItems: "flex-start", background: t.bg, borderRadius: 10, padding: "11px 14px" }}>
       <span style={{ color: t.fg, marginTop: 1, flexShrink: 0 }} aria-hidden="true">{Icon ? <Icon size={16} /> : null}</span>
       <div style={{ fontSize: 13, color: t.fg, lineHeight: 1.4 }}>{rec.text}</div>
     </div>
@@ -2390,7 +2361,7 @@ const _ppColor = (v) => (v <= 0 ? "var(--ok)" : "var(--warn)");
 
 function CmvWeeklyView({ analysis, projection, excluded, currentWeekMon, loading, source, availableOps, opFilter, onOpFilter, onOpenWeek, onOpenStock }) {
   if (loading) {
-    return <div style={{ padding: 40, textAlign: "center", fontSize: 12, color: "var(--fg-3)" }}>Carregando análise semanal…</div>;
+    return <div style={{ padding: 40, textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>Carregando análise semanal…</div>;
   }
 
   const { avgCmv, avgRevenue, avgCost, avgMargin, validCount, scale, target, targetPosition, weeks, trend } = analysis;
@@ -2412,7 +2383,7 @@ function CmvWeeklyView({ analysis, projection, excluded, currentWeekMon, loading
         <div
           role="button" tabIndex={0} onClick={onOpenStock}
           onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpenStock?.(); } }}
-          style={{ display: "flex", alignItems: "center", gap: 12, padding: "11px 15px", cursor: "pointer", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 11 }}
+          style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", cursor: "pointer", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 12 }}
           title="Configurar em Estoque · botão CMV de cada insumo"
         >
           <I.AlertTriangle size={15} style={{ color: "var(--warn)", flexShrink: 0 }} />
@@ -2426,19 +2397,19 @@ function CmvWeeklyView({ analysis, projection, excluded, currentWeekMon, loading
       )}
 
       {/* Médias do período (corrigidas) */}
-      <div className="card" style={{ padding: "16px 20px" }}>
-        <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: 12 }}>
+      <div className="card" style={{ padding: "18px 22px" }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
           <h3 className="card-title">Médias do período</h3>
           <span className="card-sub">{validCount} {validCount === 1 ? "semana válida" : "semanas válidas"} (com faturamento)</span>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16 }}>
           <div>
-            <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>CMV médio</div>
-            <div style={{ fontSize: 28, fontWeight: 500, color: bandColor(avgBand), marginTop: 6, display: "flex", alignItems: "baseline", gap: 8 }}>
+            <div style={{ fontSize: 12.5, color: "var(--fg-3)" }}>CMV médio</div>
+            <div className="tnum" style={{ fontSize: 26, fontWeight: 600, letterSpacing: "-0.02em", color: bandColor(avgBand), marginTop: 4, display: "flex", alignItems: "center", gap: 8 }}>
               {avgCmv != null ? `${avgCmv.toFixed(1)}%` : "—"}
-              <span style={{ fontFamily: "var(--mono)", fontSize: 10, padding: "2px 7px", borderRadius: 6, background: "var(--bg-2)", color: "var(--fg-2)" }}>meta {target}%</span>
+              <CmvPill c="var(--fg-2)" b="var(--bg-3)">Meta {target}%</CmvPill>
             </div>
-            <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 4 }} title="Σ custo ÷ Σ faturamento das semanas válidas">
+            <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 4 }} title="Σ custo ÷ Σ faturamento das semanas válidas">
               {inflated
                 ? <>Cálculo anterior: <span style={{ color: "var(--crit)" }}>{oldAvg.toFixed(1)}%</span> — somava semanas sem faturamento.</>
                 : "Σ custo ÷ Σ faturamento das semanas válidas"}
@@ -2450,42 +2421,42 @@ function CmvWeeklyView({ analysis, projection, excluded, currentWeekMon, loading
             { lbl: "Margem média", val: avgMargin != null ? `${avgMargin.toFixed(1)}%` : "—", note: "sobre faturamento", color: "var(--ok)" },
           ].map((k, i) => (
             <div key={i} style={{ borderLeft: "1px solid var(--line-soft)", paddingLeft: 16 }}>
-              <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>{k.lbl}</div>
-              <div style={{ fontSize: 28, fontWeight: 500, color: k.color || "var(--fg-0)", marginTop: 6 }}>{k.val}</div>
-              <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 4 }}>{k.note}</div>
+              <div style={{ fontSize: 12.5, color: "var(--fg-3)" }}>{k.lbl}</div>
+              <div className="tnum" style={{ fontSize: 26, fontWeight: 600, letterSpacing: "-0.02em", color: k.color || "var(--fg-0)", marginTop: 4 }}>{k.val}</div>
+              <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 4 }}>{k.note}</div>
             </div>
           ))}
         </div>
       </div>
 
       {/* Tendência do CMV */}
-      <div className="card" style={{ padding: "16px 20px 10px" }}>
+      <div className="card" style={{ padding: "18px 22px 12px" }}>
         <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, marginBottom: 6, flexWrap: "wrap" }}>
           <h3 className="card-title">Tendência do CMV</h3>
-          <span style={{ fontFamily: "var(--mono)", fontSize: 10, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--fg-3)" }}>
-            linha tracejada = meta {target}% · abaixo = dentro da meta
-          </span>
+          <span className="card-sub">Linha tracejada = meta {target}% · abaixo dela = dentro da meta</span>
         </div>
         <CmvTrendChart trend={trend} scale={scale} target={target} />
       </div>
 
       {/* Semanas como boxes */}
-      <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 4, flexWrap: "wrap" }}>
-        <h3 className="card-title">Semanas</h3>
-        <span className="card-sub">Seg → Dom · clique numa semana p/ ver os insumos</span>
-      </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 11.5, color: "var(--fg-3)" }}>
-        <span>posição do CMV entre {scale.min}% e {scale.max}%</span>
-        <span>·</span>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><span style={{ width: 1.5, height: 11, background: "var(--fg-2)", display: "inline-block" }} /> meta {target}%</span>
-        <span>·</span>
-        <span>mais à esquerda = melhor</span>
+      <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
+          <h3 className="card-title">Semanas</h3>
+          <span className="card-sub">Seg → Dom · clique numa semana para ver os insumos</span>
+        </div>
+        <div className="tnum" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12, color: "var(--fg-3)" }}>
+          <span>Posição do CMV entre {scale.min}% e {scale.max}%</span>
+          <span>·</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><span style={{ width: 2, height: 11, borderRadius: 1, background: "var(--fg-2)", display: "inline-block" }} /> meta {target}%</span>
+          <span>·</span>
+          <span>mais à esquerda = melhor</span>
+        </div>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gap: 13 }}>
         <CmvCurrentWeekBox weekMon={currentWeekMon} projection={projection} onOpen={() => onOpenWeek(currentWeekMon)} />
         {weeks.length === 0 ? (
-          <div className="card" style={{ padding: 24, textAlign: "center", fontSize: 12, color: "var(--fg-3)", gridColumn: "1 / -1" }}>
+          <div className="card" style={{ padding: 24, textAlign: "center", fontSize: 13, color: "var(--fg-3)", gridColumn: "1 / -1" }}>
             {source === "db" ? "Sem semanas completas na janela carregada" : (source === "loading" ? "Carregando…" : "DB offline")}
           </div>
         ) : weeks.map((w) => (
@@ -2498,65 +2469,76 @@ function CmvWeeklyView({ analysis, projection, excluded, currentWeekMon, loading
   );
 }
 
+// Base dos boxes de semana (botões do grid). sk-dash-tile dá o hover.
+const _weekBox = {
+  display: "flex", flexDirection: "column", gap: 0, width: "100%", minWidth: 0,
+  textAlign: "left", font: "inherit", color: "inherit", cursor: "pointer",
+  padding: "16px 18px 14px", borderRadius: "var(--r-card)",
+  background: "var(--bg-1)", border: "1px solid var(--line)",
+};
+
+// Cabeçalho comum dos boxes de semana · intervalo + ano à esquerda, selo à direita.
+function CmvWeekHead({ mon, pill }) {
+  return (
+    <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, marginBottom: 14 }}>
+      <div>
+        <div className="tnum" style={{ fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)" }}>{weekRangeShort(mon)}</div>
+        <div className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{new Date(mon + "T12:00:00").getFullYear()}</div>
+      </div>
+      {pill}
+    </div>
+  );
+}
+
 // Box de uma semana válida.
 function CmvWeekBox({ w, targetPosition, isLatest, onOpen }) {
   const color = bandColor(w.band);
   const pos = (w.position ?? 0) * 100;
   const flag = w.isBest
-    ? { t: "★ melhor", c: "var(--ok)", b: "var(--accent-soft)" }
+    ? { t: "Melhor", c: "var(--ok)", b: "var(--ok-soft)" }
     : w.isWorst
-      ? { t: "pior", c: "var(--crit)", b: "var(--crit-soft)" }
-      : { t: isLatest ? "mais recente" : "válida", c: "var(--fg-2)", b: "var(--bg-2)" };
+      ? { t: "Pior", c: "var(--crit)", b: "var(--crit-soft)" }
+      : { t: isLatest ? "Mais recente" : "Válida", c: "var(--fg-2)", b: "var(--bg-3)" };
   return (
-    <div
-      className="card" role="button" tabIndex={0} onClick={onOpen}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } }}
-      style={{ padding: "15px 16px 14px", cursor: "pointer" }}
-    >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 13 }}>
-        <div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 12.5, color: "var(--fg-0)" }}>{weekRangeShort(w.week)}</div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>{new Date(w.week + "T12:00:00").getFullYear()}</div>
-        </div>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", padding: "3px 8px", borderRadius: 999, color: flag.c, background: flag.b }}>{flag.t}</span>
+    <button type="button" className="sk-dash-tile" onClick={onOpen} style={_weekBox}>
+      <CmvWeekHead mon={w.week} pill={<CmvPill c={flag.c} b={flag.b}>{flag.t}</CmvPill>} />
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 14 }}>
+        <span className="tnum" style={{ fontSize: 30, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1, color }}>{w.cmv.toFixed(1)}%</span>
+        <span style={{ fontSize: 12, color: "var(--fg-3)" }}>CMV da semana</span>
       </div>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 9, marginBottom: 14 }}>
-        <span style={{ fontSize: 32, fontWeight: 500, lineHeight: 0.95, color }}>{w.cmv.toFixed(1)}%</span>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--fg-3)" }}>CMV<br />da semana</span>
+      <div style={{ position: "relative", height: 6, borderRadius: 999, background: "var(--bg-3)", margin: "0 0 14px" }}>
+        <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 999, width: `${pos}%`, background: color, opacity: 0.35 }} />
+        <div style={{ position: "absolute", top: -4, bottom: -4, width: 2, borderRadius: 1, left: `${targetPosition * 100}%`, background: "var(--fg-2)", opacity: 0.7 }} />
+        <div style={{ position: "absolute", top: "50%", width: 12, height: 12, borderRadius: "50%", transform: "translate(-50%,-50%)", left: `${pos}%`, background: color, border: "2px solid var(--bg-1)" }} />
       </div>
-      <div style={{ position: "relative", height: 6, borderRadius: 999, background: "rgba(255,255,255,0.06)", margin: "0 0 12px" }}>
-        <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 999, width: `${pos}%`, background: color, opacity: 0.45 }} />
-        <div style={{ position: "absolute", top: -4, bottom: -4, width: 1.5, left: `${targetPosition * 100}%`, background: "var(--fg-2)", opacity: 0.7 }} />
-        <div style={{ position: "absolute", top: "50%", width: 11, height: 11, borderRadius: "50%", transform: "translate(-50%,-50%)", left: `${pos}%`, background: color, border: "2px solid var(--bg-1)" }} />
-      </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 5, marginBottom: 13 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
-          <span style={{ fontFamily: "var(--mono)", fontSize: 10, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--fg-3)" }}>vs anterior</span>
+      <div style={{ display: "flex", flexDirection: "column", gap: 5, marginBottom: 12 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
+          <span style={{ color: "var(--fg-3)" }}>vs anterior</span>
           {w.vsPrev != null
-            ? <span style={{ fontWeight: 500, color: _ppColor(w.vsPrev) }}>{_ppText(w.vsPrev)}</span>
-            : <span style={{ color: "var(--fg-3)" }}>— primeira</span>}
+            ? <span className="tnum" style={{ fontWeight: 600, color: _ppColor(w.vsPrev) }}>{_ppText(w.vsPrev)}</span>
+            : <span style={{ color: "var(--fg-3)" }}>primeira</span>}
         </div>
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
-          <span style={{ fontFamily: "var(--mono)", fontSize: 10, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--fg-3)" }}>vs média</span>
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
+          <span style={{ color: "var(--fg-3)" }}>vs média</span>
           {w.vsAvg != null
-            ? <span style={{ fontWeight: 500, color: _ppColor(w.vsAvg) }}>{_ppText(w.vsAvg)}</span>
+            ? <span className="tnum" style={{ fontWeight: 600, color: _ppColor(w.vsAvg) }}>{_ppText(w.vsAvg)}</span>
             : <span style={{ color: "var(--fg-3)" }}>—</span>}
         </div>
       </div>
       <CmvMiniStats revenue={w.revenue} cogs={w.cogs} margin={w.margin} />
-    </div>
+    </button>
   );
 }
 
 function CmvMiniStats({ revenue, cogs, margin, dim }) {
   const cell = (k, v, isDim) => (
-    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-      <span style={{ fontFamily: "var(--mono)", fontSize: 9, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--fg-3)" }}>{k}</span>
-      <span style={{ fontSize: 13, fontWeight: isDim ? 400 : 500, color: isDim ? "var(--fg-3)" : "var(--fg-0)" }}>{v}</span>
+    <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+      <span style={{ fontSize: 12, color: "var(--fg-3)" }}>{k}</span>
+      <span className="tnum" style={{ fontSize: 13.5, fontWeight: isDim ? 400 : 600, color: isDim ? "var(--fg-3)" : "var(--fg-0)", whiteSpace: "nowrap" }}>{v}</span>
     </div>
   );
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 2, borderTop: "1px solid var(--line-soft)", paddingTop: 11 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, borderTop: "1px solid var(--line-soft)", paddingTop: 12 }}>
       {cell("Fat.", dim ? "não sincr." : _fmtBRLk(revenue), dim)}
       {cell("Custo", _fmtBRLk(cogs))}
       {cell("Margem", margin != null ? `${margin.toFixed(1)}%` : "—", margin == null)}
@@ -2567,73 +2549,51 @@ function CmvMiniStats({ revenue, cogs, margin, dim }) {
 // Box da semana atual · projeção ao vivo (sem CMV/margem enquanto não há faturamento).
 function CmvCurrentWeekBox({ weekMon, projection, onOpen }) {
   const hasRev = projection.cmv != null;
+  const row = (label, value, note) => (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: 12.5, background: "var(--bg-1)", border: "1px solid var(--line-soft)", borderRadius: 10, padding: "8px 11px" }}>
+      <span style={{ color: "var(--fg-3)" }}>{label}</span>
+      <span className="tnum" style={{ color: "var(--fg-0)", fontWeight: 600, whiteSpace: "nowrap" }}>{value} <small style={{ color: "var(--fg-3)", fontWeight: 400, fontSize: 11.5, marginLeft: 4 }}>{note}</small></span>
+    </div>
+  );
   return (
-    <div
-      className="card" role="button" tabIndex={0} onClick={onOpen}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } }}
-      style={{ padding: "15px 16px 14px", cursor: "pointer", borderColor: "var(--accent-line)", background: "linear-gradient(180deg, var(--accent-soft), transparent 60%)" }}
-    >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 13 }}>
-        <div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 12.5, color: "var(--fg-0)" }}>{weekRangeShort(weekMon)}</div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>{new Date(weekMon + "T12:00:00").getFullYear()}</div>
-        </div>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", padding: "3px 8px", borderRadius: 999, color: "var(--accent-bright)", background: "var(--accent-soft)", display: "inline-flex", alignItems: "center", gap: 5 }}>
-          <span style={{ width: 6, height: 6, borderRadius: 50, background: "var(--accent-bright)" }} />em andamento
-        </span>
-      </div>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 9, marginBottom: 3 }}>
-        <span style={{ fontSize: 32, fontWeight: 500, lineHeight: 0.95, color: hasRev ? bandColor(cmvBand(projection.cmv, { target: CMV_TARGET })) : "var(--fg-3)" }}>
+    <button type="button" onClick={onOpen} style={{ ..._weekBox, borderColor: "var(--accent-line)", background: "linear-gradient(180deg, var(--accent-soft), var(--bg-1) 65%)" }}>
+      <CmvWeekHead mon={weekMon} pill={<CmvPill c="var(--accent-bright)" b="var(--accent-soft)" dot>Em andamento</CmvPill>} />
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 4 }}>
+        <span className="tnum" style={{ fontSize: 30, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1, color: hasRev ? bandColor(cmvBand(projection.cmv, { target: CMV_TARGET })) : "var(--fg-3)" }}>
           {hasRev ? `${projection.cmv.toFixed(1)}%` : "—"}
         </span>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--fg-3)" }}>{hasRev ? <>CMV<br />parcial</> : <>CMV<br />aguardando<br />faturamento</>}</span>
+        <span style={{ fontSize: 12, color: "var(--fg-3)" }}>{hasRev ? "CMV parcial" : "Aguardando faturamento"}</span>
       </div>
-      <div style={{ fontSize: 11, color: "var(--fg-3)", marginBottom: 12 }}>
+      <div style={{ fontSize: 12, color: "var(--fg-3)", marginBottom: 12 }}>
         {hasRev ? "Parcial — fecha ao final da semana." : "Semana em curso — CMV e margem entram ao registrar o faturamento."}
       </div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11.5, background: "rgba(255,255,255,0.03)", border: "1px solid var(--line-soft)", borderRadius: 9, padding: "8px 11px", marginBottom: 8 }}>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--fg-3)" }}>Custo acumulado</span>
-        <span style={{ color: "var(--fg-0)", fontWeight: 500 }}>{_fmtBRLci(projection.cost)} <small style={{ color: "var(--fg-3)", fontWeight: 400, fontSize: 10, marginLeft: 5 }}>dia {projection.daysElapsed} de 7</small></span>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        {row("Custo acumulado", _fmtBRLci(projection.cost), `dia ${projection.daysElapsed} de 7`)}
+        {row("Projeção de custo", `~${_fmtBRLk(projection.projectedCost)}`, "estimativa")}
       </div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11.5, background: "rgba(255,255,255,0.03)", border: "1px solid var(--line-soft)", borderRadius: 9, padding: "8px 11px" }}>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--fg-3)" }}>Projeção de custo</span>
-        <span style={{ color: "var(--fg-0)", fontWeight: 500 }}>~{_fmtBRLk(projection.projectedCost)} <small style={{ color: "var(--fg-3)", fontWeight: 400, fontSize: 10, marginLeft: 5 }}>estimativa</small></span>
-      </div>
-    </div>
+    </button>
   );
 }
 
 // Box de semana incompleta (custo sem faturamento sincronizado).
 function CmvIncompleteBox({ w, onOpen }) {
   return (
-    <div
-      className="card" role="button" tabIndex={0} onClick={onOpen}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } }}
-      style={{ padding: "15px 16px 14px", cursor: "pointer", borderStyle: "dashed", opacity: 0.66 }}
-    >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 13 }}>
-        <div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 12.5, color: "var(--fg-0)" }}>{weekRangeShort(w.week)}</div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>{new Date(w.week + "T12:00:00").getFullYear()}</div>
-        </div>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", padding: "3px 8px", borderRadius: 999, color: "var(--crit)", background: "var(--crit-soft)", display: "inline-flex", alignItems: "center", gap: 5 }}>
-          <span style={{ width: 6, height: 6, borderRadius: 50, background: "var(--crit)" }} />dados incompletos
-        </span>
+    <button type="button" className="sk-dash-tile" onClick={onOpen} style={{ ..._weekBox, borderStyle: "dashed", opacity: 0.8 }}>
+      <CmvWeekHead mon={w.week} pill={<CmvPill c="var(--crit)" b="var(--crit-soft)" dot>Dados incompletos</CmvPill>} />
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 4 }}>
+        <span className="tnum" style={{ fontSize: 30, fontWeight: 600, lineHeight: 1, color: "var(--fg-3)" }}>—</span>
+        <span style={{ fontSize: 12, color: "var(--fg-3)" }}>Sem faturamento</span>
       </div>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 9, marginBottom: 3 }}>
-        <span style={{ fontSize: 32, fontWeight: 500, lineHeight: 0.95, color: "var(--fg-3)" }}>—</span>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--fg-3)" }}>sem<br />faturamento</span>
-      </div>
-      <div style={{ fontSize: 11, color: "var(--fg-3)", marginBottom: 12 }}>Faturamento não sincronizado. Custo existe, mas não há receita para dividir.</div>
+      <div style={{ fontSize: 12, color: "var(--fg-3)", marginBottom: 12 }}>Faturamento não sincronizado. Custo existe, mas não há receita para dividir.</div>
       <CmvMiniStats revenue={0} cogs={w.cogs} margin={null} dim />
-      <div style={{ fontSize: 11, color: "var(--fg-3)", borderTop: "1px solid var(--line-soft)", paddingTop: 10, marginTop: 11 }}>Fora da média e da tendência.</div>
-    </div>
+      <div style={{ fontSize: 12, color: "var(--fg-3)", borderTop: "1px solid var(--line-soft)", paddingTop: 10, marginTop: 12 }}>Fora da média e da tendência.</div>
+    </button>
   );
 }
 
 function CmvTrendChart({ trend, scale, target }) {
   if (!trend || trend.length === 0) {
-    return <div style={{ padding: "16px 0", fontSize: 12, color: "var(--fg-3)" }}>Sem semanas válidas para a tendência.</div>;
+    return <div style={{ padding: "16px 0", fontSize: 13, color: "var(--fg-3)" }}>Sem semanas válidas para a tendência.</div>;
   }
   const W = 700, H = 132, padX = 34, padTop = 22, plotH = 80;
   const n = trend.length;
@@ -2646,41 +2606,35 @@ function CmvTrendChart({ trend, scale, target }) {
     <svg viewBox={`0 0 ${W} ${H}`} role="img"
       aria-label={`Tendência do CMV em ${n} ${n === 1 ? "semana" : "semanas"} válidas: ${trend.map((t) => t.cmv.toFixed(1) + "%").join(", ")}. Meta ${target}%.`}
       style={{ width: "100%", height: "auto", display: "block" }}>
-      <line x1={padX} y1={yTarget} x2={W - padX} y2={yTarget} stroke="var(--fg-2)" strokeWidth="1" strokeDasharray="3 4" opacity="0.5" />
-      <polyline points={pts} fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="1.5" />
+      <line x1={padX} y1={yTarget} x2={W - padX} y2={yTarget} stroke="var(--fg-3)" strokeWidth="1" strokeDasharray="3 4" opacity="0.6" />
+      <polyline points={pts} fill="none" stroke="var(--line-strong)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
       {trend.map((t, i) => (
         <g key={t.week}>
-          <circle cx={x(i)} cy={y(t.cmv)} r="4.5" fill={bandColor(t.band)} />
-          <text x={x(i)} y={y(t.cmv) - 9} fill="var(--fg-2)" fontSize="11" textAnchor="middle">{t.cmv.toFixed(1).replace(".", ",")}%</text>
-          <text x={x(i)} y={H - 6} fill="var(--fg-3)" fontSize="9" fontFamily="var(--mono)" textAnchor="middle">{weekRangeShort(t.week)}</text>
+          <circle cx={x(i)} cy={y(t.cmv)} r="5" fill={bandColor(t.band)} stroke="var(--bg-1)" strokeWidth="2" />
+          <text x={x(i)} y={y(t.cmv) - 10} fill="var(--fg-1)" fontSize="11" fontWeight="600" textAnchor="middle" style={{ fontVariantNumeric: "tabular-nums" }}>{t.cmv.toFixed(1).replace(".", ",")}%</text>
+          <text x={x(i)} y={H - 6} fill="var(--fg-3)" fontSize="10" textAnchor="middle" style={{ fontVariantNumeric: "tabular-nums" }}>{weekRangeShort(t.week)}</text>
         </g>
       ))}
     </svg>
   );
 }
 
+// Célula da faixa de KPIs (vai dentro de <CmvKpiStrip>). hero + tone: ponto no rótulo e
+// a faixa (Ótimo/Saudável/…) vira selo.
 function CmvKpiCard({ label, value, sub, tone, hero, mode }) {
   const valueColor = tone
     ? (mode === "margin" ? "var(--fg-0)" : tone.fg)
     : "var(--fg-0)";
   return (
-    <div className="kpi" style={{
-      padding: "14px 16px",
-      ...(hero && tone ? {
-        borderColor: tone.line,
-        background: `linear-gradient(180deg, ${tone.bg}, transparent 60%)`,
-      } : null),
-    }}>
-      <div className="label">{label}</div>
-      <div className="value" style={{ fontSize: 26, color: valueColor }}>{value}</div>
-      {sub && (
-        <div style={{
-          fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)",
-          letterSpacing: "0.04em", marginTop: 4,
-        }}>
-          {sub}
-        </div>
-      )}
+    <div style={{ background: "var(--bg-1)", padding: "16px 18px", display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>
+      <span style={{ fontSize: 12.5, color: "var(--fg-3)", display: "inline-flex", alignItems: "center", gap: 6 }}>
+        {hero && tone && <span style={{ width: 8, height: 8, borderRadius: "50%", background: tone.fg }} />}
+        {label}
+      </span>
+      <span className="tnum" style={{ fontSize: 24, fontWeight: 600, letterSpacing: "-0.025em", lineHeight: 1.15, color: valueColor, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</span>
+      {sub && (hero && tone
+        ? <span style={{ alignSelf: "flex-start" }}><CmvPill c={tone.fg} b={tone.bg}>{sub}</CmvPill></span>
+        : <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{sub}</span>)}
     </div>
   );
 }
@@ -2770,15 +2724,17 @@ function CmvDayDetailModal({ op, date, movements, revenueEntries, sharedSplits, 
         </button>
       </>}
     >
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, marginBottom: 16 }}>
+      <CmvKpiStrip cols={3} style={{ marginBottom: 20 }}>
         <CmvKpiCard label="Faturamento" value={detail.revenue > 0 ? _fmtBRLci(detail.revenue) : "—"} sub="vendas do dia" />
         <CmvKpiCard label="Custo (CMV)" value={_fmtBRLci(detail.cogs)} sub="saídas × custo unit." />
         <CmvKpiCard label="CMV" value={cmvLabel} sub={tone ? tone.label : "sem faturamento"} tone={tone} hero />
-      </div>
+      </CmvKpiStrip>
 
-      <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 8 }}>
-        Insumos que compõem o CMV · {detail.items.length} {detail.items.length === 1 ? "item" : "itens"}
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 10 }}>
+        <span style={{ fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>Insumos que compõem o CMV</span>
+        <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)" }}>{detail.items.length} {detail.items.length === 1 ? "item" : "itens"}</span>
       </div>
+      <div style={{ border: "1px solid var(--line)", borderRadius: 12, overflow: "hidden" }}>
       <table className="table">
         <thead>
           <tr>
@@ -2796,16 +2752,17 @@ function CmvDayDetailModal({ op, date, movements, revenueEntries, sharedSplits, 
             return (
               <tr key={it.id}>
                 <td style={{ color: "var(--fg-0)", fontWeight: 500 }}>{it.name}</td>
-                <td className="num mono" style={{ color: "var(--fg-1)" }}>
+                <td className="num" style={{ color: "var(--fg-1)" }}>
                   {(Number(it.qty) || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} {it.unit}
                 </td>
-                <td className="num mono" style={{ color: "var(--fg-0)" }}>{_fmtBRLc(it.cost)}</td>
-                <td className="num mono" style={{ color: "var(--fg-2)" }}>{pct.toFixed(1)}%</td>
+                <td className="num" style={{ color: "var(--fg-0)", fontWeight: 600 }}>{_fmtBRLc(it.cost)}</td>
+                <td className="num" style={{ color: "var(--fg-2)" }}>{pct.toFixed(1)}%</td>
               </tr>
             );
           })}
         </tbody>
       </table>
+      </div>
     </ModalShell>
   );
 }
@@ -2930,17 +2887,17 @@ function CmvWeekDetailModal({ week, movements, revenueEntries, sharedSplits, opF
           const t = d.cmv != null ? cmvTone(d.cmv) : null;
           return (
             <div key={wd.mon} style={{
-              padding: "12px 14px", borderRadius: 6,
+              padding: "12px 14px", borderRadius: 12,
               border: `1px solid ${wd.selected ? (t ? t.line : "var(--accent-line)") : "var(--line)"}`,
-              background: wd.selected ? `linear-gradient(180deg, ${t ? t.bg : "var(--accent-soft)"}, transparent 70%)` : "var(--bg-2)",
+              background: wd.selected ? `linear-gradient(180deg, ${t ? t.bg : "var(--accent-soft)"}, var(--bg-1) 70%)` : "var(--bg-2)",
             }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
-                <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--fg-0)" }}>{weekRangeShort(wd.mon)}</span>
-                {wd.selected && <span style={{ fontFamily: "var(--mono)", fontSize: 8.5, letterSpacing: "0.06em", textTransform: "uppercase", color: t ? t.fg : "var(--accent-bright)", background: "var(--bg-3)", borderRadius: 999, padding: "1px 6px" }}>selecionada</span>}
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                <span className="tnum" style={{ fontSize: 13, fontWeight: 600, color: "var(--fg-0)" }}>{weekRangeShort(wd.mon)}</span>
+                {wd.selected && <CmvPill c={t ? t.fg : "var(--accent-bright)"} b={t ? t.bg : "var(--accent-soft)"}>Selecionada</CmvPill>}
               </div>
-              <div style={{ fontSize: 22, fontWeight: 500, color: t ? t.fg : "var(--fg-3)" }}>{d.cmv != null ? `${d.cmv.toFixed(1)}%` : "—"}</div>
-              <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", marginTop: 4 }}>
-                Custo {_fmtBRLk(d.cogs)} · Fat {d.revenue > 0 ? _fmtBRLk(d.revenue) : "—"}
+              <div className="tnum" style={{ fontSize: 22, fontWeight: 600, letterSpacing: "-0.02em", color: t ? t.fg : "var(--fg-3)" }}>{d.cmv != null ? `${d.cmv.toFixed(1)}%` : "—"}</div>
+              <div className="tnum" style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 4 }}>
+                Custo {_fmtBRLk(d.cogs)} · Fat. {d.revenue > 0 ? _fmtBRLk(d.revenue) : "—"}
               </div>
             </div>
           );
@@ -2948,13 +2905,14 @@ function CmvWeekDetailModal({ week, movements, revenueEntries, sharedSplits, opF
       </div>
 
       <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>
-          Insumos · ranqueados pela semana {rangeShort} · {cmp.rows.length} {cmp.rows.length === 1 ? "item" : "itens"}
+        <span style={{ fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>
+          Insumos <span className="tnum" style={{ fontSize: 12.5, fontWeight: 400, color: "var(--fg-3)", marginLeft: 4 }}>ranqueados pela semana {rangeShort} · {cmp.rows.length} {cmp.rows.length === 1 ? "item" : "itens"}</span>
         </span>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.04em" }}>
-          <span style={{ color: "var(--ok)" }}>▼ melhora</span> · <span style={{ color: "var(--crit)" }}>▲ piora</span> vs. semana anterior
+        <span style={{ fontSize: 12, color: "var(--fg-3)" }}>
+          <span style={{ color: "var(--ok)", fontWeight: 600 }}>▼ melhora</span> · <span style={{ color: "var(--crit)", fontWeight: 600 }}>▲ piora</span> vs. semana anterior
         </span>
       </div>
+      <div style={{ border: "1px solid var(--line)", borderRadius: 12, overflow: "hidden" }}>
       <table className="table" style={{ tableLayout: "fixed", width: "100%" }}>
         <colgroup>
           <col style={{ width: "28%" }} />
@@ -2984,15 +2942,15 @@ function CmvWeekDetailModal({ week, movements, revenueEntries, sharedSplits, opF
                 const weekCogs = cmp.cogsByMon[m] || 0;
                 const share = cell && weekCogs > 0 ? (cell.cost / weekCogs) * 100 : null;
                 return (
-                  <td key={m} className="num mono" style={{ background: sel ? "var(--bg-2)" : undefined, verticalAlign: "top", whiteSpace: "nowrap" }}>
+                  <td key={m} className="num" style={{ background: sel ? "var(--bg-2)" : undefined, verticalAlign: "top", whiteSpace: "nowrap" }}>
                     {cell ? (
                       <>
-                        <div style={{ color: sel ? "var(--fg-0)" : "var(--fg-1)", fontWeight: sel ? 500 : 400 }}>
+                        <div style={{ color: sel ? "var(--fg-0)" : "var(--fg-1)", fontWeight: sel ? 600 : 400 }}>
                           {_fmtBRLc(cell.cost)}
-                          {showDelta && <span style={{ marginLeft: 6, fontSize: 9.5, color: delta > 0 ? "var(--crit)" : "var(--ok)" }}>{delta > 0 ? "▲" : "▼"}{Math.abs(delta).toFixed(0)}%</span>}
-                          {isNew && <span style={{ marginLeft: 6, fontSize: 9, color: "var(--fg-3)" }}>novo</span>}
+                          {showDelta && <span style={{ marginLeft: 6, fontSize: 11.5, fontWeight: 600, color: delta > 0 ? "var(--crit)" : "var(--ok)" }}>{delta > 0 ? "▲" : "▼"}{Math.abs(delta).toFixed(0)}%</span>}
+                          {isNew && <span style={{ marginLeft: 6, fontSize: 11.5, color: "var(--fg-3)" }}>novo</span>}
                         </div>
-                        <div style={{ fontSize: 9.5, color: "var(--fg-3)", marginTop: 2 }}>
+                        <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 2 }}>
                           {_qfmt2(cell.qty)} {r.unit}{share != null && ` · ${share.toFixed(1).replace(".", ",")}% do total`}
                         </div>
                       </>
@@ -3004,6 +2962,7 @@ function CmvWeekDetailModal({ week, movements, revenueEntries, sharedSplits, opF
           ))}
         </tbody>
       </table>
+      </div>
     </ModalShell>
   );
 }
@@ -3102,36 +3061,36 @@ function CmvScaleLegend({ pct }) {
     { from: 40,   to: max,color: "var(--crit)",   label: "≥40%" },
   ];
 
+  const names = ["Ótimo", "Saudável", "Alerta", "Crítico"];
+
   return (
-    <div className="card" style={{ padding: "14px 16px" }}>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 8 }}>
-        <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>
-          Faixas de CMV
-        </span>
+    <div className="card" style={{ padding: "16px 20px 10px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 12, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>Faixas de CMV</span>
         <span style={{ flex: 1 }} />
         {segments.map((s, i) => (
-          <span key={i} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-2)", marginLeft: i === 0 ? 0 : 6 }}>
-            <span style={{ width: 8, height: 8, borderRadius: 50, background: s.color }} />
-            {s.label}
+          <span key={i} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--fg-2)" }}>
+            <span style={{ width: 8, height: 8, borderRadius: "50%", background: s.color }} />
+            {names[i]} <span className="tnum" style={{ color: "var(--fg-3)" }}>{s.label}</span>
           </span>
         ))}
       </div>
-      <div style={{ position: "relative", height: 8, borderRadius: 4, overflow: "hidden", display: "flex" }}>
-        {segments.map((s, i) => {
-          const w = seg(s.from, s.to);
-          return (
-            <div key={i} style={{ width: `${w}%`, background: s.color, opacity: 0.8 }} />
-          );
-        })}
+      <div style={{ display: "flex", gap: 2, height: 8 }}>
+        {segments.map((s, i) => (
+          <div key={i} style={{
+            flex: `${seg(s.from, s.to)} 1 0`, background: s.color, opacity: 0.85,
+            borderRadius: i === 0 ? "999px 0 0 999px" : i === segments.length - 1 ? "0 999px 999px 0" : 0,
+          }} />
+        ))}
       </div>
-      <div style={{ position: "relative", height: 18 }}>
+      <div style={{ position: "relative", height: 24 }}>
         <div style={{
-          position: "absolute", top: -2, left: `${left}%`, transform: "translateX(-50%)",
-          width: 2, height: 14, background: "var(--fg-0)", borderRadius: 1,
+          position: "absolute", top: -11, left: `${left}%`, transform: "translateX(-50%)",
+          width: 3, height: 14, background: "var(--fg-0)", borderRadius: 2, boxShadow: "0 0 0 2px var(--bg-1)",
         }} />
-        <div style={{
-          position: "absolute", top: 12, left: `${left}%`, transform: "translateX(-50%)",
-          fontFamily: "var(--mono)", fontSize: 10, fontWeight: 500,
+        <div className="tnum" style={{
+          position: "absolute", top: 6, left: `${left}%`, transform: "translateX(-50%)",
+          fontSize: 12, fontWeight: 600,
           color: cmvTone(pct).fg, whiteSpace: "nowrap",
         }}>
           {pct.toFixed(1)}%
@@ -3142,17 +3101,18 @@ function CmvScaleLegend({ pct }) {
 }
 
 function CmvLegendInline() {
+  // Amostras com o mesmo fundo das células (cmvCellBg no meio de cada faixa).
   const items = [
-    { color: CMV_SKY,     label: "<30" },
-    { color: "var(--ok)",   label: "<35" },
-    { color: "var(--warn)", label: "<40" },
-    { color: "var(--crit)", label: "≥40" },
+    { pct: 25, label: "<30%" },
+    { pct: 32, label: "<35%" },
+    { pct: 37, label: "<40%" },
+    { pct: 45, label: "≥40%" },
   ];
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 12, flexShrink: 0 }}>
       {items.map((it, i) => (
-        <span key={i} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.06em" }}>
-          <span style={{ width: 8, height: 8, borderRadius: 50, background: it.color }} />
+        <span key={i} className="tnum" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--fg-3)" }}>
+          <span style={{ width: 12, height: 12, borderRadius: 4, background: cmvCellBg(it.pct), boxShadow: `inset 0 0 0 1px ${cmvTone(it.pct).line}` }} />
           {it.label}
         </span>
       ))}
@@ -3165,10 +3125,10 @@ function CmvBar({ pct, max, tone }) {
   const w = Math.min(100, (pct / max) * 100);
   return (
     <div title={`${pct.toFixed(1)}%`} style={{ minWidth: 140 }}>
-      <div style={{ position: "relative", height: 7, background: "var(--bg-3)", borderRadius: 4, overflow: "hidden" }}>
+      <div style={{ position: "relative", height: 6, background: "var(--bg-3)", borderRadius: 999, overflow: "hidden" }}>
         <div style={{
           position: "absolute", left: 0, top: 0, height: "100%",
-          width: `${w}%`, background: tone.fg,
+          width: `${w}%`, background: tone.fg, borderRadius: 999,
         }} />
       </div>
     </div>
