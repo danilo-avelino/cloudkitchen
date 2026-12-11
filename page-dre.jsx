@@ -1222,7 +1222,7 @@ function ClosingView({
       />
       <CkTableCard
         title={`Comparativo anual · ${year}`}
-        sub="Só meses fechados entram no acumulado"
+        sub="Só meses fechados entram no acumulado · meses abertos em cinza (dados parciais)"
         right={<select className="select" aria-label="Ano" value={year} onChange={(e) => setYear(e.target.value)} style={{ width: 100 }}>
           {yearsAvailable.map((y) => <option key={y} value={String(y)}>{y}</option>)}
         </select>}
@@ -1240,7 +1240,7 @@ function ClosingView({
               <span className="tnum" style={{ display: "block", textAlign: "right", color: dim }}>{m.receita ? window.fmtShort(m.receita) : "—"}</span>,
               <span className="tnum" style={{ display: "block", textAlign: "right", color: dim }}>{m.receita > 0 ? `${((m.cogs / m.receita) * 100).toFixed(1).replace(".", ",")}%` : "—"}</span>,
               <span className="tnum" style={{ display: "block", textAlign: "right", color: m.lucroLiq < 0 ? "var(--crit)" : dim, fontWeight: 600 }}>{m.receita || m.lucroLiq ? (m.lucroLiq < 0 ? "−" : "") + window.fmtShort(Math.abs(m.lucroLiq)) : "—"}</span>,
-              pct == null ? <span style={{ color: "var(--fg-3)" }}>—</span> : <CkShare pct={Math.max(0, Math.min(100, pct * 5))} color={pct < 0 ? "var(--crit)" : pct < 15 ? "var(--warn)" : "var(--ok)"} label={`${pct.toFixed(1).replace(".", ",")}%`} />,
+              pct == null ? <span style={{ color: "var(--fg-3)" }}>—</span> : <CkShare pct={Math.max(0, Math.min(100, pct * 5))} color={!m.closed ? "var(--fg-4)" : pct < 0 ? "var(--crit)" : pct < 15 ? "var(--warn)" : "var(--ok)"} label={`${pct.toFixed(1).replace(".", ",")}%`} />,
               <CkPill tone={m.closed ? "ok" : "warn"}>{m.closed ? "Fechado" : "Aberto"}</CkPill>,
               <span style={{ display: "flex", justifyContent: "flex-end" }}>
                 {m.closed && <button className="btn" data-size="sm" data-variant="ghost" style={{ color: "var(--warn)" }} onClick={() => onRequestReopen(m.period)}>Reabrir</button>}

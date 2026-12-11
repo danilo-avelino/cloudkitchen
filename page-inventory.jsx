@@ -762,7 +762,7 @@ function InventoriesList({ inventories, onNew, onView, onResume, onDelete }) {
           key: inv.id,
           onClick: () => onView(inv),
           cells: [
-            <CkCell2 main={inv.name || _isoDateBRi(inv.started_at)} sub={`${_isoTimeBRi(inv.started_at)}${inv.finished_at ? ` → ${_isoTimeBRi(inv.finished_at)}` : ""}`} strong />,
+            <CkCell2 main={inv.name || _isoDateBRi(inv.started_at)} sub={`${inv.name ? `${_isoDateBRi(inv.started_at)} · ` : ""}${_isoTimeBRi(inv.started_at)}${inv.finished_at ? ` → ${_isoTimeBRi(inv.finished_at)}` : ""}`} strong />,
             <CkCell2 main={inv.responsible} sub={inv.role} />,
             <span className="tnum" style={{ display: "block", textAlign: "right" }}>{m.items} <span style={{ color: "var(--fg-3)" }}>/ {inv.items.length}</span></span>,
             <span className="tnum" style={{ display: "block", textAlign: "right", fontWeight: 600, color: !isOpen && m.divergences > 0 ? "var(--warn)" : "var(--fg-2)" }}>{isOpen ? "—" : m.divergences}</span>,
