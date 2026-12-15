@@ -221,6 +221,14 @@ function BoletoReviewModal({ data, bill, onClose }) {
   const reject = async () => {
     if (await bolSetStatus(data, bill, "rejected", { reason: reason.trim() }, "Boleto recusado")) onClose();
   };
+  // Lê o arquivo de novo com a IA (sobrescreve os campos lidos).
+  const reread = async () => {
+    const { data: b, error } = await dbBillExtract(bill.id, { reread: true });
+    if (error) { window.showToast?.(`Erro ao reler: ${error.message}`, { tone: "crit", ttl: 5000 }); return; }
+    await data.reload();
+    bolSubmitToast(b);
+    onClose();
+  };
 
   return (
     <Modal title="Revisar boleto" subtitle={bill.status_reason || bill.extraction_error || "Confira os dados lidos"} onClose={onClose} width={620}
@@ -240,7 +248,10 @@ function BoletoReviewModal({ data, bill, onClose }) {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
           {bill.file_path && (
             <div style={{ gridColumn: "1 / -1" }}>
-              <CkBusyButton size="sm" onClick={() => bolOpenFile(bill)} busyLabel="Abrindo…"><I.Eye size={14} /> Ver arquivo</CkBusyButton>
+              <span style={{ display: "inline-flex", gap: 8, flexWrap: "wrap" }}>
+                <CkBusyButton size="sm" onClick={() => bolOpenFile(bill)} busyLabel="Abrindo…"><I.Eye size={14} /> Ver arquivo</CkBusyButton>
+                <CkBusyButton size="sm" onClick={reread} busyLabel="Lendo de novo…">Ler de novo com IA</CkBusyButton>
+              </span>
             </div>
           )}
           <div style={{ gridColumn: "1 / -1" }}>

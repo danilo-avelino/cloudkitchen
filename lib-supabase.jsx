@@ -3406,7 +3406,8 @@ async function dbBillsList(tenantId) {
 }
 
 // Roda a leitura (Haiku) + motor do fluxo. Devolve a linha atualizada.
-async function dbBillExtract(billId) {
+// reread = ler o arquivo de novo (só Financeiro; sobrescreve os campos lidos).
+async function dbBillExtract(billId, { reread = false } = {}) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   try {
     const { data: { session } } = await _client.auth.getSession();
@@ -3414,7 +3415,7 @@ async function dbBillExtract(billId) {
     const res = await fetch(window.SK_CONFIG?.supabaseUrl + "/functions/v1/bill-extract", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": "Bearer " + session.access_token },
-      body: JSON.stringify({ billId }),
+      body: JSON.stringify(reread ? { billId, reread: true } : { billId }),
     });
     const json = await res.json().catch(() => null);
     if (!res.ok) return { data: null, error: new Error(json?.error || `[${res.status}] ${res.statusText}`) };
