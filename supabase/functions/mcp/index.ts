@@ -156,6 +156,7 @@ const BILL_MIME_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/we
 const BILL_SELECT = (tx: Tx) => tx`
   select b.id, b.status, b.status_reason, b.digitable_line, b.amount::float8 as amount,
          b.due_date::text as due_date, b.competence_date::text as competence_date,
+         b.issue_date::text as issue_date, b.invoice_number,
          b.beneficiary_name, b.beneficiary_cnpj, b.description, b.subcategory_id, sc.name as subcategory,
          b.supplier_id, s.name as supplier, (s.payment_approved_at is not null) as supplier_approved,
          b.finance_entry_id, b.scheduled_for::text as scheduled_for, b.paid_at, b.payment_provider,
@@ -170,6 +171,7 @@ function billSummary(b: any) {
   return {
     id: b.id, status: b.status, status_reason: b.status_reason, digitable_line: b.digitable_line,
     amount: b.amount != null ? Number(b.amount) : null, due_date: b.due_date, competence_date: b.competence_date,
+    issue_date: b.issue_date, invoice_number: b.invoice_number,
     beneficiary_name: b.beneficiary_name, beneficiary_cnpj: b.beneficiary_cnpj, supplier_id: b.supplier_id,
     subcategory_id: b.subcategory_id, finance_entry_id: b.finance_entry_id, scheduled_for: b.scheduled_for,
   };
@@ -672,14 +674,26 @@ const TOOLS: Tool[] = [
       "awaiting_supplier (fornecedor novo aguardando aprovação humana), ready (a pagar), scheduled (agendado no banco), paid, rejected.",
     inputSchema: {
       type: "object",
-      properties: { status: { type: "string", enum: BILL_STATUSES }, limit: { type: "integer", default: 100 } },
+      properties: {
+        status: { type: "string", enum: BILL_STATUSES },
+        busca: { type: "string", description: "Texto livre: beneficiário/fornecedor, descrição, número da NF, CNPJ, linha digitável ou valor (ex.: 65,38)" },
+        limit: { type: "integer", default: 100 },
+      },
     },
     run: async (tx, a, ctx) => {
       if (a.status && !BILL_STATUSES.includes(a.status)) throw new ToolError(`status inválido: ${a.status}`);
+      const q = typeof a.busca === "string" ? a.busca.trim() : "";
+      const qDigits = q.replace(/\D/g, "");
+      const qNum = /^[\d.,\s]+$/.test(q) ? Number(q.replace(/\s/g, "").replace(/\.(?=\d{3}(\D|$))/g, "").replace(",", ".")) : NaN;
+      const like = `%${q}%`;
       return tx`
         ${BILL_SELECT(tx)}
          where b.tenant_id = ${ctx.tenantId}
            ${a.status ? tx`and b.status = ${a.status}` : tx``}
+           ${q ? tx`and (b.beneficiary_name ilike ${like} or s.name ilike ${like} or b.description ilike ${like}
+                         or b.invoice_number ilike ${like} or sc.name ilike ${like}
+                         ${qDigits.length >= 3 ? tx`or b.beneficiary_cnpj like ${"%" + qDigits + "%"} or b.digitable_line like ${"%" + qDigits + "%"}` : tx``}
+                         ${Number.isFinite(qNum) && qNum > 0 ? tx`or b.amount = ${qNum}` : tx``})` : tx``}
          order by b.created_at desc
          limit ${limitOf(a.limit, 100)}`;
     },
@@ -713,7 +727,10 @@ const TOOLS: Tool[] = [
       properties: {
         id: { type: "string" },
         linha_digitavel: { type: "string" }, valor: { type: "number" },
-        vencimento: { type: "string", description: "YYYY-MM-DD" }, competencia: { type: "string", description: "YYYY-MM-DD" },
+        vencimento: { type: "string", description: "YYYY-MM-DD" },
+        emissao_nf: { type: "string", description: "Data de emissão da nota fiscal YYYY-MM-DD (define a competência)" },
+        nota_fiscal: { type: "string", description: "Número da nota fiscal" },
+        competencia: { type: "string", description: "YYYY-MM-DD; padrão = emissão da NF, ou o vencimento quando não há NF" },
         beneficiario_nome: { type: "string" }, beneficiario_cnpj: { type: "string" },
         subcategory_id: { type: "string" }, descricao: { type: "string" }, observacao: { type: "string" },
       },
@@ -723,7 +740,11 @@ const TOOLS: Tool[] = [
       if (a.linha_digitavel !== undefined) f.digitable_line = String(a.linha_digitavel).replace(/\D/g, "");
       if (a.valor !== undefined) f.amount = num(a.valor, "valor");
       if (a.vencimento !== undefined) f.due_date = reqDate(a.vencimento, "vencimento");
+      if (a.emissao_nf !== undefined) f.issue_date = reqDate(a.emissao_nf, "emissao_nf");
+      if (a.nota_fiscal !== undefined) f.invoice_number = String(a.nota_fiscal).trim();
+      // Competência segue a emissão da NF, salvo se vier explícita.
       if (a.competencia !== undefined) f.competence_date = reqDate(a.competencia, "competencia");
+      else if (a.emissao_nf !== undefined) f.competence_date = f.issue_date;
       if (a.beneficiario_nome !== undefined) f.beneficiary_name = a.beneficiario_nome;
       if (a.beneficiario_cnpj !== undefined) f.beneficiary_cnpj = String(a.beneficiario_cnpj).replace(/\D/g, "");
       if (a.subcategory_id !== undefined) f.subcategory_id = a.subcategory_id;

@@ -9,6 +9,7 @@ function MobileBoletos({ user }) {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [reviewBill, setReviewBill] = useState(null);
   const [payBill, setPayBill] = useState(null);
+  const [q, setQ] = useState("");
 
   if (data.loading) return <PageLoading label="Carregando boletos…" variant="cards" />;
   if (!data.dbStatus.isOnline || !data.tid) {
@@ -27,11 +28,16 @@ function MobileBoletos({ user }) {
   const sum = (arr) => arr.reduce((s, b) => s + (Number(b.amount) || 0), 0);
   const overdue = toPay.filter((b) => b.status === "ready" && (_bolDays(b.due_date) ?? 0) < 0);
   const name = (b) => b.supplier?.name || b.beneficiary_name || "Boleto";
+  const F = (arr) => arr.filter((b) => window.bolMatch(b, q));
+  const meta = (b) => [b.competence_date && `comp. ${_bolDate(b.competence_date)}`, b.invoice_number && `NF ${b.invoice_number}`].filter(Boolean).join(" · ");
+  const join = (...xs) => xs.filter(Boolean).join(" · ");
+  const emptyMsg = (msg) => (q ? `Nada encontrado para “${q}”.` : msg);
 
   return (
     <MobilePage>
       <SegTabs value={cur} onChange={setView} options={tabs} />
       <MobileScroll>
+        <CkMSearch value={q} onChange={setQ} placeholder="Buscar fornecedor, NF, valor, CNPJ…" />
         {cur === "pay" && (
           <>
             <CkMKpis items={[
@@ -39,9 +45,9 @@ function MobileBoletos({ user }) {
               { label: "Atrasados", value: _bolBRL(sum(overdue)), sub: `${overdue.length} · ${review.length + pendingSup.length} aguardando`, tone: overdue.length ? "crit" : undefined },
             ]} />
             <CkMTitle>Agende no app do banco e marque aqui</CkMTitle>
-            <CkMList empty="Nenhum boleto a pagar." rows={toPay.map((b) => ({
+            <CkMList empty={emptyMsg("Nenhum boleto a pagar.")} rows={F(toPay).map((b) => ({
               key: b.id, title: name(b),
-              sub: `vence ${_bolDate(b.due_date)}${b.description ? ` · ${b.description}` : ""}`,
+              sub: join(`vence ${_bolDate(b.due_date)}`, meta(b), b.description),
               value: _bolBRL(b.amount), valueSub: <BolStatusPill bill={b} />,
               actions: [
                 { label: "Copiar linha", onClick: () => window.bolCopyLine(b), busyLabel: "…" },
@@ -57,8 +63,8 @@ function MobileBoletos({ user }) {
         {cur === "review" && (
           <>
             <CkMTitle>Toque para corrigir e cadastrar</CkMTitle>
-            <CkMList empty="Nada para revisar." rows={review.map((b) => ({
-              key: b.id, title: b.beneficiary_name || b.file_name || "Boleto",
+            <CkMList empty={emptyMsg("Nada para revisar.")} rows={F(review).map((b) => ({
+              key: b.id, title: join(b.beneficiary_name || b.file_name || "Boleto", b.invoice_number && `NF ${b.invoice_number}`),
               sub: b.status === "uploaded" ? "Lendo o arquivo…" : (b.status_reason || b.extraction_error || "—"),
               value: b.amount != null ? _bolBRL(b.amount) : null, valueSub: <BolStatusPill bill={b} />,
               onClick: b.status === "uploaded" ? undefined : () => setReviewBill(b),
@@ -72,7 +78,7 @@ function MobileBoletos({ user }) {
               Confira o CNPJ no boleto antes de aprovar. Aprovado, os próximos boletos dele entram direto no contas a pagar. Agentes de IA não aprovam.
             </div>
             <CkMTitle>Fornecedores novos</CkMTitle>
-            <CkMList empty="Nenhum fornecedor aguardando." rows={suppliers.map((g) => ({
+            <CkMList empty={emptyMsg("Nenhum fornecedor aguardando.")} rows={suppliers.filter((g) => g.bills.some((b) => window.bolMatch(b, q))).map((g) => ({
               key: g.supplierId || g.bills[0].id,
               title: g.supplier?.name || g.bills[0].beneficiary_name || "Fornecedor",
               sub: `CNPJ ${_bolCnpj(g.supplier?.cnpj || g.bills[0].beneficiary_cnpj)} · ${g.bills.length} boleto(s)`,
@@ -83,9 +89,9 @@ function MobileBoletos({ user }) {
         )}
 
         {cur === "history" && (
-          <CkMList style={{ marginTop: 12 }} empty="Nada por aqui ainda." rows={history.map((b) => ({
+          <CkMList style={{ marginTop: 12 }} empty={emptyMsg("Nada por aqui ainda.")} rows={F(history).map((b) => ({
             key: b.id, title: name(b),
-            sub: b.status === "paid" ? `Pago em ${b.paid_at ? new Date(b.paid_at).toLocaleDateString("pt-BR") : "—"}` : (b.status_reason || "Recusado"),
+            sub: join(b.status === "paid" ? `Pago em ${b.paid_at ? new Date(b.paid_at).toLocaleDateString("pt-BR") : "—"}` : (b.status_reason || "Recusado"), meta(b)),
             value: b.amount != null ? _bolBRL(b.amount) : null, valueSub: <BolStatusPill bill={b} />,
             onClick: b.file_path ? () => window.bolOpenFile(b) : undefined,
           }))} />
@@ -94,9 +100,9 @@ function MobileBoletos({ user }) {
         {cur === "mine" && (
           <>
             <CkMTitle>Você vê só os boletos que enviou</CkMTitle>
-            <CkMList empty="Você ainda não enviou boletos." rows={data.bills.map((b) => ({
+            <CkMList empty={emptyMsg("Você ainda não enviou boletos.")} rows={F(data.bills).map((b) => ({
               key: b.id, title: b.beneficiary_name || b.file_name || "Boleto",
-              sub: b.status_reason || (b.due_date ? `vence ${_bolDate(b.due_date)}` : new Date(b.created_at).toLocaleDateString("pt-BR")),
+              sub: b.status_reason || join(b.due_date ? `vence ${_bolDate(b.due_date)}` : new Date(b.created_at).toLocaleDateString("pt-BR"), meta(b)),
               value: b.amount != null ? _bolBRL(b.amount) : null, valueSub: <BolStatusPill bill={b} />,
               actions: ["uploaded", "needs_review"].includes(b.status) ? [{
                 label: "Excluir", busyLabel: "Excluindo…", onClick: async () => {

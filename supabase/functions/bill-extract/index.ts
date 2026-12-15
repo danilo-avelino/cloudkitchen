@@ -43,7 +43,7 @@ const SCHEMA = {
   type: "object",
   additionalProperties: false,
   required: [
-    "document_type", "digitable_line", "amount", "due_date", "issue_date", "competence_date",
+    "document_type", "digitable_line", "amount", "due_date", "issue_date", "invoice_number",
     "beneficiary_name", "beneficiary_cnpj", "description", "subcategory_id", "observations",
   ],
   properties: {
@@ -55,8 +55,14 @@ const SCHEMA = {
     digitable_line: { type: ["string", "null"], description: "Linha digitável/código de barras numérico só com dígitos (47 no boleto bancário, 48 na conta de consumo)" },
     amount: { type: ["number", "null"], description: "Valor do documento em reais" },
     due_date: { type: ["string", "null"], description: "Vencimento YYYY-MM-DD" },
-    issue_date: { type: ["string", "null"], description: "Data do documento/emissão YYYY-MM-DD" },
-    competence_date: { type: ["string", "null"], description: "Mês de referência/competência como YYYY-MM-01, se impresso" },
+    issue_date: {
+      type: ["string", "null"],
+      description: "Data de EMISSÃO da nota fiscal (ou 'Data do documento' do boleto bancário), YYYY-MM-DD. Em conta de consumo (telefone, celular, internet, energia, água, gás) use null — nela a competência é o vencimento",
+    },
+    invoice_number: {
+      type: ["string", "null"],
+      description: "Número da nota fiscal (NF, NF-e, NFS-e) ou 'Nº do documento' do boleto, como impresso (sem 'NF'). null se não houver",
+    },
     beneficiary_name: { type: ["string", "null"], description: "Razão social do BENEFICIÁRIO (quem recebe)" },
     beneficiary_cnpj: { type: ["string", "null"], description: "CNPJ/CPF do BENEFICIÁRIO, só dígitos" },
     description: { type: ["string", "null"], description: "Descrição curta da despesa, ex.: 'Energia elétrica nov/26'" },
@@ -86,7 +92,7 @@ const SYSTEM =
   "classificação — se notar algo, registre em observations. " +
   "Extraia só o que está impresso; use null quando não estiver legível — nunca invente. " +
   "O BENEFICIÁRIO (cedente/empresa que emitiu a cobrança) é quem recebe o pagamento; o PAGADOR (sacado/cliente) é quem paga: não confunda os CNPJs. " +
-  "Competência = mês de referência/consumo impresso (ex.: 'Referência 11/2026' -> 2026-11-01). " +
+  "Data de emissão = emissão da nota fiscal/'Data do documento' (não é o vencimento nem o processamento); em conta de consumo, null. " +
   "Na linha digitável devolva só os dígitos, completos.";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -213,8 +219,11 @@ Deno.serve(async (req) => {
         put("digitable_line", parsed?.valid ? digits(x.digitable_line) : null);
         put("amount", typeof x.amount === "number" && x.amount > 0 ? Math.round(x.amount * 100) / 100 : parsed?.amount ?? null);
         put("due_date", asDate(x.due_date) ?? parsed?.due_date ?? null);
-        put("issue_date", asDate(x.issue_date));
-        put("competence_date", asDate(x.competence_date));
+        // Competência = emissão da NF; sem NF (conta de consumo), o vencimento.
+        const issue = x.document_type === "conta_consumo" ? null : asDate(x.issue_date);
+        put("issue_date", issue);
+        put("competence_date", issue ?? asDate(x.due_date) ?? parsed?.due_date ?? null);
+        put("invoice_number", typeof x.invoice_number === "string" && x.invoice_number.trim() ? x.invoice_number.trim().replace(/^(nfs?-?e?|n[º°o.])\s*[:.-]?\s*/i, "") : null);
         put("beneficiary_name", typeof x.beneficiary_name === "string" ? x.beneficiary_name.trim() : null);
         put("beneficiary_cnpj", digits(x.beneficiary_cnpj));
         put("description", typeof x.description === "string" ? x.description.trim() : null);

@@ -28,6 +28,30 @@ const _bolLine = (d) => {
   return s || "—";
 };
 
+// Busca livre: beneficiário/fornecedor, descrição, NF, categoria, CNPJ, linha
+// digitável, valor ("65,38", "1.234,56", "65") e datas ("15/12", "12/2026").
+function bolMatch(b, query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return true;
+  const text = [b.beneficiary_name, b.supplier?.name, b.description, b.invoice_number, b.subcategory?.name,
+    b.file_name, b.status_reason, BOL_STATUS[b.status]?.label].filter(Boolean).join(" ").toLowerCase();
+  if (text.includes(q)) return true;
+  const d = q.replace(/\D/g, "");
+  if (d.length >= 3 && [b.beneficiary_cnpj, b.supplier?.cnpj, b.digitable_line, b.invoice_number].some((v) => String(v || "").replace(/\D/g, "").includes(d))) return true;
+  if (/^[\d.,\s]+$/.test(q)) {
+    const n = Number(q.replace(/\s/g, "").replace(/\.(?=\d{3}(\D|$))/g, "").replace(",", "."));
+    if (Number.isFinite(n) && n > 0 && b.amount != null) {
+      const a = Number(b.amount);
+      if (Math.abs(a - n) < 0.005 || (Number.isInteger(n) && !q.includes(",") && Math.floor(a) === n)) return true;
+    }
+  }
+  if (q.includes("/")) {
+    const dates = [b.due_date, b.competence_date, b.issue_date, b.scheduled_for].filter(Boolean).map(_bolDate);
+    if (dates.some((x) => x.includes(q))) return true;
+  }
+  return false;
+}
+
 const BOL_STATUS = {
   uploaded:          { label: "Lendo",               tone: "info" },
   needs_review:      { label: "Revisar",             tone: "warn" },
@@ -192,6 +216,8 @@ function BoletoReviewModal({ data, bill, onClose }) {
     amount: bill.amount != null ? String(bill.amount).replace(".", ",") : "",
     due_date: bill.due_date || "",
     competence_date: bill.competence_date || "",
+    issue_date: bill.issue_date || "",
+    invoice_number: bill.invoice_number || "",
     beneficiary_name: bill.beneficiary_name || bill.supplier?.name || "",
     beneficiary_cnpj: bill.beneficiary_cnpj || bill.supplier?.cnpj || "",
     subcategory_id: bill.subcategory_id || "",
@@ -200,13 +226,25 @@ function BoletoReviewModal({ data, bill, onClose }) {
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }));
+  // Competência = emissão da NF; sem NF, o vencimento. Acompanha as duas datas
+  // até o usuário mexer nela direto.
+  const [compTouched, setCompTouched] = useState(false);
+  const setDate = (k) => (e) => {
+    const v = e.target.value;
+    setF((p) => {
+      const n = { ...p, [k]: v };
+      if (!compTouched) n.competence_date = n.issue_date || n.due_date || "";
+      return n;
+    });
+  };
 
   const save = async () => {
     const amount = f.amount.trim() ? Number(f.amount.replace(/\./g, "").replace(",", ".")) : null;
     if (f.amount.trim() && !Number.isFinite(amount)) { window.showToast?.("Valor inválido", { tone: "crit" }); return; }
     const fields = {
       digitable_line: f.digitable_line.replace(/\D/g, ""), amount: amount ?? "",
-      due_date: f.due_date, competence_date: f.competence_date,
+      due_date: f.due_date, competence_date: f.competence_date, issue_date: f.issue_date,
+      invoice_number: f.invoice_number.trim(),
       beneficiary_name: f.beneficiary_name.trim(), subcategory_id: f.subcategory_id, description: f.description.trim(),
     };
     // Só manda o CNPJ se mudou: trocar CNPJ refaz o vínculo com o fornecedor.
@@ -260,7 +298,11 @@ function BoletoReviewModal({ data, bill, onClose }) {
             </FormRow>
           </div>
           <FormRow label="Valor (R$)"><input className="input tnum" inputMode="decimal" value={f.amount} onChange={set("amount")} /></FormRow>
-          <FormRow label="Vencimento"><input className="input" type="date" value={f.due_date} onChange={set("due_date")} /></FormRow>
+          <FormRow label="Vencimento"><input className="input" type="date" value={f.due_date} onChange={setDate("due_date")} /></FormRow>
+          <FormRow label="Nº da nota fiscal"><input className="input tnum" value={f.invoice_number} onChange={set("invoice_number")} placeholder="Sem NF (conta de consumo)" /></FormRow>
+          <FormRow label="Emissão da NF" hint="Vazio em conta de consumo sem NF">
+            <input className="input" type="date" value={f.issue_date} onChange={setDate("issue_date")} />
+          </FormRow>
           <FormRow label="Beneficiário"><input className="input" value={f.beneficiary_name} onChange={set("beneficiary_name")} /></FormRow>
           <FormRow label="CNPJ/CPF do beneficiário" hint="Define o fornecedor — confira no boleto">
             <input className="input tnum" inputMode="numeric" value={f.beneficiary_cnpj} onChange={set("beneficiary_cnpj")} />
@@ -271,8 +313,8 @@ function BoletoReviewModal({ data, bill, onClose }) {
               {data.subs.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </FormRow>
-          <FormRow label="Competência" hint="Vazio = data de emissão ou vencimento">
-            <input className="input" type="date" value={f.competence_date} onChange={set("competence_date")} />
+          <FormRow label="Competência" hint="Emissão da NF; sem NF, o vencimento">
+            <input className="input" type="date" value={f.competence_date} onChange={(e) => { setCompTouched(true); set("competence_date")(e); }} />
           </FormRow>
           <div style={{ gridColumn: "1 / -1" }}>
             <FormRow label="Descrição"><input className="input" value={f.description} onChange={set("description")} /></FormRow>
@@ -290,6 +332,7 @@ function Boletos({ user }) {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [reviewBill, setReviewBill] = useState(null);
   const [payBill, setPayBill] = useState(null); // { bill, status }
+  const [q, setQ] = useState("");
 
   if (data.loading) return <PageLoading label="Carregando boletos…" />;
   if (!data.dbStatus.isOnline || !data.tid) {
@@ -310,6 +353,11 @@ function Boletos({ user }) {
   const overdue = ready.filter((b) => (_bolDays(b.due_date) ?? 0) < 0);
   const week = toPay.filter((b) => { const d = _bolDays(b.due_date); return d != null && d >= 0 && d <= 7; });
   const sum = (arr) => arr.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+  // Abas e KPIs contam tudo; as listas mostram só o que casa com a busca.
+  const F = (arr) => arr.filter((b) => bolMatch(b, q));
+  const subLine = (b) => [b.description || b.subcategory?.name, b.invoice_number && `NF ${b.invoice_number}`].filter(Boolean).join(" · ");
+  const compCell = (b) => <CkCell2 tnum main={_bolDate(b.competence_date)} sub={b.issue_date ? "emissão da NF" : (b.competence_date ? "sem NF · vencimento" : null)} />;
+  const emptyMsg = (msg) => (q ? `Nada encontrado para “${q}”.` : msg);
 
   return (
     <div style={{ paddingBottom: 32 }}>
@@ -327,17 +375,21 @@ function Boletos({ user }) {
       )}
 
       <CkTabs tabs={tabs} value={cur} onChange={setTab} style={{ marginTop: 20 }} />
+      <div style={{ padding: "16px 32px 0" }}>
+        <CkSearch value={q} onChange={setQ} width={420} placeholder="Buscar por fornecedor, NF, valor, CNPJ, linha digitável, data…" />
+      </div>
 
       {cur === "pay" && (
         <CkTableCard title="A pagar" sub="Agende no app do banco e marque aqui. A aprovação final do pagamento é sempre do dono, no banco."
-          cols="110px minmax(200px, 1.4fr) minmax(260px, 1.6fr) 120px 130px 230px" minWidth={1080}
-          head={[{ label: "Vencimento" }, { label: "Beneficiário" }, { label: "Linha digitável" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
-          empty="Nenhum boleto a pagar."
-          rows={toPay.map((b) => ({
+          cols="110px 120px minmax(200px, 1.4fr) minmax(240px, 1.5fr) 120px 130px 230px" minWidth={1200}
+          head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Linha digitável" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
+          empty={emptyMsg("Nenhum boleto a pagar.")}
+          rows={F(toPay).map((b) => ({
             key: b.id,
             cells: [
               <CkCell2 tnum main={_bolDate(b.due_date)} sub={b.status === "scheduled" && b.scheduled_for ? `agendado p/ ${_bolDate(b.scheduled_for)}` : null} />,
-              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={b.description || b.subcategory?.name} />,
+              compCell(b),
+              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={subLine(b)} />,
               <span className="tnum" style={{ fontSize: 12, color: "var(--fg-2)", wordBreak: "break-all" }}>{_bolLine(b.digitable_line)}</span>,
               <span className="tnum" style={{ fontWeight: 600 }}>{_bolBRL(b.amount)}</span>,
               <BolStatusPill bill={b} />,
@@ -356,12 +408,12 @@ function Boletos({ user }) {
         <CkTableCard title="Revisar" sub="Leitura incompleta, linha digitável inválida ou dado divergente. Clique para corrigir."
           cols="130px minmax(200px, 1.3fr) minmax(260px, 2fr) 120px 110px" minWidth={900}
           head={[{ label: "Enviado" }, { label: "Beneficiário" }, { label: "Motivo" }, { label: "Valor", align: "right" }, { label: "Status" }]}
-          empty="Nada para revisar."
-          rows={review.map((b) => ({
+          empty={emptyMsg("Nada para revisar.")}
+          rows={F(review).map((b) => ({
             key: b.id, onClick: b.status === "uploaded" ? undefined : () => setReviewBill(b),
             cells: [
               <CkCell2 tnum main={new Date(b.created_at).toLocaleDateString("pt-BR")} sub={b.uploaded_via === "agent" ? "via agente" : b.file_name} />,
-              <CkCell2 main={b.beneficiary_name || "—"} sub={b.beneficiary_cnpj ? _bolCnpj(b.beneficiary_cnpj) : null} />,
+              <CkCell2 main={b.beneficiary_name || "—"} sub={[b.beneficiary_cnpj && _bolCnpj(b.beneficiary_cnpj), b.invoice_number && `NF ${b.invoice_number}`].filter(Boolean).join(" · ")} />,
               <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{b.status === "uploaded" ? "Lendo o arquivo…" : (b.status_reason || b.extraction_error || "—")}</span>,
               <span className="tnum">{b.amount != null ? _bolBRL(b.amount) : "—"}</span>,
               <BolStatusPill bill={b} />,
@@ -374,15 +426,17 @@ function Boletos({ user }) {
           <div style={{ fontSize: 12.5, color: "var(--fg-2)", padding: "10px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 10 }}>
             Confira o CNPJ no boleto e no seu cadastro antes de aprovar — é a principal proteção contra boleto falso. Aprovado, os próximos boletos desse CNPJ entram direto no contas a pagar. Agentes de IA não aprovam fornecedores.
           </div>
+          {suppliers.length > 0 && q && !suppliers.some((g) => g.bills.some((b) => bolMatch(b, q))) && <CkCard><span style={{ fontSize: 13, color: "var(--fg-3)" }}>{emptyMsg("")}</span></CkCard>}
           {suppliers.length === 0 && <CkCard><span style={{ fontSize: 13, color: "var(--fg-3)" }}>Nenhum fornecedor aguardando aprovação.</span></CkCard>}
-          {suppliers.map((g) => (
+          {suppliers.filter((g) => g.bills.some((b) => bolMatch(b, q))).map((g) => (
             <CkCard key={g.supplierId || g.bills[0].id} title={g.supplier?.name || g.bills[0].beneficiary_name || "Fornecedor"}
               sub={`CNPJ ${_bolCnpj(g.supplier?.cnpj || g.bills[0].beneficiary_cnpj)} · ${g.bills.length} boleto(s) · ${_bolBRL(sum(g.bills))}`}
               right={g.supplierId && <CkBusyButton variant="primary" size="sm" busyLabel="Aprovando…" onClick={() => bolApproveSupplier(data, g.supplierId)}>Aprovar fornecedor</CkBusyButton>}>
               {g.bills.map((b) => (
                 <div key={b.id} className="sk-row-hover" onClick={() => setReviewBill(b)} style={{ display: "flex", gap: 12, alignItems: "center", padding: "8px 0", borderTop: "1px solid var(--line-soft)", fontSize: 13, cursor: "pointer" }}>
                   <span className="tnum" style={{ width: 90 }}>{_bolDate(b.due_date)}</span>
-                  <span style={{ flex: 1, minWidth: 0, color: "var(--fg-2)" }}>{b.description || b.subcategory?.name || "—"}</span>
+                  <span className="tnum" style={{ width: 130, color: "var(--fg-3)", fontSize: 12 }}>comp. {_bolDate(b.competence_date)}</span>
+                  <span style={{ flex: 1, minWidth: 0, color: "var(--fg-2)" }}>{subLine(b) || "—"}</span>
                   <span className="tnum" style={{ fontWeight: 600 }}>{_bolBRL(b.amount)}</span>
                 </div>
               ))}
@@ -392,14 +446,15 @@ function Boletos({ user }) {
       )}
 
       {cur === "history" && (
-        <CkTableCard title="Histórico" cols="110px minmax(200px, 1.5fr) minmax(200px, 1.5fr) 120px 110px" minWidth={800}
-          head={[{ label: "Vencimento" }, { label: "Beneficiário" }, { label: "Detalhe" }, { label: "Valor", align: "right" }, { label: "Status" }]}
-          empty="Nada por aqui ainda."
-          rows={history.map((b) => ({
+        <CkTableCard title="Histórico" cols="110px 120px minmax(200px, 1.5fr) minmax(200px, 1.5fr) 120px 110px" minWidth={920}
+          head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Detalhe" }, { label: "Valor", align: "right" }, { label: "Status" }]}
+          empty={emptyMsg("Nada por aqui ainda.")}
+          rows={F(history).map((b) => ({
             key: b.id, onClick: b.file_path ? () => bolOpenFile(b) : undefined,
             cells: [
               <span className="tnum">{_bolDate(b.due_date)}</span>,
-              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={b.description} />,
+              compCell(b),
+              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={subLine(b)} />,
               <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{b.status === "paid" ? `Pago em ${b.paid_at ? new Date(b.paid_at).toLocaleDateString("pt-BR") : "—"}` : (b.status_reason || "—")}</span>,
               <span className="tnum">{b.amount != null ? _bolBRL(b.amount) : "—"}</span>,
               <BolStatusPill bill={b} />,
@@ -411,12 +466,12 @@ function Boletos({ user }) {
         <CkTableCard title="Meus envios" sub="Você vê só os boletos que enviou. O Financeiro cuida do cadastro e do pagamento."
           cols="130px minmax(200px, 1.5fr) minmax(200px, 1.5fr) 120px 140px 90px" minWidth={900}
           head={[{ label: "Enviado" }, { label: "Beneficiário" }, { label: "Situação" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
-          empty="Você ainda não enviou boletos."
-          rows={myUploads.map((b) => ({
+          empty={emptyMsg("Você ainda não enviou boletos.")}
+          rows={F(myUploads).map((b) => ({
             key: b.id,
             cells: [
               <CkCell2 tnum main={new Date(b.created_at).toLocaleDateString("pt-BR")} sub={b.file_name} />,
-              <CkCell2 main={b.beneficiary_name || "—"} sub={b.due_date ? `vence ${_bolDate(b.due_date)}` : null} />,
+              <CkCell2 main={b.beneficiary_name || "—"} sub={[b.due_date && `vence ${_bolDate(b.due_date)}`, b.competence_date && `comp. ${_bolDate(b.competence_date)}`, b.invoice_number && `NF ${b.invoice_number}`].filter(Boolean).join(" · ")} />,
               <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{b.status_reason || (b.status === "ready" ? "No contas a pagar" : "—")}</span>,
               <span className="tnum">{b.amount != null ? _bolBRL(b.amount) : "—"}</span>,
               <BolStatusPill bill={b} />,
@@ -463,6 +518,6 @@ function BoletoPayModal({ data, bill, status, onClose }) {
 
 Object.assign(window, {
   Boletos, useBoletosData, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BolStatusPill,
-  bolCopyLine, bolOpenFile, bolSetStatus, bolApproveSupplier, bolSubmitToast,
+  bolCopyLine, bolOpenFile, bolMatch, bolSetStatus, bolApproveSupplier, bolSubmitToast,
   _bolBRL, _bolDate, _bolDays, _bolCnpj, _bolLine, BOL_STATUS,
 });
