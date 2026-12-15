@@ -4,7 +4,7 @@
 // Catálogo único de módulos do app — espelha src/App.jsx e page-settings.jsx
 // "saas" é exclusivo do superadmin (gestão multi-tenant da plataforma).
 // "transformed" deixou de ser módulo próprio em 2026-07-12 — virou abas do módulo Produção.
-const APP_MODULES = ["dashboard","requests","stock","production","supply","distribution","recipes","revenue","delivery","cardapio","crm","staff","purchases","cmv","finance","dre","settings"];
+const APP_MODULES = ["dashboard","requests","stock","production","supply","distribution","recipes","revenue","delivery","cardapio","crm","staff","purchases","cmv","finance","boletos","dre","settings"];
 const SUPERADMIN_MODULES = ["saas"];
 
 // Preset padrão por role do banco quando o membro não tem `modules` customizado
@@ -14,8 +14,8 @@ const ROLE_DEFAULT_MODULES = {
   admin:      APP_MODULES,
   manager:    APP_MODULES.filter((m) => m !== "settings"),
   kitchen:    ["dashboard", "stock", "requests", "recipes", "production"],
-  stock:      ["dashboard", "stock", "requests", "purchases", "production", "supply"],
-  accountant: ["dashboard", "revenue", "cmv", "finance", "dre"],
+  stock:      ["dashboard", "stock", "requests", "purchases", "production", "supply", "boletos"],
+  accountant: ["dashboard", "revenue", "cmv", "finance", "boletos", "dre"],
   viewer:     ["dashboard"],
 };
 // Compat: roles vindos do MOCK em português
@@ -161,6 +161,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     { id: "purchases",  label: "Compras",         icon: I.ShoppingList },
     { id: "cmv",        label: "CMV & margem",    icon: I.CMV },
     { id: "finance",    label: "Financeiro",      icon: I.Finance, badge: (financeOverdue || financeSoon) || null, badgeTone: financeOverdue > 0 ? "crit" : "warn" },
+    { id: "boletos",    label: "Boletos",         icon: I.Finance },
     { id: "dre",        label: "DRE & Fechamento", icon: I.Lock },
     { id: "settings",   label: "Configurações",   icon: I.Settings },
   ].filter((item) => has(item.id))
@@ -183,7 +184,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     { title: null,         ids: ["dashboard"] },
     { title: "Operação",   ids: ["requests", "stock", "production", "supply", "distribution", "recipes", "purchases", "delivery", "staff"] },
     { title: "Vendas",     ids: ["revenue", "cardapio", "crm"] },
-    { title: "Financeiro", ids: ["cmv", "finance", "dre"] },
+    { title: "Financeiro", ids: ["cmv", "finance", "boletos", "dre"] },
   ];
   const navById = Object.fromEntries(allNav.map((n) => [n.id, n]));
 

@@ -1,0 +1,125 @@
+// page-mobile-boletos.jsx — Boletos no celular (≤480px).
+// Mesmo fluxo do desktop (page-boletos.jsx): quem não é do Financeiro vê só
+// "Meus envios" + botão de enviar (câmera); o Financeiro tem A pagar / Revisar /
+// Fornecedores / Histórico. Hook e modais vêm do desktop via window.
+
+function MobileBoletos({ user }) {
+  const data = window.useBoletosData(user);
+  const [view, setView] = useState(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [reviewBill, setReviewBill] = useState(null);
+  const [payBill, setPayBill] = useState(null);
+
+  if (data.loading) return <PageLoading label="Carregando boletos…" variant="cards" />;
+  if (!data.dbStatus.isOnline || !data.tid) {
+    return <MobilePage><div style={{ padding: 24 }}><div style={{ fontSize: 12.5, color: "var(--warn)", padding: "12px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 8 }}>Boletos só ficam disponíveis com o banco de dados online.</div></div></MobilePage>;
+  }
+
+  const { BolStatusPill, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, _bolBRL, _bolDate, _bolDays, _bolCnpj } = window;
+  const { toPay, review, history, suppliers, pendingSup } = data.groups;
+  const tabs = data.canFinance ? [
+    { id: "pay", label: "A pagar", count: toPay.length },
+    { id: "review", label: "Revisar", count: review.length },
+    { id: "suppliers", label: "Fornecedores", count: suppliers.length },
+    { id: "history", label: "Histórico" },
+  ] : [{ id: "mine", label: "Meus envios", count: data.bills.length }];
+  const cur = tabs.some((t) => t.id === view) ? view : tabs[0].id;
+  const sum = (arr) => arr.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+  const overdue = toPay.filter((b) => b.status === "ready" && (_bolDays(b.due_date) ?? 0) < 0);
+  const name = (b) => b.supplier?.name || b.beneficiary_name || "Boleto";
+
+  return (
+    <MobilePage>
+      <SegTabs value={cur} onChange={setView} options={tabs} />
+      <MobileScroll>
+        {cur === "pay" && (
+          <>
+            <CkMKpis items={[
+              { label: "A pagar", value: _bolBRL(sum(toPay)), sub: `${toPay.length} boleto(s)` },
+              { label: "Atrasados", value: _bolBRL(sum(overdue)), sub: `${overdue.length} · ${review.length + pendingSup.length} aguardando`, tone: overdue.length ? "crit" : undefined },
+            ]} />
+            <CkMTitle>Agende no app do banco e marque aqui</CkMTitle>
+            <CkMList empty="Nenhum boleto a pagar." rows={toPay.map((b) => ({
+              key: b.id, title: name(b),
+              sub: `vence ${_bolDate(b.due_date)}${b.description ? ` · ${b.description}` : ""}`,
+              value: _bolBRL(b.amount), valueSub: <BolStatusPill bill={b} />,
+              actions: [
+                { label: "Copiar linha", onClick: () => window.bolCopyLine(b), busyLabel: "…" },
+                b.status === "ready"
+                  ? { label: "Agendado", onClick: () => setPayBill({ bill: b, status: "scheduled" }) }
+                  : { label: "Desagendar", busyLabel: "…", onClick: () => window.bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar") },
+                { label: "Pago", primary: true, onClick: () => setPayBill({ bill: b, status: "paid" }) },
+              ],
+            }))} />
+          </>
+        )}
+
+        {cur === "review" && (
+          <>
+            <CkMTitle>Toque para corrigir e cadastrar</CkMTitle>
+            <CkMList empty="Nada para revisar." rows={review.map((b) => ({
+              key: b.id, title: b.beneficiary_name || b.file_name || "Boleto",
+              sub: b.status === "uploaded" ? "Lendo o arquivo…" : (b.status_reason || b.extraction_error || "—"),
+              value: b.amount != null ? _bolBRL(b.amount) : null, valueSub: <BolStatusPill bill={b} />,
+              onClick: b.status === "uploaded" ? undefined : () => setReviewBill(b),
+            }))} />
+          </>
+        )}
+
+        {cur === "suppliers" && (
+          <>
+            <div style={{ margin: "12px 14px 0", fontSize: 12.5, color: "var(--fg-2)", padding: "10px 12px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 10 }}>
+              Confira o CNPJ no boleto antes de aprovar. Aprovado, os próximos boletos dele entram direto no contas a pagar. Agentes de IA não aprovam.
+            </div>
+            <CkMTitle>Fornecedores novos</CkMTitle>
+            <CkMList empty="Nenhum fornecedor aguardando." rows={suppliers.map((g) => ({
+              key: g.supplierId || g.bills[0].id,
+              title: g.supplier?.name || g.bills[0].beneficiary_name || "Fornecedor",
+              sub: `CNPJ ${_bolCnpj(g.supplier?.cnpj || g.bills[0].beneficiary_cnpj)} · ${g.bills.length} boleto(s)`,
+              value: _bolBRL(sum(g.bills)),
+              actions: g.supplierId ? [{ label: "Aprovar fornecedor", primary: true, busyLabel: "Aprovando…", onClick: () => window.bolApproveSupplier(data, g.supplierId) }] : [],
+            }))} />
+          </>
+        )}
+
+        {cur === "history" && (
+          <CkMList style={{ marginTop: 12 }} empty="Nada por aqui ainda." rows={history.map((b) => ({
+            key: b.id, title: name(b),
+            sub: b.status === "paid" ? `Pago em ${b.paid_at ? new Date(b.paid_at).toLocaleDateString("pt-BR") : "—"}` : (b.status_reason || "Recusado"),
+            value: b.amount != null ? _bolBRL(b.amount) : null, valueSub: <BolStatusPill bill={b} />,
+            onClick: b.file_path ? () => window.bolOpenFile(b) : undefined,
+          }))} />
+        )}
+
+        {cur === "mine" && (
+          <>
+            <CkMTitle>Você vê só os boletos que enviou</CkMTitle>
+            <CkMList empty="Você ainda não enviou boletos." rows={data.bills.map((b) => ({
+              key: b.id, title: b.beneficiary_name || b.file_name || "Boleto",
+              sub: b.status_reason || (b.due_date ? `vence ${_bolDate(b.due_date)}` : new Date(b.created_at).toLocaleDateString("pt-BR")),
+              value: b.amount != null ? _bolBRL(b.amount) : null, valueSub: <BolStatusPill bill={b} />,
+              actions: ["uploaded", "needs_review"].includes(b.status) ? [{
+                label: "Excluir", busyLabel: "Excluindo…", onClick: async () => {
+                  const { error } = await dbBillDelete(b);
+                  if (error) { window.showToast?.(`Erro: ${error.message}`, { tone: "crit" }); return; }
+                  await data.reload(); window.showToast?.("Envio excluído", { tone: "warn" });
+                },
+              }] : [],
+            }))} />
+          </>
+        )}
+        <div style={{ height: 16 }} />
+      </MobileScroll>
+
+      <MobileBottomBar>
+        <MPrimaryButton onClick={() => setUploadOpen(true)}><I.Camera size={18} /> Enviar boleto</MPrimaryButton>
+      </MobileBottomBar>
+
+      {uploadOpen && <BoletoUploadModal tid={data.tid} onClose={() => setUploadOpen(false)} onDone={() => data.reload()} />}
+      {reviewBill && <BoletoReviewModal data={data} bill={reviewBill} onClose={() => setReviewBill(null)} />}
+      {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}
+    </MobilePage>
+  );
+}
+
+window.MobileBoletos = MobileBoletos;

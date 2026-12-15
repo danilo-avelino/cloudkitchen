@@ -1172,6 +1172,8 @@ function DashOpsCard({ rows = [], loading, dbOnline, onOpenCmv, compact = false,
 function DashStockCard({ stock = [], flows, comprasMes, financeMonthLabel, inv, alerts, loading, onOpen, onOpenTop, onOpenFlow, compact = false, style }) {
   const value = useMemo(() => stock.reduce((s, it) => s + Math.max(0, Number(it.qty) || 0) * (Number(it.cost) || 0), 0), [stock]);
   const maxFlow = Math.max(flows.entradas, flows.saidas, 1);
+  const allowedMods = typeof getAllowedModules === "function" ? getAllowedModules(window.getStoredSession?.()) : null;
+  const canSeeFinance = !allowedMods || allowedMods.includes("finance") || allowedMods.includes("dre");
   const flowRow = (label, v, color, dir) => (
     <button type="button" className="sk-dash-plain" onClick={() => onOpenFlow(dir)} title="Ver histórico do período" style={{ display: "flex", flexDirection: "column", gap: 5, width: "100%" }}>
       <span style={{ display: "flex", justifyContent: "space-between", width: "100%", fontSize: 12.5 }}>
@@ -1196,7 +1198,10 @@ function DashStockCard({ stock = [], flows, comprasMes, financeMonthLabel, inv, 
         {flowRow("Saídas (baixas)", flows.saidas, "var(--accent-bright)", "out")}
       </div>
       <DashMiniGrid items={[
-        { label: "Compras do mês", value: _dashBRL0(comprasMes), sub: `via DRE · ${financeMonthLabel}`, onClick: () => onOpen("finance") },
+        // Lançamentos financeiros só são lidos por quem tem Financeiro/DRE (RLS) — sem acesso, "—" em vez de R$ 0.
+        canSeeFinance
+          ? { label: "Compras do mês", value: _dashBRL0(comprasMes), sub: `via DRE · ${financeMonthLabel}`, onClick: () => onOpen("finance") }
+          : { label: "Compras do mês", value: "—", sub: "requer acesso ao Financeiro" },
         { label: "Precisão do estoque", value: inv.accuracy != null ? _dashPct(inv.accuracy) : "—", sub: inv.lastDate ? `inventário de ${inv.lastDate}` : "sem inventários", onClick: () => onOpen("stock") },
       ]} />
       <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 14, borderTop: "1px solid var(--line)" }}>

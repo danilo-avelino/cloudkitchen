@@ -10,14 +10,14 @@ const _ST_MODULES = [
   { id: "supply", label: "Cadeia de suprimentos" }, { id: "distribution", label: "Central" }, { id: "recipes", label: "Fichas técnicas" },
   { id: "revenue", label: "Faturamento" }, { id: "crm", label: "CRM" }, { id: "requests", label: "Requisições" },
   { id: "purchases", label: "Compras" }, { id: "cmv", label: "CMV & margem" }, { id: "finance", label: "Financeiro" },
-  { id: "dre", label: "DRE & Fechamento" }, { id: "settings", label: "Configurações" },
+  { id: "boletos", label: "Boletos" }, { id: "dre", label: "DRE & Fechamento" }, { id: "settings", label: "Configurações" },
 ];
 const _ST_ALL_MODS = _ST_MODULES.map((m) => m.id);
 const _ST_PRESETS = {
   "Super Admin": _ST_ALL_MODS, "Gestor de marca": _ST_ALL_MODS.filter((m) => m !== "settings"),
   "Operador cozinha": ["dashboard", "stock", "requests", "recipes", "production"],
-  "Estoquista": ["dashboard", "stock", "requests", "purchases", "production", "supply"],
-  "Contador": ["dashboard", "revenue", "cmv", "finance", "dre"], "Visualização": ["dashboard"],
+  "Estoquista": ["dashboard", "stock", "requests", "purchases", "production", "supply", "boletos"],
+  "Contador": ["dashboard", "revenue", "cmv", "finance", "boletos", "dre"], "Visualização": ["dashboard"],
 };
 function _stGenPwd() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
@@ -399,7 +399,7 @@ function UserFormSheet({ initial, ops, onClose, onSave }) {
 const _stMini = { height: 44, padding: "0 12px", borderRadius: 8, flexShrink: 0, background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)", fontSize: 13, fontWeight: 600 };
 
 // ===== Agentes de IA (chaves de API do MCP) =====
-const _ST_AGENT_MODULES = [{ id: "stock", label: "Estoque" }, { id: "revenue", label: "Faturamento" }, { id: "finance", label: "Financeiro" }];
+const _ST_AGENT_MODULES = [{ id: "stock", label: "Estoque" }, { id: "revenue", label: "Faturamento" }, { id: "finance", label: "Financeiro" }, { id: "boletos", label: "Boletos" }];
 const _stAgentLabel = (id) => _ST_AGENT_MODULES.find((m) => m.id === id)?.label || id;
 const _stMcpUrl = () => `${window.SK_CONFIG?.supabaseUrl || ""}/functions/v1/mcp`;
 const _stCopy = async (text, label) => { try { await navigator.clipboard.writeText(text); window.showToast?.(`${label} copiado`, { tone: "ok", ttl: 1800 }); } catch {} };

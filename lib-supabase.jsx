@@ -3390,6 +3390,101 @@ async function dbGetSignedUrl(path, expiresInSeconds = 3600) {
 }
 
 // =====================================================================
+// BOLETOS · contas a pagar (tabela bills + bucket privado `bills`)
+// Path no bucket: {tenantId}/{userId}/{timestamp}_{rand}.{ext} — a policy do
+// storage confere o tenant e o dono pelo caminho.
+// Fluxo e regras no banco: bill_advance / bill_review / bill_set_status /
+// supplier_approve_payment (migration 20261215130000_bills_module).
+// =====================================================================
+const _BILL_FIELDS = "*, supplier:suppliers(id, name, cnpj, payment_approved_at), subcategory:dre_subcategories(id, name)";
+
+async function dbBillsList(tenantId) {
+  if (!isDbOnline() || !_client) return { data: [], error: new Error("DB offline") };
+  const { data, error } = await _client.from("bills").select(_BILL_FIELDS)
+    .eq("tenant_id", tenantId).order("created_at", { ascending: false }).limit(1000);
+  return { data: data || [], error };
+}
+
+// Roda a leitura (Haiku) + motor do fluxo. Devolve a linha atualizada.
+async function dbBillExtract(billId) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  try {
+    const { data: { session } } = await _client.auth.getSession();
+    if (!session) return { data: null, error: new Error("Não autenticado") };
+    const res = await fetch(window.SK_CONFIG?.supabaseUrl + "/functions/v1/bill-extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + session.access_token },
+      body: JSON.stringify({ billId }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { data: null, error: new Error(json?.error || `[${res.status}] ${res.statusText}`) };
+    return { data: json?.bill || null, error: null };
+  } catch (e) {
+    return { data: null, error: e };
+  }
+}
+
+// Envia um boleto: arquivo (PDF/foto) e/ou linha digitável. Já dispara a leitura.
+async function dbBillSubmit(tenantId, { file, digitableLine, description }) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const { data: { user } } = await _client.auth.getUser();
+  if (!user) return { data: null, error: new Error("Não autenticado") };
+  let filePath = null;
+  if (file) {
+    const ext = (file.name?.split(".").pop() || (file.type === "application/pdf" ? "pdf" : "jpg")).toLowerCase();
+    filePath = `${tenantId}/${user.id}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const { error: upErr } = await _client.storage.from("bills")
+      .upload(filePath, file, { contentType: file.type || "application/octet-stream", upsert: false });
+    if (upErr) return { data: null, error: upErr };
+  }
+  const line = digitableLine ? String(digitableLine).replace(/\D/g, "") : null;
+  const { data: row, error } = await _client.from("bills").insert({
+    tenant_id: tenantId, uploaded_by: user.id, uploaded_via: "app",
+    file_path: filePath, file_name: file?.name || null, mime_type: file?.type || null,
+    digitable_line: line || null, description: description?.trim() || null,
+  }).select("id").single();
+  if (error) {
+    if (filePath) await _client.storage.from("bills").remove([filePath]);
+    return { data: null, error };
+  }
+  const ext = await dbBillExtract(row.id);
+  // Leitura falhou na chamada: o boleto já está salvo e aparece como "lendo".
+  return { data: ext.data || { id: row.id, status: "uploaded" }, error: null, extractError: ext.error };
+}
+
+async function dbBillReview(billId, fields) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const { data, error } = await _client.rpc("bill_review", { p_bill: billId, p_fields: fields });
+  return { data, error };
+}
+
+// status: scheduled | paid | ready (desagendar) | rejected
+async function dbBillSetStatus(billId, status, { date = null, reason = null } = {}) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const { data, error } = await _client.rpc("bill_set_status", { p_bill: billId, p_status: status, p_date: date, p_reason: reason });
+  return { data, error };
+}
+
+async function dbSupplierApprovePayment(supplierId, approve = true) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const { data, error } = await _client.rpc("supplier_approve_payment", { p_supplier: supplierId, p_approve: approve });
+  return { data, error };
+}
+
+async function dbBillDelete(bill) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const { error } = await _client.from("bills").delete().eq("id", bill.id);
+  if (!error && bill.file_path) await _client.storage.from("bills").remove([bill.file_path]);
+  return { error };
+}
+
+async function dbBillFileUrl(path, expiresInSeconds = 600) {
+  if (!isDbOnline() || !_client || !path) return null;
+  const { data } = await _client.storage.from("bills").createSignedUrl(path, expiresInSeconds);
+  return data?.signedUrl || null;
+}
+
+// =====================================================================
 // REALTIME · subscriptions por tabela + tenant
 // Retorna função de cancelamento (call pra unsubscribe).
 // =====================================================================
@@ -4917,6 +5012,7 @@ Object.assign(window, {
   dbInsertDreSubcategory, dbUpdateDreSubcategory, dbDeleteDreSubcategory,
   dbListCmvDaily, dbRevenueMonthly, dbTopConsumedItems, dbListConsumptionMovements, dbListSharedSplits,
   dbUploadEvidence, dbGetSignedUrl,
+  dbBillsList, dbBillExtract, dbBillSubmit, dbBillReview, dbBillSetStatus, dbSupplierApprovePayment, dbBillDelete, dbBillFileUrl,
   dbCrmListContacts, dbCrmInsertContact, dbCrmUpdateContact, dbCrmDeleteContact,
   dbCrmGetOrCreateDefaultPipeline, dbCrmListDeals, dbCrmInsertDeal, dbCrmUpdateDeal, dbCrmDeleteDeal,
   dbCrmWhatsappStatus,

@@ -28,6 +28,7 @@ const PAGE_SLUGS = {
   purchases: "compras",
   cmv:       "cmv",
   finance:   "financeiro",
+  boletos:   "boletos",
   dre:       "dre",
   settings:  "configuracoes",
   saas:      "admin",
@@ -247,6 +248,7 @@ function AppShell({ t, setTweak, scope, setScope, page, setPage, opMenuOpen, set
           {page === "purchases" && <Purchases />}
           {page === "cmv"       && <CMV setPage={setPage} />}
           {page === "finance"   && <Finance />}
+          {page === "boletos"   && <Boletos />}
           {page === "dre"       && <Dre />}
           {page === "settings"  && <Settings />}
         </div>

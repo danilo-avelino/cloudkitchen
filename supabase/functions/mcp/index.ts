@@ -26,10 +26,15 @@ type Tx = any;
 type Tool = {
   name: string;
   description: string;
-  module: "stock" | "revenue" | "finance" | null;
+  module: "stock" | "revenue" | "finance" | "boletos" | null;
   inputSchema: Record<string, unknown>;
   run: (tx: Tx, args: any, ctx: Ctx) => Promise<unknown>;
+  // Roda depois do commit (ex.: chamar outra edge function que precisa ver a linha gravada).
+  after?: (result: any, ctx: Ctx) => Promise<unknown>;
 };
+
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
 class ToolError extends Error {}
 
@@ -144,6 +149,31 @@ const MOVEMENT_KINDS = ["in", "out", "adjust", "loss", "expiration"];
 const WASTE_REASONS = ["vencido", "danificado", "estragado", "fora_de_uso"];
 const REVENUE_SOURCES = ["ifood", "rappi", "pdv", "balcao", "manual", "outro", "anota_ai", "beefood"];
 const FINANCE_STATUSES = ["paid", "pending", "scheduled", "overdue", "cancelled"];
+
+const BILL_STATUSES = ["uploaded", "needs_review", "awaiting_supplier", "ready", "scheduled", "paid", "rejected"];
+const BILL_MIME_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+
+const BILL_SELECT = (tx: Tx) => tx`
+  select b.id, b.status, b.status_reason, b.digitable_line, b.amount::float8 as amount,
+         b.due_date::text as due_date, b.competence_date::text as competence_date,
+         b.beneficiary_name, b.beneficiary_cnpj, b.description, b.subcategory_id, sc.name as subcategory,
+         b.supplier_id, s.name as supplier, (s.payment_approved_at is not null) as supplier_approved,
+         b.finance_entry_id, b.scheduled_for::text as scheduled_for, b.paid_at, b.payment_provider,
+         b.payment_external_id, b.uploaded_via, b.created_at
+    from public.bills b
+    left join public.suppliers s on s.id = b.supplier_id
+    left join public.dre_subcategories sc on sc.id = b.subcategory_id`;
+
+// Resumo enxuto de uma linha de bills (retorno das ações).
+function billSummary(b: any) {
+  if (!b) return null;
+  return {
+    id: b.id, status: b.status, status_reason: b.status_reason, digitable_line: b.digitable_line,
+    amount: b.amount != null ? Number(b.amount) : null, due_date: b.due_date, competence_date: b.competence_date,
+    beneficiary_name: b.beneficiary_name, beneficiary_cnpj: b.beneficiary_cnpj, supplier_id: b.supplier_id,
+    subcategory_id: b.subcategory_id, finance_entry_id: b.finance_entry_id, scheduled_for: b.scheduled_for,
+  };
+}
 
 const dateRangeProps = {
   from: { type: "string", description: "Data inicial YYYY-MM-DD (inclusiva)" },
@@ -575,9 +605,214 @@ const TOOLS: Tool[] = [
       return { deleted: res[0].id };
     },
   },
+
+  // ----- Boletos (contas a pagar) -----
+  {
+    name: "boletos_enviar",
+    module: "boletos",
+    description:
+      "Envia um boleto para o contas a pagar: o arquivo (PDF/foto em base64) e/ou a linha digitável. " +
+      "O sistema lê o boleto, confere os dígitos verificadores e cadastra a despesa sozinho quando o fornecedor (CNPJ) já é aprovado. " +
+      "Fornecedor novo fica aguardando aprovação de uma PESSOA na aba Boletos — avise o responsável; agentes não aprovam fornecedores.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_base64: { type: "string", description: "Conteúdo do arquivo em base64 (PDF, JPG, PNG ou WEBP; até 10 MB)" },
+        file_name: { type: "string" },
+        mime_type: { type: "string", enum: BILL_MIME_TYPES },
+        linha_digitavel: { type: "string", description: "Linha digitável (47 ou 48 dígitos) ou código de barras (44)" },
+        descricao: { type: "string" },
+        observacao: { type: "string", description: "Ex.: de quem veio o boleto no WhatsApp" },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      if (!a.file_base64 && !a.linha_digitavel) throw new ToolError("Envie file_base64 ou linha_digitavel");
+      let filePath: string | null = null, mime: string | null = null;
+      if (a.file_base64) {
+        mime = reqStr(a.mime_type, "mime_type");
+        if (!BILL_MIME_TYPES.includes(mime)) throw new ToolError(`mime_type não aceito: ${mime}`);
+        let bytes: Uint8Array<ArrayBuffer>;
+        try { bytes = Uint8Array.from(atob(String(a.file_base64).replace(/^data:[^,]*,/, "")), (c) => c.charCodeAt(0)); }
+        catch { throw new ToolError("file_base64 inválido"); }
+        if (bytes.length > 10 * 1024 * 1024) throw new ToolError("Arquivo acima de 10 MB");
+        const ext = mime === "application/pdf" ? "pdf" : mime.split("/")[1];
+        filePath = `${ctx.tenantId}/${ctx.botUserId}/${Date.now()}_${crypto.randomUUID().slice(0, 8)}.${ext}`;
+        const up = await fetch(`${SUPABASE_URL}/storage/v1/object/bills/${filePath}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${SERVICE_KEY}`, "content-type": mime, "x-upsert": "false" },
+          body: bytes,
+        });
+        if (!up.ok) throw new ToolError(`Falha ao guardar o arquivo: ${await up.text()}`);
+      }
+      const row = {
+        tenant_id: ctx.tenantId, uploaded_by: ctx.botUserId, uploaded_via: "agent",
+        file_path: filePath, file_name: a.file_name || null, mime_type: mime,
+        digitable_line: a.linha_digitavel ? String(a.linha_digitavel).replace(/\D/g, "") : null,
+        description: a.descricao || null, notes: a.observacao || null,
+      };
+      const [ins] = await tx`insert into public.bills ${tx(row)} returning id`;
+      return { id: ins.id };
+    },
+    after: async (res) => {
+      const r = await fetch(`${SUPABASE_URL}/functions/v1/bill-extract`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${SERVICE_KEY}`, "content-type": "application/json" },
+        body: JSON.stringify({ billId: res.id }),
+      });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) return { id: res.id, status: "uploaded", aviso: `Leitura não concluída: ${body.error || r.status}` };
+      return billSummary(body.bill);
+    },
+  },
+  {
+    name: "boletos_listar",
+    module: "boletos",
+    description:
+      "Lista boletos enviados. Sem o módulo Financeiro, só os enviados por este agente. Status: uploaded (lendo), needs_review (revisar), " +
+      "awaiting_supplier (fornecedor novo aguardando aprovação humana), ready (a pagar), scheduled (agendado no banco), paid, rejected.",
+    inputSchema: {
+      type: "object",
+      properties: { status: { type: "string", enum: BILL_STATUSES }, limit: { type: "integer", default: 100 } },
+    },
+    run: async (tx, a, ctx) => {
+      if (a.status && !BILL_STATUSES.includes(a.status)) throw new ToolError(`status inválido: ${a.status}`);
+      return tx`
+        ${BILL_SELECT(tx)}
+         where b.tenant_id = ${ctx.tenantId}
+           ${a.status ? tx`and b.status = ${a.status}` : tx``}
+         order by b.created_at desc
+         limit ${limitOf(a.limit, 100)}`;
+    },
+  },
+  {
+    name: "boletos_a_pagar",
+    module: "finance",
+    description:
+      "Boletos cadastrados e ainda não pagos (ready = a pagar, scheduled = agendado), por vencimento, com linha digitável, valor e beneficiário. " +
+      "Use para agendar no banco; a aprovação final do pagamento é sempre do dono, no app do banco.",
+    inputSchema: { type: "object", properties: { ate: { type: "string", description: "Só vencimentos até YYYY-MM-DD" } } },
+    run: async (tx, a, ctx) => {
+      const ate = optDate(a.ate, "ate");
+      return tx`
+        ${BILL_SELECT(tx)}
+         where b.tenant_id = ${ctx.tenantId} and b.status in ('ready', 'scheduled')
+           ${ate ? tx`and b.due_date <= ${ate}::date` : tx``}
+         order by b.due_date, b.amount desc
+         limit ${MAX_ROWS}`;
+    },
+  },
+  {
+    name: "boleto_revisar",
+    module: "finance",
+    description:
+      "Corrige/completa um boleto em revisão (needs_review/awaiting_supplier) e tenta cadastrar de novo. Envie só os campos a mudar. " +
+      "subcategory_id vem de list_dre_subcategories (subcategorias manuais).",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string" },
+        linha_digitavel: { type: "string" }, valor: { type: "number" },
+        vencimento: { type: "string", description: "YYYY-MM-DD" }, competencia: { type: "string", description: "YYYY-MM-DD" },
+        beneficiario_nome: { type: "string" }, beneficiario_cnpj: { type: "string" },
+        subcategory_id: { type: "string" }, descricao: { type: "string" }, observacao: { type: "string" },
+      },
+    },
+    run: async (tx, a) => {
+      const f: Record<string, unknown> = {};
+      if (a.linha_digitavel !== undefined) f.digitable_line = String(a.linha_digitavel).replace(/\D/g, "");
+      if (a.valor !== undefined) f.amount = num(a.valor, "valor");
+      if (a.vencimento !== undefined) f.due_date = reqDate(a.vencimento, "vencimento");
+      if (a.competencia !== undefined) f.competence_date = reqDate(a.competencia, "competencia");
+      if (a.beneficiario_nome !== undefined) f.beneficiary_name = a.beneficiario_nome;
+      if (a.beneficiario_cnpj !== undefined) f.beneficiary_cnpj = String(a.beneficiario_cnpj).replace(/\D/g, "");
+      if (a.subcategory_id !== undefined) f.subcategory_id = a.subcategory_id;
+      if (a.descricao !== undefined) f.description = a.descricao;
+      if (a.observacao !== undefined) f.notes = a.observacao;
+      if (!Object.keys(f).length) throw new ToolError("Nenhum campo para alterar");
+      const [b] = await tx`select * from public.bill_review(${reqStr(a.id, "id")}, ${tx.json(f)})`;
+      return billSummary(b);
+    },
+  },
+  {
+    name: "boleto_agendar",
+    module: "finance",
+    description:
+      "Registra que o boleto foi agendado no banco (status scheduled). Informe o id do agendamento do banco em id_externo. " +
+      "O pagamento só sai depois que o dono aprova no app do banco.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string" }, data: { type: "string", description: "Data agendada YYYY-MM-DD (padrão: vencimento)" },
+        banco: { type: "string", description: "Ex.: stone" }, id_externo: { type: "string" },
+      },
+    },
+    run: async (tx, a) => {
+      const [b] = await tx`select * from public.bill_set_status(
+        ${reqStr(a.id, "id")}, 'scheduled', ${optDate(a.data, "data")}::date, null, ${a.banco || null}, ${a.id_externo || null})`;
+      return billSummary(b);
+    },
+  },
+  {
+    name: "boleto_marcar_pago",
+    module: "finance",
+    description: "Marca o boleto como pago (a despesa no Financeiro também vira paga).",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string" }, data: { type: "string", description: "Data do pagamento YYYY-MM-DD (padrão: hoje)" },
+        banco: { type: "string" }, id_externo: { type: "string" },
+      },
+    },
+    run: async (tx, a) => {
+      const [b] = await tx`select * from public.bill_set_status(
+        ${reqStr(a.id, "id")}, 'paid', ${optDate(a.data, "data")}::date, null, ${a.banco || null}, ${a.id_externo || null})`;
+      return billSummary(b);
+    },
+  },
+  {
+    name: "boleto_desagendar",
+    module: "finance",
+    description: "Volta um boleto agendado para 'a pagar' (ex.: agendamento cancelado ou recusado no banco).",
+    inputSchema: { type: "object", required: ["id", "motivo"], properties: { id: { type: "string" }, motivo: { type: "string" } } },
+    run: async (tx, a) => {
+      const [b] = await tx`select * from public.bill_set_status(${reqStr(a.id, "id")}, 'ready', null, ${reqStr(a.motivo, "motivo")})`;
+      return billSummary(b);
+    },
+  },
+  {
+    name: "boleto_recusar",
+    module: "finance",
+    description: "Recusa um boleto ainda não agendado/pago (ex.: cobrança indevida). Apaga a despesa criada, se houver.",
+    inputSchema: { type: "object", required: ["id", "motivo"], properties: { id: { type: "string" }, motivo: { type: "string" } } },
+    run: async (tx, a) => {
+      const [b] = await tx`select * from public.bill_set_status(${reqStr(a.id, "id")}, 'rejected', null, ${reqStr(a.motivo, "motivo")})`;
+      return billSummary(b);
+    },
+  },
+  {
+    name: "fornecedores_pendentes",
+    module: "finance",
+    description:
+      "Fornecedores novos com boletos travados aguardando aprovação. A aprovação é feita só por uma pessoa com acesso ao Financeiro, " +
+      "na aba Boletos do Cloud Kitchen — use esta lista para avisar o responsável.",
+    inputSchema: { type: "object", properties: {} },
+    run: async (tx, _a, ctx) => tx`
+      select s.id, s.name, s.cnpj, count(b.id)::int as boletos, sum(b.amount)::float8 as total,
+             min(b.due_date)::text as primeiro_vencimento
+        from public.bills b
+        join public.suppliers s on s.id = b.supplier_id
+       where b.tenant_id = ${ctx.tenantId} and b.status = 'awaiting_supplier'
+       group by s.id
+       order by min(b.due_date)`,
+  },
 ];
 
-const toolsFor = (ctx: Ctx) => TOOLS.filter((t) => t.module === null || ctx.modules.includes(t.module));
+// Quem tem Financeiro também envia/lista boletos (espelha a RLS de public.bills).
+const toolsFor = (ctx: Ctx) => TOOLS.filter((t) =>
+  t.module === null || ctx.modules.includes(t.module) || (t.module === "boletos" && ctx.modules.includes("finance")));
 
 // ---------- auth + execução ----------
 
@@ -607,6 +842,7 @@ async function callTool(ctx: Ctx, name: string, args: any) {
       await tx`set local role authenticated`;
       return await tool.run(tx, args || {}, ctx);
     });
+    if (tool.after) result = await tool.after(result, ctx);
   } catch (e) {
     ok = false;
     errMsg = e instanceof Error ? e.message : String(e);
@@ -622,7 +858,9 @@ const INSTRUCTIONS =
   "Servidor do Cloud Kitchen (gestão de dark kitchen multi-marca). Cada chave opera uma unidade. " +
   "Chame get_context primeiro para obter operações (marcas), turnos e meios de pagamento. " +
   "Datas em YYYY-MM-DD no fuso America/Sao_Paulo; valores em BRL com ponto decimal. " +
-  "Ações de escrita são registradas em auditoria com a identidade do agente.";
+  "Ações de escrita são registradas em auditoria com a identidade do agente. " +
+  "Boletos: envie com boletos_enviar; fornecedor novo só é aprovado por uma pessoa no app; " +
+  "pagamentos são apenas agendados no banco — a aprovação final é sempre do dono, no app do banco.";
 
 async function handleRpc(ctx: Ctx, msg: any, clientProtocol: string | null) {
   const { id, method, params } = msg || {};

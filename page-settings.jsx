@@ -670,6 +670,7 @@ const USER_MODULES = [
   { id: "purchases", label: "Compras"          },
   { id: "cmv",       label: "CMV & margem"     },
   { id: "finance",   label: "Financeiro"       },
+  { id: "boletos",   label: "Boletos"          },
   { id: "dre",       label: "DRE & Fechamento" },
   { id: "settings",  label: "Configurações"    },
 ];
@@ -681,8 +682,8 @@ const ROLE_MODULE_PRESETS = {
   "Super Admin":      ALL_MODULE_IDS,
   "Gestor de marca":  ALL_MODULE_IDS.filter((m) => m !== "settings"),
   "Operador cozinha": ["dashboard", "stock", "requests", "recipes", "production"],
-  "Estoquista":       ["dashboard", "stock", "requests", "purchases", "production", "supply"],
-  "Contador":         ["dashboard", "revenue", "cmv", "finance", "dre"],
+  "Estoquista":       ["dashboard", "stock", "requests", "purchases", "production", "supply", "boletos"],
+  "Contador":         ["dashboard", "revenue", "cmv", "finance", "boletos", "dre"],
   "Visualização":     ["dashboard"],
 };
 
@@ -937,6 +938,7 @@ const AGENT_MODULES = [
   { id: "stock",   label: "Estoque" },
   { id: "revenue", label: "Faturamento" },
   { id: "finance", label: "Financeiro" },
+  { id: "boletos", label: "Boletos" },
 ];
 const agentModuleLabel = (id) => AGENT_MODULES.find((m) => m.id === id)?.label || id;
 const agentMcpUrl = () => `${window.SK_CONFIG?.supabaseUrl || ""}/functions/v1/mcp`;
