@@ -369,6 +369,60 @@ function buildItemByPeriod(movements, sharedSplits, opFilter, keyOf, keySet) {
   return Object.values(acc).sort((a, b) => b.totalCost - a.totalCost);
 }
 
+// CMV anual · Jan→Dez do `year`, no MESMO cálculo das abas Semanal/Insumos: custo das saídas
+// de estoque (consumo × custo, uso compartilhado rateado pelos splits) ÷ faturamento do mês.
+// Ajustes de inventário não entram (por isso pode divergir do Consolidado/DRE).
+// Retorna { months: [{ key, revenue, cogs, cmv, status: closed|current|future }],
+//           totals: { revenue, cogs, cmv }, items (todos, por custo anual desc, com byKey) }.
+function buildAnnualCmv(revenueEntries, movements, sharedSplits, opFilter, year) {
+  const curKey = monthKeyOf(_ymd(new Date()));
+  const keys = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, "0")}`);
+  const keySet = new Set(keys);
+  const rev = {};
+  for (const re of revenueEntries) {
+    if (opFilter !== "all" && re.op !== opFilter) continue;
+    const k = monthKeyOf(String(re.date || "").slice(0, 10));
+    if (!keySet.has(k)) continue;
+    rev[k] = (rev[k] || 0) + (Number(re.revenue) || 0);
+  }
+  const items = buildItemByPeriod(movements, sharedSplits, opFilter, monthKeyOf, keySet);
+  const cogs = {};
+  for (const it of items) for (const [k, v] of Object.entries(it.byKey)) cogs[k] = (cogs[k] || 0) + v.cost;
+  const months = keys.map((key) => {
+    const r = rev[key] || 0, c = cogs[key] || 0;
+    return { key, revenue: r, cogs: c, cmv: r > 0 ? (c / r) * 100 : null, status: key < curKey ? "closed" : key === curKey ? "current" : "future" };
+  });
+  const revenue = months.reduce((s, m) => s + m.revenue, 0);
+  const cost = months.reduce((s, m) => s + m.cogs, 0);
+  return { months, totals: { revenue, cogs: cost, cmv: revenue > 0 ? (cost / revenue) * 100 : null }, items };
+}
+
+// Carrega a janela do ano (faturamento + saídas + splits). As saídas vêm mês a mês em
+// paralelo (cada chamada já pagina de 1000 em 1000) e os splits em lotes, para não estourar
+// a URL do `.in()` com centenas de requisições.
+async function loadAnnualCmvData(tenantId, year) {
+  const now = new Date();
+  const past = year < now.getFullYear();
+  const lastMonth = past ? 11 : now.getMonth();
+  const movCalls = [];
+  for (let m = 0; m <= lastMonth; m++) {
+    const from = new Date(year, m, 1).toISOString();
+    const to   = new Date(year, m + 1, 1).toISOString();
+    movCalls.push(dbListStockMovements?.(tenantId, from, to, { limit: 50000 }) || { data: [] });
+  }
+  const [revRes, ...movRes] = await Promise.all([
+    dbListRevenueEntries?.(tenantId, `${year}-01-01`, past ? `${year}-12-31` : _ymd(now)) || { data: [] },
+    ...movCalls,
+  ]);
+  const movements = movRes.flatMap((r) => r?.data || []);
+  const reqIds = [...new Set(movements.filter((m) => m.referenceType === "kitchen_request" && m.referenceId).map((m) => m.referenceId))];
+  const chunks = [];
+  for (let i = 0; i < reqIds.length; i += 150) chunks.push(reqIds.slice(i, i + 150));
+  const splitRes = await Promise.all(chunks.map((ids) => dbListSharedSplits?.(tenantId, ids) || { data: {} }));
+  const splits = Object.assign({}, ...splitRes.map((r) => r?.data || {}));
+  return { revenue: revRes.data || [], movements, splits };
+}
+
 // ===== Camada de dados do modal de detalhe do insumo =====
 // PONTO ÚNICO DE TROCA para a API real: hoje computa a partir das tabelas reais
 // (saídas de estoque + faturamento + fichas técnicas + metadados do item). Amanhã,
@@ -554,6 +608,12 @@ function CMV({ setPage }) {
   const [monthLoading, setMonthLoading] = useState(false);
   const [monthLoaded, setMonthLoaded] = useState(false);
 
+  // Aba "Anual" · janela própria por ano (Jan→Dez), carregada sob demanda e guardada por ano.
+  const [annualYear, setAnnualYear] = useState(() => new Date().getFullYear());
+  const [annualOpFilter, setAnnualOpFilter] = useState("all");
+  const [annualCache, setAnnualCache] = useState({}); // { [year]: { revenue, movements, splits } }
+  const [annualLoading, setAnnualLoading] = useState(false);
+
   useEffect(() => {
     if (dbStatus.state === "checking") return;
     if (!dbStatus.isOnline) { setSource("offline"); setPageLoading(false); return; }
@@ -720,6 +780,51 @@ function CMV({ setPage }) {
     }
     return out;
   }, [monthSharedSplits]);
+
+  // Carrega o ano selecionado da aba "Anual" (uma vez por ano).
+  useEffect(() => {
+    if (view !== "anual" || annualCache[annualYear]) return;
+    if (dbStatus.state === "checking" || !dbStatus.isOnline) return;
+    let cancelled = false;
+    setAnnualLoading(true);
+    (async () => {
+      const ctx = await dbGetCurrentContext?.();
+      const tid = ctx?.tenant?.id;
+      if (cancelled || !tid) { setAnnualLoading(false); return; }
+      const data = await loadAnnualCmvData(tid, annualYear);
+      if (cancelled) return;
+      setAnnualCache((c) => ({ ...c, [annualYear]: data }));
+      setAnnualLoading(false);
+    })();
+    return () => { cancelled = true; };
+  }, [view, annualYear, annualCache, dbStatus.state, dbStatus.isOnline]);
+
+  const annualRaw = annualCache[annualYear] || null;
+  const annualSplitsResolved = useMemo(() => {
+    const out = {};
+    for (const [reqId, splits] of Object.entries(annualRaw?.splits || {})) {
+      out[reqId] = splits.map((s) => {
+        const op = MOCK.opById(s.op);
+        return { slug: op?.slug || s.op, name: op?.name || "—", color: op?.color || "var(--fg-3)", pct: s.pct };
+      });
+    }
+    return out;
+  }, [annualRaw]);
+  const annualAvailableOps = useMemo(() => {
+    const seen = new Map();
+    for (const mv of annualRaw?.movements || []) {
+      if (!mv.operationId || mv.op === "—") continue;
+      if (!seen.has(mv.op)) seen.set(mv.op, { slug: mv.op, name: mv.operationName, color: mv.operationColor });
+    }
+    return [...seen.values()].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  }, [annualRaw]);
+  useEffect(() => {
+    if (annualRaw && annualOpFilter !== "all" && !annualAvailableOps.some((o) => o.slug === annualOpFilter)) setAnnualOpFilter("all");
+  }, [annualRaw, annualAvailableOps, annualOpFilter]);
+  const annual = useMemo(
+    () => annualRaw ? buildAnnualCmv(annualRaw.revenue, annualRaw.movements, annualSplitsResolved, annualOpFilter, annualYear) : null,
+    [annualRaw, annualSplitsResolved, annualOpFilter, annualYear],
+  );
 
   const daily = useMemo(
     () => buildDailyRows(revenueEntries, movements, sharedSplitsResolved),
@@ -1031,7 +1136,7 @@ function CMV({ setPage }) {
               Atualizando…
             </span>
           )}
-          {view !== "semanal" && view !== "insumos" && <CmvPeriodTabs value={period} onChange={setPeriod} />}
+          {view !== "semanal" && view !== "insumos" && view !== "anual" && <CmvPeriodTabs value={period} onChange={setPeriod} />}
         </div>
       </header>
 
@@ -1081,6 +1186,18 @@ function CMV({ setPage }) {
           opFilter={weeklyOpFilter}
           onOpFilter={setWeeklyOpFilter}
           onOpenInsumo={setInsumoCtx}
+        />
+      ) : view === "anual" ? (
+        <CmvAnnualView
+          data={annual}
+          year={annualYear}
+          onYear={setAnnualYear}
+          loading={annualLoading || (!annualRaw && dbStatus.isOnline)}
+          source={source}
+          availableOps={annualAvailableOps}
+          opFilter={annualOpFilter}
+          onOpFilter={setAnnualOpFilter}
+          onOpenInsumo={(c) => setInsumoCtx({ ...c, op: annualOpFilter })}
         />
       ) : (
       <>
@@ -1323,7 +1440,7 @@ function CMV({ setPage }) {
       {insumoCtx && (
         <CmvInsumoDetailModal
           ctx={insumoCtx}
-          op={weeklyOpFilter}
+          op={insumoCtx.op ?? weeklyOpFilter}
           tenantId={tenantId}
           onClose={() => setInsumoCtx(null)}
         />
@@ -1408,6 +1525,7 @@ function CmvViewTabs({ value, onChange }) {
     { id: "items",       label: "Por item" },
     { id: "semanal",     label: "Semanal" },
     { id: "insumos",     label: "Análise de insumos" },
+    { id: "anual",       label: "CMV anual" },
   ];
   return (
     <nav style={{ display: "flex", flexWrap: "wrap", gap: 22, padding: "14px 32px 0", borderBottom: "1px solid var(--line)" }}>
@@ -1911,6 +2029,250 @@ function CmvItemsAnalysisView({ data, granularity, onGranularity, loading, sourc
           )}
         </>
       )}
+    </div>
+  );
+}
+
+// Aba "CMV anual" · CMV mês a mês do ano (Jan→Dez) + os insumos que mais pesaram nele.
+// Clicar num mês (barra ou cabeçalho da tabela) foca o ranking naquele mês; clicar de novo
+// volta ao ano inteiro. Mesmo cálculo das abas Semanal/Insumos (saídas ÷ faturamento).
+const _monthAbbr = (key) => { const m = Number(key.slice(5, 7)); const s = _MESES_PT[m - 1]; return s.charAt(0).toUpperCase() + s.slice(1); };
+const _prevMonthKey = (key) => { const [y, m] = key.split("-").map(Number); return monthKeyOf(_ymd(new Date(y, m - 2, 1))); };
+
+function CmvAnnualView({ data, year, onYear, loading, source, availableOps, opFilter, onOpFilter, onOpenInsumo }) {
+  const [sel, setSel] = useState(null);            // "YYYY-MM" | null = ano inteiro
+  const [cellMode, setCellMode] = useState("cmv"); // cmv (% do faturamento) | cost (R$)
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => { setSel(null); }, [year]);
+
+  const curYear = new Date().getFullYear();
+  const controls = (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+      <CmvOpFilterBar availableOps={availableOps} opFilter={opFilter} onOpFilter={onOpFilter} />
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+        <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Ano</span>
+        <CmvSeg ariaLabel="Ano" value={year} onChange={onYear}
+          options={[curYear - 2, curYear - 1, curYear].map((y) => ({ id: y, label: String(y) }))} />
+      </div>
+    </div>
+  );
+
+  if (loading || !data) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        {controls}
+        <div style={{ padding: 40, textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>
+          {source === "offline" ? "DB offline" : `Carregando ${year}…`}
+        </div>
+      </div>
+    );
+  }
+
+  const { months, totals, items } = data;
+  const withRev = months.filter((m) => m.cmv != null);
+  if (withRev.length === 0) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        {controls}
+        <div className="card" style={{ padding: "56px 24px", textAlign: "center" }}>
+          <div style={{ fontSize: 15, fontWeight: 600, color: "var(--fg-0)", marginBottom: 6 }}>Sem faturamento em {year}</div>
+          <div style={{ fontSize: 13, color: "var(--fg-3)" }}>O CMV mensal precisa do faturamento sincronizado de cada mês.</div>
+        </div>
+      </div>
+    );
+  }
+
+  const selMonth = sel ? months.find((m) => m.key === sel) : null;
+  const scopeCost = selMonth ? selMonth.cogs : totals.cogs;
+  const costIn = (it) => (sel ? (it.byKey[sel]?.cost || 0) : it.totalCost);
+  const ranked = items.filter((it) => costIn(it) > 0.005).sort((a, b) => costIn(b) - costIn(a));
+  const top = showAll ? ranked : ranked.slice(0, 15);
+  const topShare = scopeCost > 0 ? (top.reduce((s, it) => s + costIn(it), 0) / scopeCost) * 100 : 0;
+
+  const closed = withRev.filter((m) => m.status === "closed");
+  const pool = closed.length ? closed : withRev;
+  const worst = pool.reduce((a, b) => (b.cmv > a.cmv ? b : a));
+  const best  = pool.reduce((a, b) => (b.cmv < a.cmv ? b : a));
+  const yearTone = totals.cmv != null ? cmvTone(totals.cmv) : null;
+
+  // Valor de uma célula (insumo × mês) no modo escolhido · CMV do insumo = custo ÷ faturamento do mês.
+  const cellVal = (it, m) => {
+    const cost = it.byKey[m.key]?.cost || 0;
+    if (cellMode === "cost") return cost;
+    return m.revenue > 0 ? (cost / m.revenue) * 100 : 0;
+  };
+  const maxCell = Math.max(0.0001, ...top.flatMap((it) => months.map((m) => cellVal(it, m))));
+  const fmtCell = (v) => (cellMode === "cost" ? _fmtBRLk(v) : `${v.toFixed(2).replace(".", ",")}%`);
+  const maxCmv = Math.max(45, ...withRev.map((m) => m.cmv));
+  const toggle = (key) => setSel((s) => (s === key ? null : key));
+
+  const openItem = (it) => {
+    const k0 = sel || (closed.length ? closed[closed.length - 1].key : withRev[withRev.length - 1].key);
+    const k1 = _prevMonthKey(k0);
+    onOpenInsumo({
+      itemId: it.id, name: it.name, unit: it.unit, category: it.category, rank: ranked.indexOf(it) + 1,
+      granularity: "month",
+      period:     { key: k0, from: monthFrom(k0), to: monthTo(k0), label: monthRangeFull(k0) },
+      prevPeriod: { key: k1, from: monthFrom(k1), to: monthTo(k1), label: monthRangeFull(k1) },
+    });
+  };
+
+  const th = { padding: "10px 6px", fontSize: 12, fontWeight: 500, color: "var(--fg-3)", textAlign: "right", whiteSpace: "nowrap", borderBottom: "1px solid var(--line)" };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+      {controls}
+
+      <CmvKpiStrip cols={4}>
+        <CmvKpiCard label={`CMV ${year}`} value={totals.cmv != null ? `${totals.cmv.toFixed(1)}%` : "—"} sub={yearTone?.label} tone={yearTone} hero />
+        <CmvKpiCard label="Faturamento no ano" value={_fmtBRLci(totals.revenue)} sub={`${withRev.length} ${withRev.length === 1 ? "mês" : "meses"} com faturamento`} />
+        <CmvKpiCard label="Custo (saídas)" value={_fmtBRLci(totals.cogs)} sub="consumo × custo" />
+        <CmvKpiCard label="Pior mês" value={`${worst.cmv.toFixed(1)}%`} tone={cmvTone(worst.cmv)}
+          sub={`${monthRangeFull(worst.key).split(" ")[0]} · melhor: ${_monthAbbr(best.key)} ${best.cmv.toFixed(1)}%`} />
+      </CmvKpiStrip>
+
+      {/* Gráfico mês a mês · barra clicável foca o ranking no mês */}
+      <div className="card" style={{ padding: "18px 20px 14px" }}>
+        <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 16, flexWrap: "wrap", marginBottom: 8 }}>
+          <div>
+            <h3 style={{ fontSize: 15, fontWeight: 600, color: "var(--fg-0)", margin: 0 }}>CMV mês a mês · {year}</h3>
+            <p style={{ fontSize: 12.5, color: "var(--fg-3)", margin: "4px 0 0" }}>Custo das saídas ÷ faturamento do mês · clique num mês para ver os insumos dele</p>
+          </div>
+          <CmvLegendInline />
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(12, minmax(0, 1fr))", gap: 6, height: 230 }}>
+          {months.map((m) => {
+            const t = m.cmv != null ? cmvTone(m.cmv) : null;
+            const isSel = sel === m.key;
+            const dim = sel && !isSel;
+            const future = m.status === "future";
+            return (
+              <button key={m.key} type="button" disabled={future} aria-pressed={isSel} onClick={() => toggle(m.key)}
+                title={future ? undefined : `${monthRangeFull(m.key)}${m.status === "current" ? " (parcial)" : ""}\nCMV: ${m.cmv != null ? m.cmv.toFixed(1) + "%" : "sem faturamento"}\nFaturamento: ${_fmtBRLc(m.revenue)}\nCusto: ${_fmtBRLc(m.cogs)}`}
+                className={future || isSel ? undefined : "sk-dash-cell"}
+                style={{
+                  display: "grid", gridTemplateRows: "1fr auto auto", minWidth: 0, height: "100%",
+                  padding: "6px 4px 8px", border: 0, borderRadius: 10, fontFamily: "inherit", color: "inherit",
+                  background: isSel ? "var(--bg-2)" : "transparent", cursor: future ? "default" : "pointer",
+                }}>
+                <div style={{ position: "relative", display: "flex", alignItems: "flex-end", justifyContent: "center", paddingTop: 22 }}>
+                  {m.cmv != null ? (
+                    <div style={{
+                      position: "relative", width: "64%", height: `${Math.max(3, (m.cmv / maxCmv) * 100)}%`,
+                      background: t.fg, opacity: dim ? 0.3 : 1, borderRadius: "5px 5px 1px 1px",
+                      backgroundImage: m.status === "current" ? "repeating-linear-gradient(45deg, transparent 0 5px, rgba(255,255,255,.3) 5px 10px)" : undefined,
+                    }}>
+                      <span className="tnum" style={{ position: "absolute", top: -19, left: "50%", transform: "translateX(-50%)", fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", color: dim ? "var(--fg-3)" : "var(--fg-0)" }}>
+                        {m.cmv.toFixed(1)}%
+                      </span>
+                    </div>
+                  ) : (
+                    <span style={{ fontSize: 11.5, color: "var(--fg-4)", paddingBottom: 4 }}>{future ? "" : m.cogs > 0 ? "s/ fat." : "—"}</span>
+                  )}
+                </div>
+                <span style={{ fontSize: 12, fontWeight: isSel ? 600 : 500, color: future ? "var(--fg-4)" : isSel ? "var(--fg-0)" : "var(--fg-2)", paddingTop: 7 }}>
+                  {_monthAbbr(m.key)}{m.status === "current" && <span style={{ color: "var(--fg-3)", fontWeight: 400 }}> · parcial</span>}
+                </span>
+                <span className="tnum" style={{ fontSize: 11, color: "var(--fg-3)", paddingTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {m.revenue > 0 ? _fmtBRLk(m.revenue) : ""}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Insumos que mais pesam · insumo × mês */}
+      <div className="card" style={{ padding: "18px 20px" }}>
+        <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 16, flexWrap: "wrap", marginBottom: 12 }}>
+          <div>
+            <h3 style={{ fontSize: 15, fontWeight: 600, color: "var(--fg-0)", margin: 0 }}>
+              Insumos que mais pesam · {selMonth ? monthRangeFull(selMonth.key) : `ano ${year}`}
+            </h3>
+            <p className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)", margin: "4px 0 0" }}>
+              {top.length} insumos = {topShare.toFixed(0)}% do custo {selMonth ? "do mês" : "do ano"} ({_fmtBRLci(scopeCost)})
+              {selMonth && selMonth.cmv != null && <> · CMV do mês {selMonth.cmv.toFixed(1)}%</>}
+              {" "}· clique no insumo para detalhar
+            </p>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            {sel && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSel(null)}>Ver ano inteiro</button>
+            )}
+            <CmvSeg ariaLabel="Valor das células" value={cellMode} onChange={setCellMode}
+              options={[{ id: "cmv", label: "% do faturamento" }, { id: "cost", label: "R$" }]} />
+          </div>
+        </div>
+
+        {top.length === 0 ? (
+          <div style={{ padding: "32px 12px", textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>Sem saídas de estoque no período.</div>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 980 }}>
+              <thead>
+                <tr>
+                  <th style={{ ...th, textAlign: "left", width: 28 }}>#</th>
+                  <th style={{ ...th, textAlign: "left" }}>Insumo</th>
+                  {months.map((m) => (
+                    <th key={m.key} style={{ ...th, padding: 0 }}>
+                      <button type="button" disabled={m.status === "future"} onClick={() => toggle(m.key)} style={{
+                        width: "100%", padding: "10px 6px", border: 0, background: sel === m.key ? "var(--bg-2)" : "transparent",
+                        borderRadius: 6, fontFamily: "inherit", fontSize: 12, textAlign: "right",
+                        fontWeight: sel === m.key ? 600 : 500, color: sel === m.key ? "var(--fg-0)" : "var(--fg-3)",
+                        cursor: m.status === "future" ? "default" : "pointer",
+                      }}>{_monthAbbr(m.key)}</button>
+                    </th>
+                  ))}
+                  <th style={{ ...th, paddingLeft: 14 }}>{selMonth ? _monthAbbr(selMonth.key) : "Ano"}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {top.map((it, i) => {
+                  const scopeVal = costIn(it);
+                  const scopeRev = selMonth ? selMonth.revenue : totals.revenue;
+                  return (
+                    <tr key={it.id} onClick={() => openItem(it)} className="sk-dash-cell" style={{ cursor: "pointer" }}>
+                      <td className="tnum" style={{ padding: "8px 6px", color: "var(--fg-3)", borderBottom: "1px solid var(--line-soft)" }}>{i + 1}</td>
+                      <td style={{ padding: "8px 6px", borderBottom: "1px solid var(--line-soft)", maxWidth: 220 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                          <span style={{ width: 7, height: 7, borderRadius: "50%", background: catColor(it.category), flexShrink: 0 }} title={it.category || "Sem categoria"} />
+                          <span style={{ fontWeight: 500, color: "var(--fg-0)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.name}</span>
+                        </div>
+                      </td>
+                      {months.map((m) => {
+                        const v = cellVal(it, m);
+                        const ratio = v / maxCell;
+                        return (
+                          <td key={m.key} className="tnum" style={{
+                            padding: "8px 6px", textAlign: "right", whiteSpace: "nowrap", borderBottom: "1px solid var(--line-soft)",
+                            background: v > 0 ? `color-mix(in srgb, var(--accent-bright) ${Math.round(6 + ratio * 44)}%, var(--bg-1))` : undefined,
+                            color: v > 0 ? "var(--fg-0)" : "var(--fg-4)",
+                            opacity: sel && sel !== m.key ? 0.5 : 1,
+                            fontWeight: sel === m.key ? 600 : 400,
+                          }}>
+                            {v > 0 ? fmtCell(v) : "·"}
+                          </td>
+                        );
+                      })}
+                      <td className="tnum" style={{ padding: "8px 6px 8px 14px", textAlign: "right", whiteSpace: "nowrap", borderBottom: "1px solid var(--line-soft)" }}>
+                        <div style={{ fontWeight: 600, color: "var(--fg-0)" }}>{_fmtBRLci(scopeVal)}</div>
+                        <div style={{ fontSize: 11.5, color: "var(--fg-3)" }}>{scopeRev > 0 ? `${((scopeVal / scopeRev) * 100).toFixed(2).replace(".", ",")}% fat.` : "—"}</div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {ranked.length > 15 && (
+          <div style={{ display: "flex", justifyContent: "center", marginTop: 12 }}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowAll((v) => !v)}>
+              {showAll ? "Mostrar top 15" : `Ver todos (${ranked.length})`}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -3150,3 +3512,6 @@ window.getInsumoDetail = getInsumoDetail;   // reusado pelo modal de insumo mobi
 window.InsumoModalBody = InsumoModalBody;    // conteúdo do modal (responsivo)
 window.cmvPeriodFmt = periodFmt;
 window.buildWeekDetail = buildWeekDetail;    // reusado pelo modal da semana mobile
+window.buildAnnualCmv = buildAnnualCmv;       // reusado pela aba "Anual" mobile
+window.loadAnnualCmvData = loadAnnualCmvData; // idem — mesma janela/carga do ano
+window.cmvMonthRangeFull = monthRangeFull;

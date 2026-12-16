@@ -16,6 +16,7 @@ const _CMV_PERIOD_LABEL = { today: "hoje", yesterday: "ontem", "7d": "últimos 7
 const _CMV_VIEWS = [
   { id: "consolidado", label: "Consolidado" }, { id: "items", label: "Por item" },
   { id: "semanal", label: "Semanal" }, { id: "insumos", label: "Insumos" },
+  { id: "anual", label: "Anual" },
 ];
 
 // Controle segmentado que divide a largura toda (cada botão flex:1) · ativo com fundo grafite.
@@ -108,6 +109,13 @@ function MobileCMV() {
   const [monthSharedSplits, setMonthSharedSplits] = useState({});
   const [monthLoaded, setMonthLoaded] = useState(false);
   const [monthLoading, setMonthLoading] = useState(false);
+
+  // Janela anual (aba Anual, lazy por ano)
+  const [annualYear, setAnnualYear] = useState(() => new Date().getFullYear());
+  const [annualOpFilter, setAnnualOpFilter] = useState("all");
+  const [annualCache, setAnnualCache] = useState({});
+  const [annualLoading, setAnnualLoading] = useState(false);
+  const [annualSel, setAnnualSel] = useState(null); // "YYYY-MM" | null = ano inteiro
 
   const getTid = async () => { const ctx = await dbGetCurrentContext?.(); return ctx?.tenant?.id || null; };
 
@@ -203,6 +211,22 @@ function MobileCMV() {
     return () => { cancelled = true; };
   }, [view, insumoGran, monthLoaded, dbStatus.isOnline]);
 
+  // Carrega o ano da aba Anual (uma vez por ano)
+  useEffect(() => {
+    if (view !== "anual" || annualCache[annualYear] || !dbStatus.isOnline) return;
+    let cancelled = false;
+    setAnnualLoading(true);
+    (async () => {
+      const tid = await getTid();
+      if (cancelled || !tid) { setAnnualLoading(false); return; }
+      const data = await window.loadAnnualCmvData(tid, annualYear);
+      if (cancelled) return;
+      setAnnualCache((c) => ({ ...c, [annualYear]: data }));
+      setAnnualLoading(false);
+    })();
+    return () => { cancelled = true; };
+  }, [view, annualYear, annualCache, dbStatus.isOnline]);
+
   const splitsResolved = useMemo(() => _resolveSplits(sharedSplits), [sharedSplits]);
   const weeklySplitsResolved = useMemo(() => _resolveSplits(weeklySharedSplits), [weeklySharedSplits]);
   const monthSplitsResolved = useMemo(() => _resolveSplits(monthSharedSplits), [monthSharedSplits]);
@@ -251,6 +275,17 @@ function MobileCMV() {
     const items = window.buildItemByPeriod(weeklyMovements, weeklySplitsResolved, weeklyOpFilter, window.cmvWeekMonday, new Set(periods)).slice(0, 12);
     return { periods, items, labelOf: (k) => window.cmvWeekRangeShort(k).split(" – ")[0] };
   }, [insumoGran, weekly, curMon, weeklyMovements, weeklySplitsResolved, weeklyOpFilter, monthRevenue, monthMovements, monthSplitsResolved]);
+
+  // ===== Anual =====
+  const annualRaw = annualCache[annualYear] || null;
+  const annualSplitsResolved = useMemo(() => _resolveSplits(annualRaw?.splits), [annualRaw]);
+  const annualOps = useMemo(() => _opsFrom(annualRaw?.movements || []), [annualRaw]);
+  useEffect(() => { if (annualRaw && annualOpFilter !== "all" && !annualOps.some((o) => o.slug === annualOpFilter)) setAnnualOpFilter("all"); }, [annualRaw, annualOps, annualOpFilter]);
+  useEffect(() => { setAnnualSel(null); }, [annualYear]);
+  const annual = useMemo(
+    () => annualRaw ? window.buildAnnualCmv(annualRaw.revenue, annualRaw.movements, annualSplitsResolved, annualOpFilter, annualYear) : null,
+    [annualRaw, annualSplitsResolved, annualOpFilter, annualYear],
+  );
 
   if (pageLoading) return <PageLoading label="Carregando CMV…" variant="dashboard" />;
 
@@ -350,6 +385,16 @@ function MobileCMV() {
               </div>
             </div>
           </>
+        ) : view === "anual" ? (
+          <>
+            <WrapTabs value={annualYear} onChange={setAnnualYear} size="sm"
+              options={[new Date().getFullYear() - 2, new Date().getFullYear() - 1, new Date().getFullYear()].map((y) => ({ id: y, label: String(y) }))} />
+            <_CmvOpSelect value={annualOpFilter} onChange={setAnnualOpFilter} ops={annualOps} />
+            {annualLoading || !annual ? <_CmvEmpty>Carregando {annualYear}…</_CmvEmpty> : (
+              <MobileAnnualCmv data={annual} year={annualYear} sel={annualSel} onSel={setAnnualSel}
+                onOpenInsumo={(c) => setInsumoCtx({ ...c, op: annualOpFilter })} />
+            )}
+          </>
         ) : (
           <>
             <WrapTabs value={insumoGran} onChange={setInsumoGran} options={[{ id: "week", label: "Por semana" }, { id: "month", label: "Por mês" }]} size="sm" />
@@ -404,7 +449,7 @@ function MobileCMV() {
       </MobileScroll>
 
       {insumoCtx && (
-        <MobileInsumoSheet ctx={insumoCtx} op={weeklyOpFilter} tenantId={tenantId} onClose={() => setInsumoCtx(null)} />
+        <MobileInsumoSheet ctx={insumoCtx} op={insumoCtx.op ?? weeklyOpFilter} tenantId={tenantId} onClose={() => setInsumoCtx(null)} />
       )}
       {weekDetail && (
         <MobileWeekSheet week={weekDetail} movements={weeklyMovements} revenueEntries={weeklyRevenue} sharedSplits={weeklySplitsResolved} opFilter={weeklyOpFilter} onClose={() => setWeekDetail(null)} />
@@ -533,6 +578,113 @@ function _CmvOpSelect({ value, onChange, ops }) {
         <option value="all">Todas as operações</option>
         {ops.map((o) => <option key={o.slug} value={o.slug}>{o.name}</option>)}
       </select>
+    </div>
+  );
+}
+
+// Aba Anual · KPIs, barras de CMV mês a mês (toque foca o mês) e os insumos que mais pesaram
+// no mês/ano, com mini-série dos 12 meses. Mesmo cálculo do desktop (buildAnnualCmv).
+const _MES_ABBR = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+function MobileAnnualCmv({ data, year, sel, onSel, onOpenInsumo }) {
+  const { months, totals, items } = data;
+  const withRev = months.filter((m) => m.cmv != null);
+  if (withRev.length === 0) return <_CmvEmpty>Sem faturamento em {year}.</_CmvEmpty>;
+  const abbr = (k) => _MES_ABBR[Number(k.slice(5, 7)) - 1];
+  const selMonth = sel ? months.find((m) => m.key === sel) : null;
+  const costIn = (it) => (sel ? (it.byKey[sel]?.cost || 0) : it.totalCost);
+  const top = items.filter((it) => costIn(it) > 0.005).sort((a, b) => costIn(b) - costIn(a)).slice(0, 12);
+  const scopeRev = selMonth ? selMonth.revenue : totals.revenue;
+  const closed = withRev.filter((m) => m.status === "closed");
+  const pool = closed.length ? closed : withRev;
+  const worst = pool.reduce((a, b) => (b.cmv > a.cmv ? b : a));
+  const maxCmv = Math.max(45, ...withRev.map((m) => m.cmv));
+  const yTone = totals.cmv != null ? window.cmvTone(totals.cmv) : null;
+  const prevKey = (k) => { const [y, m] = k.split("-").map(Number); return _cymd(new Date(y, m - 2, 1)).slice(0, 7); };
+  const lastDay = (k) => { const [y, m] = k.split("-").map(Number); return _cymd(new Date(y, m, 0)); };
+  const open = (it, idx) => {
+    const k0 = sel || (closed.length ? closed[closed.length - 1].key : withRev[withRev.length - 1].key);
+    const k1 = prevKey(k0);
+    onOpenInsumo({
+      itemId: it.id, name: it.name, unit: it.unit, category: it.category, rank: idx + 1, granularity: "month",
+      period: { key: k0, from: k0 + "-01", to: lastDay(k0), label: window.cmvMonthRangeFull(k0) },
+      prevPeriod: { key: k1, from: k1 + "-01", to: lastDay(k1), label: window.cmvMonthRangeFull(k1) },
+    });
+  };
+
+  return (
+    <div style={{ padding: "8px 14px 0", display: "flex", flexDirection: "column", gap: 14 }}>
+      <_CmvStrip>
+        <CmvTile label={`CMV ${year}`} value={totals.cmv != null ? `${totals.cmv.toFixed(1)}%` : "—"} sub={yTone?.label} color={yTone?.fg} dot={yTone?.fg} />
+        <CmvTile label="Pior mês" value={`${worst.cmv.toFixed(1)}%`} sub={window.cmvMonthRangeFull(worst.key).split(" ")[0]} color={window.cmvTone(worst.cmv).fg} />
+        <CmvTile label="Faturamento" value={_cbrlk(totals.revenue)} sub={`${withRev.length} meses`} />
+        <CmvTile label="Custo (saídas)" value={_cbrlk(totals.cogs)} sub="consumo × custo" />
+      </_CmvStrip>
+
+      <div>
+        <MSectionLabel>CMV mês a mês · toque para ver o mês</MSectionLabel>
+        <div style={{ marginTop: 8, padding: "12px 8px 10px", background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 14 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(12, minmax(0, 1fr))", gap: 3, height: 150 }}>
+            {months.map((m) => {
+              const t = m.cmv != null ? window.cmvTone(m.cmv) : null;
+              const isSel = sel === m.key;
+              const future = m.status === "future";
+              return (
+                <button key={m.key} type="button" disabled={future} aria-pressed={isSel} onClick={() => onSel(isSel ? null : m.key)} style={{
+                  display: "grid", gridTemplateRows: "1fr auto", minWidth: 0, height: "100%", padding: "2px 0 4px",
+                  border: 0, borderRadius: 8, background: isSel ? "var(--bg-2)" : "transparent", fontFamily: "inherit", color: "inherit",
+                }}>
+                  <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "center", paddingTop: 16, position: "relative" }}>
+                    {m.cmv != null && (
+                      <div style={{ position: "relative", width: "70%", height: `${Math.max(3, (m.cmv / maxCmv) * 100)}%`, background: t.fg, opacity: sel && !isSel ? 0.3 : 1, borderRadius: "4px 4px 1px 1px",
+                        backgroundImage: m.status === "current" ? "repeating-linear-gradient(45deg, transparent 0 4px, rgba(255,255,255,.3) 4px 8px)" : undefined }}>
+                        {(isSel || !sel) && (
+                          <span className="tnum" style={{ position: "absolute", top: -15, left: "50%", transform: "translateX(-50%)", fontSize: 9.5, fontWeight: 600, color: "var(--fg-1)", whiteSpace: "nowrap" }}>{m.cmv.toFixed(0)}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <span style={{ fontSize: 10.5, paddingTop: 4, fontWeight: isSel ? 700 : 500, color: future ? "var(--fg-4)" : isSel ? "var(--fg-0)" : "var(--fg-3)" }}>{abbr(m.key).charAt(0)}</span>
+                </button>
+              );
+            })}
+          </div>
+          {selMonth && (
+            <div className="tnum" style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12, color: "var(--fg-3)", marginTop: 8, padding: "0 6px" }}>
+              <span style={{ color: "var(--fg-0)", fontWeight: 600 }}>{window.cmvMonthRangeFull(selMonth.key)}{selMonth.status === "current" ? " · parcial" : ""}</span>
+              <span>{selMonth.cmv != null ? `${selMonth.cmv.toFixed(1)}%` : "s/ fat."} · {_cbrlk(selMonth.revenue)}</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div>
+        <MSectionLabel>Insumos que mais pesam · {selMonth ? window.cmvMonthRangeFull(selMonth.key) : `ano ${year}`}</MSectionLabel>
+        <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
+          {top.length === 0 ? <_CmvEmpty>Sem saídas no período.</_CmvEmpty> : top.map((it, idx) => {
+            const v = costIn(it);
+            const maxC = Math.max(...months.map((m) => it.byKey[m.key]?.cost || 0), 0.0001);
+            return (
+              <button key={it.id} type="button" onClick={() => open(it, idx)} style={{ display: "block", width: "100%", textAlign: "left", padding: "12px 14px", borderRadius: 14, background: "var(--bg-1)", border: "1px solid var(--line)", color: "inherit", fontFamily: "inherit", cursor: "pointer" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                  <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)", width: 16 }}>{idx + 1}</span>
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 14, color: "var(--fg-0)", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.name}</span>
+                  <span className="tnum" style={{ textAlign: "right" }}>
+                    <span style={{ display: "block", fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)" }}>{_cbrl(v)}</span>
+                    <span style={{ display: "block", fontSize: 11.5, color: "var(--fg-3)" }}>{scopeRev > 0 ? `${((v / scopeRev) * 100).toFixed(2).replace(".", ",")}% fat.` : "—"}</span>
+                  </span>
+                </div>
+                <div style={{ display: "flex", alignItems: "flex-end", gap: 2, height: 26 }}>
+                  {months.map((m) => {
+                    const c = it.byKey[m.key]?.cost || 0;
+                    return <div key={m.key} style={{ flex: 1, minWidth: 0, height: `${Math.max(3, (c / maxC) * 100)}%`, borderRadius: "2px 2px 1px 1px",
+                      background: c <= 0 ? "var(--bg-3)" : (!sel || sel === m.key) ? "var(--accent-bright)" : "color-mix(in srgb, var(--accent-bright) 30%, var(--bg-1))" }} />;
+                  })}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }
