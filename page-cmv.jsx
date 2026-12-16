@@ -372,6 +372,7 @@ function buildItemByPeriod(movements, sharedSplits, opFilter, keyOf, keySet) {
 // CMV anual · Jan→Dez do `year`, no MESMO cálculo das abas Semanal/Insumos: custo das saídas
 // de estoque (consumo × custo, uso compartilhado rateado pelos splits) ÷ faturamento do mês.
 // Ajustes de inventário não entram (por isso pode divergir do Consolidado/DRE).
+// O total do ano ignora o custo de meses sem faturamento.
 // Retorna { months: [{ key, revenue, cogs, cmv, status: closed|current|future }],
 //           totals: { revenue, cogs, cmv }, items (todos, por custo anual desc, com byKey) }.
 function buildAnnualCmv(revenueEntries, movements, sharedSplits, opFilter, year) {
@@ -392,9 +393,15 @@ function buildAnnualCmv(revenueEntries, movements, sharedSplits, opFilter, year)
     const r = rev[key] || 0, c = cogs[key] || 0;
     return { key, revenue: r, cogs: c, cmv: r > 0 ? (c / r) * 100 : null, status: key < curKey ? "closed" : key === curKey ? "current" : "future" };
   });
+  // Totais e ranking anual só nos meses COM faturamento: custo de mês sem faturamento
+  // (ex.: estoque rodando antes da integração) inflaria o CMV do ano sem contrapartida.
+  const revKeys = months.filter((m) => m.revenue > 0).map((m) => m.key);
   const revenue = months.reduce((s, m) => s + m.revenue, 0);
-  const cost = months.reduce((s, m) => s + m.cogs, 0);
-  return { months, totals: { revenue, cogs: cost, cmv: revenue > 0 ? (cost / revenue) * 100 : null }, items };
+  const cost = revKeys.reduce((s, k) => s + (cogs[k] || 0), 0);
+  const ranked = items
+    .map((it) => ({ ...it, totalCost: revKeys.reduce((s, k) => s + (it.byKey[k]?.cost || 0), 0) }))
+    .sort((a, b) => b.totalCost - a.totalCost);
+  return { months, totals: { revenue, cogs: cost, cmv: revenue > 0 ? (cost / revenue) * 100 : null }, items: ranked };
 }
 
 // Carrega a janela do ano (faturamento + saídas + splits). As saídas vêm mês a mês em
@@ -2159,7 +2166,7 @@ function CmvAnnualView({ data, year, onYear, loading, source, availableOps, opFi
                   {m.cmv != null ? (
                     <div style={{
                       position: "relative", width: "64%", height: `${Math.max(3, (m.cmv / maxCmv) * 100)}%`,
-                      background: t.fg, opacity: dim ? 0.3 : 1, borderRadius: "5px 5px 1px 1px",
+                      backgroundColor: t.fg, opacity: dim ? 0.3 : 1, borderRadius: "5px 5px 1px 1px",
                       backgroundImage: m.status === "current" ? "repeating-linear-gradient(45deg, transparent 0 5px, rgba(255,255,255,.3) 5px 10px)" : undefined,
                     }}>
                       <span className="tnum" style={{ position: "absolute", top: -19, left: "50%", transform: "translateX(-50%)", fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", color: dim ? "var(--fg-3)" : "var(--fg-0)" }}>

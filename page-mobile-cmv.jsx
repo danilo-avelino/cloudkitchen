@@ -20,16 +20,17 @@ const _CMV_VIEWS = [
 ];
 
 // Controle segmentado que divide a largura toda (cada botão flex:1) · ativo com fundo grafite.
-function WrapTabs({ value, onChange, options, size = "md" }) {
+// wrap = quebra linha quando os rótulos não cabem (abas de view: 5 itens no celular).
+function WrapTabs({ value, onChange, options, size = "md", wrap = false }) {
   const h = size === "sm" ? 32 : 36;
   return (
     <div style={{ padding: size === "sm" ? "0 14px 12px" : "12px 14px" }}>
-      <div role="group" style={{ display: "flex", gap: 2, padding: 3, background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 12 }}>
+      <div role="group" style={{ display: "flex", flexWrap: wrap ? "wrap" : "nowrap", gap: 2, padding: 3, background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 12 }}>
         {options.map((o) => {
           const active = value === o.id;
           return (
             <button key={o.id} type="button" aria-pressed={active} onClick={() => onChange(o.id)} style={{
-              flex: 1, minWidth: 0, height: h, padding: "0 4px", borderRadius: 9, border: 0,
+              flex: wrap ? "1 1 auto" : 1, minWidth: 0, height: h, padding: wrap ? "0 10px" : "0 4px", borderRadius: 9, border: 0,
               fontFamily: "inherit", fontSize: 13, fontWeight: active ? 600 : 500,
               whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
               background: active ? "var(--fg-0)" : "transparent",
@@ -295,7 +296,7 @@ function MobileCMV() {
 
   return (
     <MobilePage>
-      <WrapTabs value={view} onChange={setView} options={_CMV_VIEWS} />
+      <WrapTabs value={view} onChange={setView} options={_CMV_VIEWS} wrap />
 
       <MobileScroll style={{ overflowX: "hidden", padding: "0 0 18px" }}>
         {source !== "db" ? (
@@ -635,7 +636,7 @@ function MobileAnnualCmv({ data, year, sel, onSel, onOpenInsumo }) {
                 }}>
                   <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "center", paddingTop: 16, position: "relative" }}>
                     {m.cmv != null && (
-                      <div style={{ position: "relative", width: "70%", height: `${Math.max(3, (m.cmv / maxCmv) * 100)}%`, background: t.fg, opacity: sel && !isSel ? 0.3 : 1, borderRadius: "4px 4px 1px 1px",
+                      <div style={{ position: "relative", width: "70%", height: `${Math.max(3, (m.cmv / maxCmv) * 100)}%`, backgroundColor: t.fg, opacity: sel && !isSel ? 0.3 : 1, borderRadius: "4px 4px 1px 1px",
                         backgroundImage: m.status === "current" ? "repeating-linear-gradient(45deg, transparent 0 4px, rgba(255,255,255,.3) 4px 8px)" : undefined }}>
                         {(isSel || !sel) && (
                           <span className="tnum" style={{ position: "absolute", top: -15, left: "50%", transform: "translateX(-50%)", fontSize: 9.5, fontWeight: 600, color: "var(--fg-1)", whiteSpace: "nowrap" }}>{m.cmv.toFixed(0)}</span>
