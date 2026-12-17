@@ -7,7 +7,8 @@
 //   A pagar          → despesa criada no Financeiro; copiar linha, marcar agendado/pago
 //   Histórico        → pagos e recusados
 // Regras ficam no banco (bill_advance etc.); a leitura é a edge fn bill-extract (Haiku).
-// O agendamento no banco ainda é manual: a aprovação final é sempre no app do banco.
+// Agendamento: pela Stone (edge fn stone-payments, quando configurada e com conta
+// vinculada) ou manual (marcar agendado/pago). A aprovação final é sempre no app do banco.
 // Compartilhado com page-mobile-boletos.jsx via window (useBoletosData, BoletoUploadModal…).
 
 const _bolBRL = (v) => "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -66,8 +67,20 @@ function BolStatusPill({ bill }) {
   const m = BOL_STATUS[bill.status] || { label: bill.status, tone: "neutral" };
   const d = _bolDays(bill.due_date);
   if ((bill.status === "ready") && d != null && d < 0) return <CkPill tone="crit" dot>Atrasado {-d}d</CkPill>;
+  if (bill.status === "scheduled" && bill.payment_provider === "stone") {
+    const s = BOL_STONE_STATUS[bill.payment_status];
+    if (s) return <CkPill tone={s.tone} dot>{s.label}</CkPill>;
+  }
   return <CkPill tone={m.tone} dot>{m.label}</CkPill>;
 }
+
+// Status do pagamento na Stone (bills.payment_status) enquanto agendado.
+const BOL_STONE_STATUS = {
+  CREATED:        { label: "Aprovar no app Stone", tone: "warn" },
+  MONEY_RESERVED: { label: "Stone · reservado",    tone: "info" },
+  APPROVED:       { label: "Stone · aprovado",     tone: "info" },
+  SCHEDULED:      { label: "Stone · agendado",     tone: "info" },
+};
 
 // Dados da página (desktop e celular).
 function useBoletosData(user) {
@@ -325,13 +338,166 @@ function BoletoReviewModal({ data, bill, onClose }) {
   );
 }
 
+// ---------- Stone: agendamento pela API (edge fn stone-payments) ----------
+// Retorno do consentimento da Stone (STONE_REDIRECT_URI aponta para /app/):
+// guarda os parâmetros, limpa a URL e abre Boletos, que conclui o vínculo.
+(function bolCaptureStoneConsent() {
+  try {
+    const sp = new URLSearchParams(window.location.search);
+    const result = sp.get("consent_result");
+    if (!result) return;
+    let raw = window.location.search;
+    try { raw = decodeURIComponent(raw); } catch {}
+    const session = (raw.match(/[0-9a-f-]{36}\.[0-9a-f-]{36}\.\d+\.[0-9a-f]{32}/i) || [])[0] || null;
+    sessionStorage.setItem("ck_stone_consent", JSON.stringify({ result, resourceId: sp.get("resource_id"), session }));
+    window.history.replaceState(null, "", window.location.pathname + "#/boletos");
+  } catch { /* sem sessionStorage: o usuário conecta de novo */ }
+})();
+
+// Situação da integração para a unidade: { configured, consentReady, account, access }.
+function useStoneStatus(data) {
+  const [st, setSt] = useState(null);
+  const synced = useRef(false);
+  const load = async () => {
+    const r = await dbStonePayments("status", { tenantId: data.tid });
+    if (!r.error) setSt(r.data);
+    return r.error ? null : r.data;
+  };
+
+  useEffect(() => {
+    if (!data.tid || !data.canFinance) return;
+    let cancelled = false;
+    (async () => {
+      await load();
+      const pend = sessionStorage.getItem("ck_stone_consent");
+      if (!pend || cancelled) return;
+      sessionStorage.removeItem("ck_stone_consent");
+      const c = JSON.parse(pend);
+      if (c.result !== "approved" && c.result !== "already_granted") {
+        window.showToast?.("A conta Stone não foi autorizada", { tone: "warn", ttl: 5000 });
+        return;
+      }
+      if (!c.resourceId || !c.session) {
+        window.showToast?.("A Stone não devolveu a conta autorizada. Tente conectar de novo.", { tone: "warn", ttl: 6000 });
+        return;
+      }
+      const r = await dbStonePayments("link_account", { tenantId: data.tid, resourceId: c.resourceId, session: c.session });
+      if (r.error) { window.showToast?.(`Erro ao vincular a conta Stone: ${r.error.message}`, { tone: "crit", ttl: 6000 }); return; }
+      window.showToast?.(`Conta Stone vinculada · ${r.data?.account?.label || ""}`, { tone: "ok", ttl: 5000 });
+      await load();
+    })();
+    return () => { cancelled = true; };
+  }, [data.tid, data.canFinance]);
+
+  // Ao abrir: relê na Stone os boletos agendados por ela (aprovados, pagos, recusados…).
+  useEffect(() => {
+    if (synced.current || !st?.configured || !st?.account) return;
+    if (!data.bills.some((b) => b.status === "scheduled" && b.payment_provider === "stone")) return;
+    synced.current = true;
+    dbStonePayments("sync", { tenantId: data.tid }).then((r) => { if (!r.error && r.data?.synced) data.reload(); });
+  }, [st, data.bills]);
+
+  const ready = !!(st?.configured && st?.account && st?.access?.operate);
+  return { st, ready, reload: load };
+}
+
+async function bolStoneConnect(stone) {
+  const r = await dbStonePayments("consent_link", { tenantId: stone.tid });
+  if (r.error) { window.showToast?.(`Erro: ${r.error.message}`, { tone: "crit", ttl: 6000 }); return; }
+  window.location.href = r.data.url;
+}
+
+async function bolStoneSync(data) {
+  const r = await dbStonePayments("sync", { tenantId: data.tid });
+  if (r.error) { window.showToast?.(`Erro ao consultar a Stone: ${r.error.message}`, { tone: "crit", ttl: 6000 }); return; }
+  await data.reload();
+  window.showToast?.(r.data?.synced ? `Status atualizado · ${r.data.synced} boleto(s)` : "Nenhum boleto agendado pela Stone", { tone: "ok" });
+}
+
+async function bolStoneCancel(data, bill) {
+  const r = await dbStonePayments("cancel", { billId: bill.id });
+  await data.reload();
+  if (r.error) { window.showToast?.(r.error.message, { tone: "crit", ttl: 8000 }); return false; }
+  window.showToast?.("Agendamento cancelado na Stone · voltou para a pagar", { tone: "ok" });
+  return true;
+}
+
+// Faixa da integração no topo de "A pagar" (desktop e celular).
+function StoneBar({ data, stone, style }) {
+  const st = stone.st;
+  if (!st) return null;
+  const box = { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 12.5, color: "var(--fg-2)", padding: "10px 14px", background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 10, ...style };
+  if (!st.configured) {
+    return (
+      <div style={box}>
+        <strong style={{ color: "var(--fg-1)" }}>Agendar pela Stone</strong> <CkPill tone="neutral">em breve</CkPill>
+        <span>Aguardando as credenciais da Stone. Por enquanto, agende no app do banco e marque aqui.</span>
+      </div>
+    );
+  }
+  if (!st.account) {
+    return (
+      <div style={box}>
+        <strong style={{ color: "var(--fg-1)" }}>Stone</strong>
+        <span style={{ flex: 1, minWidth: 200 }}>Conecte a conta Stone da unidade para agendar os boletos direto daqui. A aprovação continua no app da Stone.</span>
+        {st.access?.manage
+          ? <CkBusyButton size="sm" variant="primary" disabled={!st.consentReady} title={st.consentReady ? undefined : "Falta configurar o endereço de retorno (STONE_REDIRECT_URI)"}
+              busyLabel="Abrindo a Stone…" onClick={() => bolStoneConnect({ tid: data.tid })}>Conectar conta Stone</CkBusyButton>
+          : <span>Peça a uma pessoa com acesso ao Financeiro para conectar.</span>}
+      </div>
+    );
+  }
+  return (
+    <div style={box}>
+      <strong style={{ color: "var(--fg-1)" }}>Stone</strong>
+      <span style={{ flex: 1, minWidth: 200 }}>{st.account.label}{st.env === "sandbox" ? " · ambiente de testes" : ""} · pagamentos agendados aqui ficam aguardando aprovação no app da Stone.</span>
+      <CkBusyButton size="sm" busyLabel="Consultando…" onClick={() => bolStoneSync(data)}>Atualizar status</CkBusyButton>
+    </div>
+  );
+}
+
+// ---------- Modal: agendar na Stone ----------
+function StoneScheduleModal({ data, bill, onClose }) {
+  const today = _bolToday();
+  const [date, setDate] = useState(bill.due_date && bill.due_date > today ? bill.due_date : today);
+  const go = async () => {
+    const r = await dbStonePayments("schedule", { billId: bill.id, date });
+    await data.reload();
+    if (r.error) { window.showToast?.(r.error.message, { tone: "crit", ttl: 8000 }); return; }
+    const when = r.data?.payment?.scheduled_to ? `p/ ${_bolDate(r.data.payment.scheduled_to)}` : "para pagamento imediato";
+    window.showToast?.(`Agendado na Stone ${when} · aprove no app da Stone`, { tone: "ok", ttl: 6000 });
+    if (r.data?.amount_differs && r.data?.amount_to_pay != null) {
+      window.showToast?.(`A Stone vai cobrar ${_bolBRL(r.data.amount_to_pay)} (juros/multa/desconto)`, { tone: "warn", ttl: 8000 });
+    }
+    onClose();
+  };
+  return (
+    <Modal title="Agendar na Stone" subtitle={`${bill.supplier?.name || bill.beneficiary_name || "Boleto"} · ${_bolBRL(bill.amount)} · vence ${_bolDate(bill.due_date)}`} onClose={onClose} width={460}
+      footer={<>
+        <button className="btn" onClick={onClose}>Cancelar</button>
+        <CkBusyButton variant="primary" onClick={go} disabled={!date || date < today} busyLabel="Agendando na Stone…">Agendar na Stone</CkBusyButton>
+      </>}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <FormRow label="Data do pagamento" hint="Fim de semana ou feriado passa para o próximo dia útil">
+          <input className="input" type="date" min={today} value={date} onChange={(e) => setDate(e.target.value)} />
+        </FormRow>
+        <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>
+          A Stone confere o boleto e o CNPJ do beneficiário antes de criar o pagamento. Ele só sai depois que o dono aprovar no app da Stone (menu "Aprovar transações").
+        </span>
+      </div>
+    </Modal>
+  );
+}
+
 // ---------- Página desktop ----------
 function Boletos({ user }) {
   const data = useBoletosData(user);
+  const stone = useStoneStatus(data);
   const [tab, setTab] = useState(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [reviewBill, setReviewBill] = useState(null);
   const [payBill, setPayBill] = useState(null); // { bill, status }
+  const [stoneBill, setStoneBill] = useState(null);
   const [q, setQ] = useState("");
 
   if (data.loading) return <PageLoading label="Carregando boletos…" />;
@@ -379,9 +545,10 @@ function Boletos({ user }) {
         <CkSearch value={q} onChange={setQ} width={420} placeholder="Buscar por fornecedor, NF, valor, CNPJ, linha digitável, data…" />
       </div>
 
+      {cur === "pay" && <StoneBar data={data} stone={stone} style={{ margin: "16px 32px 0" }} />}
       {cur === "pay" && (
-        <CkTableCard title="A pagar" sub="Agende no app do banco e marque aqui. A aprovação final do pagamento é sempre do dono, no banco."
-          cols="110px 120px minmax(200px, 1.4fr) minmax(240px, 1.5fr) 120px 130px 230px" minWidth={1200}
+        <CkTableCard title="A pagar" sub={stone.ready ? "Agende pela Stone ou marque o que foi feito no banco. A aprovação final do pagamento é sempre do dono, no app do banco." : "Agende no app do banco e marque aqui. A aprovação final do pagamento é sempre do dono, no banco."}
+          cols={`110px 120px minmax(200px, 1.4fr) minmax(240px, 1.5fr) 120px 150px ${stone.ready ? 340 : 230}px`} minWidth={stone.ready ? 1330 : 1200}
           head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Linha digitável" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
           empty={emptyMsg("Nenhum boleto a pagar.")}
           rows={F(toPay).map((b) => ({
@@ -389,15 +556,18 @@ function Boletos({ user }) {
             cells: [
               <CkCell2 tnum main={_bolDate(b.due_date)} sub={b.status === "scheduled" && b.scheduled_for ? `agendado p/ ${_bolDate(b.scheduled_for)}` : null} />,
               compCell(b),
-              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={subLine(b)} />,
+              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={b.status === "ready" && b.payment_error ? `Stone: ${b.payment_error}` : subLine(b)} />,
               <span className="tnum" style={{ fontSize: 12, color: "var(--fg-2)", wordBreak: "break-all" }}>{_bolLine(b.digitable_line)}</span>,
               <span className="tnum" style={{ fontWeight: 600 }}>{_bolBRL(b.amount)}</span>,
               <BolStatusPill bill={b} />,
               <span style={{ display: "inline-flex", gap: 6, justifyContent: "flex-end" }}>
                 <CkBusyButton size="sm" onClick={() => bolCopyLine(b)} busyLabel="…" title="Copiar linha digitável">Copiar</CkBusyButton>
+                {b.status === "ready" && stone.ready && <button className="btn" data-size="sm" onClick={() => setStoneBill(b)}>Agendar na Stone</button>}
                 {b.status === "ready"
                   ? <button className="btn" data-size="sm" onClick={() => setPayBill({ bill: b, status: "scheduled" })}>Agendado</button>
-                  : <CkBusyButton size="sm" onClick={() => bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar")} busyLabel="…">Desagendar</CkBusyButton>}
+                  : (b.payment_provider === "stone" && b.payment_external_id
+                    ? <CkBusyButton size="sm" onClick={() => bolStoneCancel(data, b)} busyLabel="Cancelando…">Cancelar na Stone</CkBusyButton>
+                    : <CkBusyButton size="sm" onClick={() => bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar")} busyLabel="…">Desagendar</CkBusyButton>)}
                 <button className="btn" data-size="sm" data-variant="primary" onClick={() => setPayBill({ bill: b, status: "paid" })}>Pago</button>
               </span>,
             ],
@@ -489,6 +659,7 @@ function Boletos({ user }) {
       {uploadOpen && <BoletoUploadModal tid={data.tid} onClose={() => setUploadOpen(false)} onDone={() => data.reload()} />}
       {reviewBill && <BoletoReviewModal data={data} bill={reviewBill} onClose={() => setReviewBill(null)} />}
       {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}
+      {stoneBill && <StoneScheduleModal data={data} bill={stoneBill} onClose={() => setStoneBill(null)} />}
     </div>
   );
 }
@@ -518,6 +689,7 @@ function BoletoPayModal({ data, bill, status, onClose }) {
 
 Object.assign(window, {
   Boletos, useBoletosData, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BolStatusPill,
+  useStoneStatus, StoneBar, StoneScheduleModal, bolStoneCancel, BOL_STONE_STATUS,
   bolCopyLine, bolOpenFile, bolMatch, bolSetStatus, bolApproveSupplier, bolSubmitToast,
   _bolBRL, _bolDate, _bolDays, _bolCnpj, _bolLine, BOL_STATUS,
 });

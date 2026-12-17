@@ -5,10 +5,12 @@
 
 function MobileBoletos({ user }) {
   const data = window.useBoletosData(user);
+  const stone = window.useStoneStatus(data);
   const [view, setView] = useState(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [reviewBill, setReviewBill] = useState(null);
   const [payBill, setPayBill] = useState(null);
+  const [stoneBill, setStoneBill] = useState(null);
   const [q, setQ] = useState("");
 
   if (data.loading) return <PageLoading label="Carregando boletos…" variant="cards" />;
@@ -16,7 +18,7 @@ function MobileBoletos({ user }) {
     return <MobilePage><div style={{ padding: 24 }}><div style={{ fontSize: 12.5, color: "var(--warn)", padding: "12px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 8 }}>Boletos só ficam disponíveis com o banco de dados online.</div></div></MobilePage>;
   }
 
-  const { BolStatusPill, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, _bolBRL, _bolDate, _bolDays, _bolCnpj } = window;
+  const { BolStatusPill, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, StoneBar, StoneScheduleModal, _bolBRL, _bolDate, _bolDays, _bolCnpj } = window;
   const { toPay, review, history, suppliers, pendingSup } = data.groups;
   const tabs = data.canFinance ? [
     { id: "pay", label: "A pagar", count: toPay.length },
@@ -44,18 +46,22 @@ function MobileBoletos({ user }) {
               { label: "A pagar", value: _bolBRL(sum(toPay)), sub: `${toPay.length} boleto(s)` },
               { label: "Atrasados", value: _bolBRL(sum(overdue)), sub: `${overdue.length} · ${review.length + pendingSup.length} aguardando`, tone: overdue.length ? "crit" : undefined },
             ]} />
-            <CkMTitle>Agende no app do banco e marque aqui</CkMTitle>
+            <StoneBar data={data} stone={stone} style={{ margin: "12px 14px 0" }} />
+            <CkMTitle>{stone.ready ? "Agende pela Stone ou marque o que fez no banco" : "Agende no app do banco e marque aqui"}</CkMTitle>
             <CkMList empty={emptyMsg("Nenhum boleto a pagar.")} rows={F(toPay).map((b) => ({
               key: b.id, title: name(b),
-              sub: join(`vence ${_bolDate(b.due_date)}`, meta(b), b.description),
+              sub: join(`vence ${_bolDate(b.due_date)}`, meta(b), b.description, b.status === "ready" && b.payment_error && `Stone: ${b.payment_error}`),
               value: _bolBRL(b.amount), valueSub: <BolStatusPill bill={b} />,
               actions: [
                 { label: "Copiar linha", onClick: () => window.bolCopyLine(b), busyLabel: "…" },
+                b.status === "ready" && stone.ready && { label: "Agendar na Stone", onClick: () => setStoneBill(b) },
                 b.status === "ready"
                   ? { label: "Agendado", onClick: () => setPayBill({ bill: b, status: "scheduled" }) }
-                  : { label: "Desagendar", busyLabel: "…", onClick: () => window.bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar") },
+                  : (b.payment_provider === "stone" && b.payment_external_id
+                    ? { label: "Cancelar na Stone", busyLabel: "Cancelando…", onClick: () => window.bolStoneCancel(data, b) }
+                    : { label: "Desagendar", busyLabel: "…", onClick: () => window.bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar") }),
                 { label: "Pago", primary: true, onClick: () => setPayBill({ bill: b, status: "paid" }) },
-              ],
+              ].filter(Boolean),
             }))} />
           </>
         )}
@@ -124,6 +130,7 @@ function MobileBoletos({ user }) {
       {uploadOpen && <BoletoUploadModal tid={data.tid} onClose={() => setUploadOpen(false)} onDone={() => data.reload()} />}
       {reviewBill && <BoletoReviewModal data={data} bill={reviewBill} onClose={() => setReviewBill(null)} />}
       {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}
+      {stoneBill && <StoneScheduleModal data={data} bill={stoneBill} onClose={() => setStoneBill(null)} />}
     </MobilePage>
   );
 }

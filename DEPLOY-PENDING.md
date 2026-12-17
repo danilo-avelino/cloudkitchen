@@ -5,6 +5,19 @@
 > tests** (seção 3) e os **commits** do front (seção 4) — este último só com
 > pedido explícito.
 
+## ⏳ Aplicado em 2026-12-16, falta credencial da Stone — Boletos: agendar pagamento pela Stone
+
+| # | Arquivo | O que faz |
+|---|---------|-----------|
+| 0 | `supabase/migrations/20261216120000_bills_stone_payments.sql` | ✅ aplicada. `bills.payment_status/payment_error/payment_synced_at/payment_attempts/payment_requested_by`; RPCs `bill_payment_access`, `bill_payment_begin` (INVOKER, Financeiro), `bill_payment_record` (só service_role: mapeia CREATED/…/FINISHED/REJECTED… para scheduled/paid/ready). `bill_set_status` e o trigger do Financeiro não desagendam à mão boleto com pagamento vivo na Stone. Testada em transação com rollback. |
+| 1 | `supabase/functions/stone-payments/index.ts` | ✅ deployada (`verify_jwt = false`). Token JWT RS256 (PKCS#1 ou #8), consentimento + vínculo da conta (HMAC na sessão), `schedule` (calendário + dry-run + confere CNPJ do beneficiário em produção + `POST /api/v1/payments` com idempotência), `cancel`, `sync`, `sync_all`. Sem `STONE_CLIENT_ID` responde 501 `stone_not_configured`. |
+| 2 | `supabase/functions/mcp/index.ts` | ✅ redeployada. Ferramentas `boleto_agendar_stone`, `boleto_cancelar_stone`, `boletos_sincronizar_stone`. |
+| 3 | `page-boletos.jsx`, `page-mobile-boletos.jsx`, `lib-supabase.jsx` | Faixa Stone em "A pagar" (em breve / conectar / conta vinculada), "Agendar na Stone", "Cancelar na Stone", pill "Aprovar no app Stone". Build OK; **não testado visualmente** (precisa login). |
+
+**Secrets:** `STONE_PRIVATE_KEY` (par gerado em `C:\Users\danil\stone-keys\`, a `.pub` vai para a Stone) e `STONE_ENV=sandbox` já setados. **Faltam** `STONE_CLIENT_ID` e `STONE_REDIRECT_URI` (URL do app, ex. `https://<site>/app/`, a mesma cadastrada na Stone).
+
+**Depois da credencial:** conectar a conta em Boletos › A pagar → agendar 1 boleto no sandbox → conferir `CREATED` → aprovar/recusar no app → "Atualizar status". Opcional: cron (pg_net) chamando `stone-payments` `{action:"sync_all"}` com a service key. Produção: `STONE_ENV=production`.
+
 ## ⏳ Pendente (2026-11-01) — Dias de carregamento por unidade (Central de Distribuição)
 
 | # | Arquivo | O que faz |

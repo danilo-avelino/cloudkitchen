@@ -160,7 +160,7 @@ const BILL_SELECT = (tx: Tx) => tx`
          b.beneficiary_name, b.beneficiary_cnpj, b.description, b.subcategory_id, sc.name as subcategory,
          b.supplier_id, s.name as supplier, (s.payment_approved_at is not null) as supplier_approved,
          b.finance_entry_id, b.scheduled_for::text as scheduled_for, b.paid_at, b.payment_provider,
-         b.payment_external_id, b.uploaded_via, b.created_at
+         b.payment_external_id, b.payment_status, b.payment_error, b.uploaded_via, b.created_at
     from public.bills b
     left join public.suppliers s on s.id = b.supplier_id
     left join public.dre_subcategories sc on sc.id = b.subcategory_id`;
@@ -175,6 +175,19 @@ function billSummary(b: any) {
     beneficiary_name: b.beneficiary_name, beneficiary_cnpj: b.beneficiary_cnpj, supplier_id: b.supplier_id,
     subcategory_id: b.subcategory_id, finance_entry_id: b.finance_entry_id, scheduled_for: b.scheduled_for,
   };
+}
+
+// Chama a edge fn stone-payments como service_role (a permissão já foi conferida no run, sob a RLS do bot).
+async function stoneCall(body: Record<string, unknown>) {
+  const r = await fetch(`${SUPABASE_URL}/functions/v1/stone-payments`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${SERVICE_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new ToolError(j.error || `Stone: HTTP ${r.status}`);
+  if (j.bill) j.bill = billSummary(j.bill);
+  return j;
 }
 
 const dateRangeProps = {
@@ -814,6 +827,49 @@ const TOOLS: Tool[] = [
     },
   },
   {
+    name: "boleto_agendar_stone",
+    module: "finance",
+    description:
+      "Agenda o pagamento de um boleto 'a pagar' (ready) direto na Stone, quando a unidade tem conta Stone vinculada. " +
+      "A Stone confere o boleto e o CNPJ do beneficiário antes de criar o pagamento, que fica aguardando a aprovação do dono " +
+      "no app da Stone — nada é pago sem ela. Data padrão: vencimento (fim de semana/feriado vai para o próximo dia útil).",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string" }, data: { type: "string", description: "Data do pagamento YYYY-MM-DD (padrão: vencimento)" } },
+    },
+    run: async (tx, a, ctx) => {
+      const id = reqStr(a.id, "id");
+      const rows = await tx`select status from public.bills where tenant_id = ${ctx.tenantId} and id = ${id}`;
+      if (!rows.length) throw new ToolError("Boleto não encontrado");
+      if (rows[0].status !== "ready") throw new ToolError(`Só boletos a pagar (ready) são agendados; status atual: ${rows[0].status}`);
+      return { id, data: optDate(a.data, "data") };
+    },
+    after: async (res) => stoneCall({ action: "schedule", billId: res.id, date: res.data }),
+  },
+  {
+    name: "boleto_cancelar_stone",
+    module: "finance",
+    description: "Cancela na Stone o pagamento agendado de um boleto (o boleto volta para 'a pagar'). Pagamento que ainda aguarda aprovação é recusado pelo dono no app da Stone.",
+    inputSchema: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+    run: async (tx, a, ctx) => {
+      const id = reqStr(a.id, "id");
+      const rows = await tx`select status, payment_provider from public.bills where tenant_id = ${ctx.tenantId} and id = ${id}`;
+      if (!rows.length) throw new ToolError("Boleto não encontrado");
+      if (rows[0].status !== "scheduled" || rows[0].payment_provider !== "stone") throw new ToolError("Boleto não tem pagamento agendado pela Stone");
+      return { id };
+    },
+    after: async (res) => stoneCall({ action: "cancel", billId: res.id }),
+  },
+  {
+    name: "boletos_sincronizar_stone",
+    module: "finance",
+    description: "Relê na Stone o status dos boletos agendados por ela (aprovado, pago, recusado, expirado, falhou) e atualiza o contas a pagar.",
+    inputSchema: { type: "object", properties: {} },
+    run: async (_tx, _a, ctx) => ({ tenantId: ctx.tenantId }),
+    after: async (res) => stoneCall({ action: "sync", tenantId: res.tenantId }),
+  },
+  {
     name: "fornecedores_pendentes",
     module: "finance",
     description:
@@ -881,7 +937,8 @@ const INSTRUCTIONS =
   "Datas em YYYY-MM-DD no fuso America/Sao_Paulo; valores em BRL com ponto decimal. " +
   "Ações de escrita são registradas em auditoria com a identidade do agente. " +
   "Boletos: envie com boletos_enviar; fornecedor novo só é aprovado por uma pessoa no app; " +
-  "pagamentos são apenas agendados no banco — a aprovação final é sempre do dono, no app do banco.";
+  "pagamentos são apenas agendados no banco (boleto_agendar_stone, quando a unidade tem conta Stone vinculada) — " +
+  "a aprovação final é sempre do dono, no app do banco.";
 
 async function handleRpc(ctx: Ctx, msg: any, clientProtocol: string | null) {
   const { id, method, params } = msg || {};

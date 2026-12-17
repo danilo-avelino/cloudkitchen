@@ -3479,6 +3479,27 @@ async function dbBillDelete(bill) {
   return { error };
 }
 
+// Integração Stone (edge fn stone-payments): status, consent_link, link_account,
+// unlink, schedule, cancel, sync. Sem credenciais da Stone a edge fn responde
+// 501 com reason "stone_not_configured" (status devolve configured: false).
+async function dbStonePayments(action, payload = {}) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  try {
+    const { data: { session } } = await _client.auth.getSession();
+    if (!session) return { data: null, error: new Error("Não autenticado") };
+    const res = await fetch(window.SK_CONFIG?.supabaseUrl + "/functions/v1/stone-payments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + session.access_token },
+      body: JSON.stringify({ action, ...payload }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { data: json, error: new Error(json?.error || `[${res.status}] ${res.statusText}`), reason: json?.reason || null };
+    return { data: json, error: null };
+  } catch (e) {
+    return { data: null, error: e };
+  }
+}
+
 async function dbBillFileUrl(path, expiresInSeconds = 600) {
   if (!isDbOnline() || !_client || !path) return null;
   const { data } = await _client.storage.from("bills").createSignedUrl(path, expiresInSeconds);
@@ -5013,7 +5034,7 @@ Object.assign(window, {
   dbInsertDreSubcategory, dbUpdateDreSubcategory, dbDeleteDreSubcategory,
   dbListCmvDaily, dbRevenueMonthly, dbTopConsumedItems, dbListConsumptionMovements, dbListSharedSplits,
   dbUploadEvidence, dbGetSignedUrl,
-  dbBillsList, dbBillExtract, dbBillSubmit, dbBillReview, dbBillSetStatus, dbSupplierApprovePayment, dbBillDelete, dbBillFileUrl,
+  dbBillsList, dbBillExtract, dbBillSubmit, dbBillReview, dbBillSetStatus, dbSupplierApprovePayment, dbBillDelete, dbBillFileUrl, dbStonePayments,
   dbCrmListContacts, dbCrmInsertContact, dbCrmUpdateContact, dbCrmDeleteContact,
   dbCrmGetOrCreateDefaultPipeline, dbCrmListDeals, dbCrmInsertDeal, dbCrmUpdateDeal, dbCrmDeleteDeal,
   dbCrmWhatsappStatus,
