@@ -193,7 +193,7 @@ function BonusNippon() {
               <BnKpi card={card} label="CMV · 4 semanas" value={_bnPct(r.cmv)} sub={r.level != null ? `nível ${r.level}%` : ""} vw={vw} color={r.cmv != null && r.cmv < r.start ? BN.ok : BN.crit} />
               <BnKpi card={card} label="Ponto de partida" value={`${r.start}%`} sub={data.salmon != null ? `salmão a R$ ${data.salmon.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/kg` : "sem salmão no período"} vw={vw} />
               <BnKpi card={card} label="Pontos economizados" value={String(r.points)} sub={r.points === 1 ? "ponto de CMV" : "pontos de CMV"} vw={vw} color={r.points > 0 ? BN.ok : BN.fg1} />
-              <BnKpi card={card} label="Economia" value={_bnBRL(r.economy)} sub="nas 4 semanas" vw={vw} />
+              <BnKpi card={card} label="Salmão economizado" value={`${(r.economy / (data.salmon || settings.params.salmonRef)).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} kg`} sub="nas 4 semanas" vw={vw} />
             </div>
           </div>
 
