@@ -172,6 +172,11 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
      if (item.id === "supply")       return supplyVis?.supply === true;
      return true;
    });
+  // Atalho para a TV do Bônus CMV · Nippon (rota standalone #/bonus-nippon, não é módulo):
+  // só para quem vê CMV e só na unidade que tem a operação Nippon.
+  if (has("cmv") && window.NIPPON_OP_ID && (window.MOCK?.OPERATIONS || []).some((o) => o.id === window.NIPPON_OP_ID)) {
+    allNav.push({ id: "bonus-nippon", label: "Bônus Nippon (TV)", icon: I.Trophy, hash: "/bonus-nippon" });
+  }
 
   const initials = user?.name?.split(" ").map((n) => n[0]).slice(0, 2).join("") || "?";
   const tenantName = isPureSuper
@@ -184,7 +189,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     { title: null,         ids: ["dashboard"] },
     { title: "Operação",   ids: ["requests", "stock", "production", "supply", "distribution", "recipes", "purchases", "delivery", "staff"] },
     { title: "Vendas",     ids: ["revenue", "cardapio", "crm"] },
-    { title: "Financeiro", ids: ["cmv", "finance", "boletos", "dre"] },
+    { title: "Financeiro", ids: ["cmv", "bonus-nippon", "finance", "boletos", "dre"] },
   ];
   const navById = Object.fromEntries(allNav.map((n) => [n.id, n]));
 
@@ -197,7 +202,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
         className="sk-nav"
         aria-current={active ? "page" : undefined}
         style={{ ...sb.navItem, ...(active ? sb.navItemActive : null) }}
-        onClick={() => setPage(item.id)}
+        onClick={() => item.hash ? (window.location.hash = item.hash) : setPage(item.id)}
       >
         <Ico size={16} stroke={1.6} style={{ color: active ? "var(--accent-bright)" : "var(--fg-2)", flexShrink: 0 }} />
         <span style={sb.navLabel}>{item.label}</span>

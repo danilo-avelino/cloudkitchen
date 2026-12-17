@@ -187,6 +187,18 @@ function MobileDrawer({ allowed, page, user, theme, onNavigate, onSwitchTenant, 
             );
           })}
 
+          {/* Atalho para a TV do Bônus CMV · Nippon (rota standalone, não é módulo) */}
+          {allowed.includes("cmv") && window.NIPPON_OP_ID && (window.MOCK?.OPERATIONS || []).some((o) => o.id === window.NIPPON_OP_ID) && (
+            <button onClick={() => { onClose?.(); window.location.hash = "/bonus-nippon"; }} style={{
+              display: "flex", alignItems: "center", gap: 12, width: "100%",
+              padding: "12px 10px", borderRadius: 10, border: "none",
+              background: "transparent", color: "var(--fg-1)", textAlign: "left",
+            }}>
+              <I.Trophy size={18} stroke={1.6} style={{ color: "var(--fg-2)", flexShrink: 0 }} />
+              <span style={{ flex: 1, fontSize: 15, fontWeight: 500 }}>Bônus Nippon (TV)</span>
+            </button>
+          )}
+
           {/* Trocar conta */}
           {tenants.length > 1 && (
             <>

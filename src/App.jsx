@@ -38,6 +38,8 @@ const SLUG_TO_PAGE = Object.fromEntries(Object.entries(PAGE_SLUGS).map(([id, s])
 SLUG_TO_PAGE["transformados"] = "production";
 // Rota standalone (tela cheia, sem shell): página mobile de lançamento de requisição.
 const MOBILE_SLUG = "mobile";
+// Rota standalone (tela cheia, sem shell): TV do Bônus CMV · Nippon. Exige o módulo CMV.
+const BONUS_SLUG = "bonus-nippon";
 const _hashSlug = () => window.location.hash.replace(/^#\/?/, "").split(/[/?#]/)[0].trim();
 const pageFromHash = () => { try { return SLUG_TO_PAGE[_hashSlug()] || null; } catch { return null; } };
 
@@ -120,7 +122,7 @@ export function App() {
 
   useEffect(() => {
     if (!user) return;
-    if (rawHash === MOBILE_SLUG || mobileOnly) return; // rota standalone — não força sync com a página do shell
+    if (rawHash === MOBILE_SLUG || rawHash === BONUS_SLUG || mobileOnly) return; // rota standalone — não força sync com a página do shell
     const slug = PAGE_SLUGS[page] || page;
     if (_hashSlug() !== slug) window.history.replaceState(null, "", `#/${slug}`);
   }, [page, user, rawHash, mobileOnly]);
@@ -172,6 +174,18 @@ export function App() {
       return (
         <>
           <MobileRequests user={user} onLogout={handleLogout} canOpenApp={!mobileOnly} />
+          <Toasts toasts={toasts} />
+        </>
+      );
+    }
+    window.location.hash = `/${PAGE_SLUGS[page] || "dashboard"}`;
+  }
+
+  if (rawHash === BONUS_SLUG) {
+    if (allowedPages.includes("cmv") && typeof window.BonusNippon === "function") {
+      return (
+        <>
+          <window.BonusNippon />
           <Toasts toasts={toasts} />
         </>
       );

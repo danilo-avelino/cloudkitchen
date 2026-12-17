@@ -3350,20 +3350,48 @@ async function dbListSharedSplits(tenantId, requestIds) {
   if (!isDbOnline() || !_client) return { data: {}, source: "mock", error: null };
   const ids = [...new Set((requestIds || []).filter(Boolean))];
   if (ids.length === 0) return { data: {}, source: "db", error: null };
-  const { data, error } = await _client
-    .from("kitchen_requests")
-    .select("id, splits")
-    .eq("tenant_id", tenantId)
-    .eq("is_shared", true)
-    .in("id", ids);
-  if (error) return { data: {}, source: "mock", error };
+  // Em lotes: centenas de UUIDs num único .in() estouram o tamanho da URL (400 Bad
+  // Request) e os rateios sumiam em silêncio — o compartilhado ia 100% para a operação
+  // primária nas janelas longas (aba Semanal do CMV, Bônus Nippon).
+  const CHUNK = 150;
+  const rows = [];
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const { data, error } = await _client
+      .from("kitchen_requests")
+      .select("id, splits")
+      .eq("tenant_id", tenantId)
+      .eq("is_shared", true)
+      .in("id", ids.slice(i, i + CHUNK));
+    if (error) return { data: {}, source: "mock", error };
+    rows.push(...(data || []));
+  }
   const map = {};
-  for (const r of data || []) {
+  for (const r of rows) {
     if (Array.isArray(r.splits) && r.splits.length > 0) {
       map[r.id] = r.splits.map((s) => ({ op: s.op, pct: Number(s.pct) || 0 }));
     }
   }
   return { data: map, source: "db", error: null };
+}
+
+// Linhas de SALMÃO requisitadas e entregues (kg + custo) num intervalo de delivered_at.
+// Alimenta o preço médio do salmão do Bônus CMV · Nippon (preço = Σcusto ÷ Σkg).
+async function dbListSalmonRequested(tenantId, fromIso, toIso) {
+  if (!isDbOnline() || !_client) return { data: [], source: "mock", error: null };
+  const { data, error } = await _client
+    .from("kitchen_request_items")
+    .select("qty, line_cost, stock_item:stock_items!inner(name), request:kitchen_requests!inner(tenant_id, status, delivered_at)")
+    .eq("stock_item.name", "SALMÃO")
+    .eq("request.tenant_id", tenantId)
+    .eq("request.status", "delivered")
+    .gte("request.delivered_at", fromIso)
+    .lt("request.delivered_at", toIso)
+    .limit(1000);
+  if (error) return { data: [], source: "mock", error };
+  return {
+    data: (data || []).map((r) => ({ qty: Number(r.qty) || 0, cost: Number(r.line_cost) || 0, at: r.request?.delivered_at })),
+    source: "db", error: null,
+  };
 }
 
 // =====================================================================
@@ -5032,7 +5060,7 @@ Object.assign(window, {
   dbListClosedPeriods, dbClosePeriod, dbReopenPeriod,
   dbInsertDreCategory, dbUpdateDreCategory, dbDeleteDreCategory,
   dbInsertDreSubcategory, dbUpdateDreSubcategory, dbDeleteDreSubcategory,
-  dbListCmvDaily, dbRevenueMonthly, dbTopConsumedItems, dbListConsumptionMovements, dbListSharedSplits,
+  dbListCmvDaily, dbRevenueMonthly, dbTopConsumedItems, dbListConsumptionMovements, dbListSharedSplits, dbListSalmonRequested,
   dbUploadEvidence, dbGetSignedUrl,
   dbBillsList, dbBillExtract, dbBillSubmit, dbBillReview, dbBillSetStatus, dbSupplierApprovePayment, dbBillDelete, dbBillFileUrl, dbStonePayments,
   dbCrmListContacts, dbCrmInsertContact, dbCrmUpdateContact, dbCrmDeleteContact,
