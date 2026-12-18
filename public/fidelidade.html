@@ -34,6 +34,7 @@
   .prize { background: #fff; border: 2px solid var(--gold); border-radius: 20px; padding: 20px; text-align: center; margin-bottom: 18px; }
   .prize h2 { margin: 0 0 4px; font-size: 18px; }
   .code { font: 700 46px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .14em; margin: 10px 0 8px .14em; }
+  .notice { margin: 10px 0 14px; padding: 10px 12px; border-radius: 12px; background: #fff0ce; font-weight: 600; }
   .small { font-size: 14px; color: var(--muted); }
   form { display: flex; flex-direction: column; gap: 14px; }
   .field span { display: block; font-size: 14.5px; font-weight: 600; margin-bottom: 6px; }
@@ -74,10 +75,8 @@
   // Monta elementos com textContent: nada vindo do servidor vira HTML.
   function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
   function show() { app.replaceChildren.apply(app, Array.prototype.slice.call(arguments).filter(Boolean)); }
-  function date(iso, time) {
-    var o = { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "America/Fortaleza" };
-    if (time) { delete o.year; o.hour = "2-digit"; o.minute = "2-digit"; }
-    return new Date(iso).toLocaleString("pt-BR", o).replace(",", " às");
+  function date(iso) {
+    return new Date(iso).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "America/Fortaleza" });
   }
   function message(title, text, retry) {
     var b = null;
@@ -106,12 +105,20 @@
     return c;
   }
 
+  // Prêmio recém-ganho: só vale a partir do dia seguinte. Devolve o aviso ou null.
+  function waitNotice(r) {
+    if (!r || new Date(r.usable_from) <= new Date()) return null;
+    var tomorrow = date(Date.now() + 864e5) === date(r.usable_from);
+    return "A partir de " + (tomorrow ? "amanhã, " : "") + date(r.usable_from).slice(0, 5) + ", você poderá resgatar seu prêmio.";
+  }
+
   function prizeView(r) {
-    var b = el("section", "prize"), waiting = new Date(r.usable_from) > new Date();
+    var b = el("section", "prize"), wait = waitNotice(r);
     b.append(el("h2", "", "Seu prêmio: " + r.label));
+    if (wait) b.append(el("p", "notice", wait));
     if (r.code) b.append(el("p", "small", "Diga este código no caixa:"), el("p", "code", r.code));
     else b.append(el("p", "", "Para usar, informe seu nome e telefone no caixa."));
-    b.append(el("p", "small", (waiting ? "Vale a partir de " + date(r.usable_from, true) + ", até " : "Vale até ") + date(r.expires_at) + "."));
+    b.append(el("p", "small", "Vale até " + date(r.expires_at) + "."));
     return b;
   }
 
@@ -120,7 +127,7 @@
     reward_pending: "Você tem um prêmio para usar", tap_used: "Este toque já foi usado", tap_expired: "Este link venceu", card: "Seu cartão"
   };
   var TEXTS = {
-    marked: "Obrigado pela visita.", reward_earned: "Guarde o código para a próxima visita.", too_soon: "Volte em outro momento para marcar mais um.",
+    marked: "Obrigado pela visita.", reward_earned: "Parabéns! Você ganhou um prêmio.", too_soon: "Volte em outro momento para marcar mais um.",
     reward_pending: "Use o prêmio para começar um cartão novo.", tap_used: "Para marcar ponto, encoste o celular na plaquinha de novo.",
     tap_expired: "Para marcar ponto, encoste o celular na plaquinha de novo.", card: "Para marcar ponto, encoste o celular na plaquinha do caixa."
   };
@@ -137,7 +144,7 @@
     history.replaceState(null, "", location.pathname); tap = null;
     var title = TITLES[out.status] || TITLES.card;
     if (card.first_name && (out.status === "marked" || out.status === "card")) title = card.first_name + ", " + title.charAt(0).toLowerCase() + title.slice(1);
-    show(el("h1", "", title), el("p", "lead", TEXTS[out.status] || ""),
+    show(el("h1", "", title), el("p", "lead", out.status === "reward_pending" && waitNotice(card.reward) ? "Ele já está garantido." : TEXTS[out.status] || ""),
       card.reward && prizeView(card.reward), cardView(card, out.status === "marked" || out.status === "reward_earned"));
   }
 
