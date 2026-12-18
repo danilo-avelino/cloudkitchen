@@ -121,7 +121,7 @@ function LoyaltyRedeem({ data }) {
         options={[{ id: "code", label: "Código" }, { id: "phone", label: "Telefone" }]} />
       <form onSubmit={(e) => { e.preventDefault(); lookup(); }} style={{ display: "flex", gap: 8, marginTop: 12 }}>
         <input className="input" autoFocus autoComplete="off" aria-label={mode === "code" ? "Código do prêmio" : "Telefone do cliente"}
-          value={value} placeholder={mode === "code" ? "K7M4" : "(85) 99999-9999"} inputMode={mode === "code" ? "text" : "tel"}
+          value={value} placeholder={mode === "code" ? "K7M4" : "(86) 99999-9999"} inputMode={mode === "code" ? "text" : "tel"}
           onChange={(e) => { setRes(null); setErr(null); setValue(mode === "code" ? e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4) : e.target.value.slice(0, 20)); }}
           style={{ flex: 1, minWidth: 0, height: 52, fontSize: mode === "code" ? 24 : 18, fontWeight: 600, letterSpacing: mode === "code" ? "0.16em" : 0 }} />
         <button type="submit" className="btn" data-variant="primary" disabled={busy || !ready} aria-busy={busy} style={{ height: 52, padding: "0 20px" }}>
@@ -232,8 +232,8 @@ function Fidelidade() {
 
       {tab === "customers" && (
         <CkTableCard title="Clientes" right={<CkSearch value={q} onChange={setQ} placeholder="Buscar nome ou telefone" />}
-          cols={`minmax(180px, 1.6fr) 150px 150px 150px 120px${data.isAdmin ? " 90px" : ""}`} minWidth={860}
-          head={[{ label: "Cliente" }, { label: "Telefone" }, { label: "Cartão" }, { label: "Último movimento" }, { label: "Promoções" }, data.isAdmin && { label: "", align: "right" }].filter(Boolean)}
+          cols={`minmax(180px, 1.6fr) 150px 150px 150px${data.isAdmin ? " 90px" : ""}`} minWidth={740}
+          head={[{ label: "Cliente" }, { label: "Telefone" }, { label: "Cartão" }, { label: "Último movimento" }, data.isAdmin && { label: "", align: "right" }].filter(Boolean)}
           empty={q ? `Nada encontrado para “${q}”.` : "Nenhum cliente cadastrado ainda."}
           rows={customers.map((c) => ({
             key: c.id,
@@ -242,7 +242,6 @@ function Fidelidade() {
               <span className="tnum">{_loyPhone(c.phone)}</span>,
               data.openByCustomer.has(c.id) ? <CkPill tone="accent" dot>Prêmio em aberto</CkPill> : <span className="tnum">{c.points} de {data.program.visits_required}</span>,
               <span className="tnum">{_loyDateTime(c.last_point_at)}</span>,
-              c.marketing_opt_in ? "Aceita" : "Não",
               data.isAdmin && <button className="btn" data-size="sm" onClick={() => setDel(c)}>Excluir</button>,
             ].filter((x) => x !== false),
           }))} />

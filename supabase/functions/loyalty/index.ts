@@ -3,7 +3,8 @@
 // POST { action, ... }   (verify_jwt = false: a autenticação é feita aqui)
 //   Cliente (public/fidelidade.html) — prova de presença é o toque na plaquinha:
 //     tap   { t, u?, c?, m?, device? }                          → marca o ponto ou pede cadastro
-//     join  { t, u?, c?, m?, name, phone, consent, marketing }  → cadastra, marca o ponto e devolve `device`
+//     join  { t, u?, c?, m?, phone, name?, consent? }           → entra pelo telefone e marca o ponto; telefone
+//                                                                 novo sem `name` → need_name. Devolve `device`
 //     card  { device }                                          → só mostra o cartão
 //   Caixa (JWT do usuário, módulo 'loyalty'):
 //     lookup { programId, code? | phone? }                      → confere o prêmio e o nome do cliente
@@ -91,13 +92,13 @@ async function handle(req: Request, b: Record<string, unknown>) {
     }
     case "join": {
       const name = String(b.name ?? "").trim().replace(/\s+/g, " ");
-      if (name.length < 2 || name.length > 80) throw new HttpError(400, "Informe seu nome.");
+      if (name && (name.length < 2 || name.length > 80)) throw new HttpError(400, "Informe seu nome.");
       const phone = parsePhone(b.phone);
-      if (b.consent !== true) throw new HttpError(400, "É preciso aceitar o uso dos dados para participar.");
+      if (name && b.consent !== true) throw new HttpError(400, "É preciso aceitar o uso dos dados para participar.");
       const { tag, counter } = await verifyTag(b);
       const fresh = Array.from(crypto.getRandomValues(new Uint8Array(32)), (x) => x.toString(16).padStart(2, "0")).join("");
       const out = await rpc("loyalty_join", {
-        p_tag: tag, p_counter: counter, p_name: name, p_phone: phone,
+        p_tag: tag, p_counter: counter, p_name: name || null, p_phone: phone,
         p_marketing: b.marketing === true, p_device_hash: await sha256(fresh),
       });
       return out.card ? { ...out, device: fresh } : out;

@@ -5,16 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="robots" content="noindex" />
 <meta name="referrer" content="no-referrer" />
-<meta name="theme-color" content="#1f4d36" />
+<meta name="theme-color" content="#fff8e9" />
 <title>Cartão Fidelidade</title>
 <!-- Página pública do Cartão Fidelidade, aberta pelo toque na plaquinha NFC.
      Fala só com a edge function `loyalty`; o link traz t (plaquinha) e, nas tags
      NTAG 424 DNA, u/c/m (UID, contador e assinatura do toque). -->
 <style>
-  :root { --green: #1f4d36; --green-2: #2c6a4b; --cream: #f6f1e7; --ink: #1d2a23; --muted: #5d6b63; --line: #ddd5c5; --gold: #e2a83b; --crit: #a8321f; }
+  :root { --green: #386935; --cream: #fff8e9; --ink: #1d2a23; --muted: #5d6b63; --line: #ddd5c5; --gold: #f3a642; --crit: #a8321f; }
   * { box-sizing: border-box; }
   body { margin: 0; min-height: 100vh; background: var(--cream); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   main { max-width: 440px; margin: 0 auto; padding: 24px 18px calc(32px + env(safe-area-inset-bottom)); }
+  .logo { display: block; width: 136px; height: auto; margin: 22px auto 4px; }
   h1 { margin: 0 0 6px; font-size: 25px; line-height: 1.2; letter-spacing: -0.02em; }
   p { margin: 0; }
   .lead { color: var(--muted); margin-bottom: 20px; }
@@ -41,12 +42,15 @@
   .check input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--green); }
   button { height: 54px; border: 0; border-radius: 14px; background: var(--green); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
   button:disabled { opacity: .6; cursor: default; }
+  button.link { width: 100%; margin-top: 10px; background: none; color: var(--green); }
   :focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
   .err { color: var(--crit); font-size: 14.5px; font-weight: 600; }
   .err:empty { display: none; }
 </style>
 </head>
 <body>
+<!-- Logo vetorial do manual da marca. Com mais de uma empresa, passa a vir do programa. -->
+<img class="logo" src="terra-querida.svg" alt="Terra Querida, culinária piauiense" width="113" height="118" />
 <main id="app" aria-live="polite"><p class="lead">Carregando…</p></main>
 <script>
 (function () {
@@ -149,30 +153,52 @@
     return { node: l, input: i };
   }
 
-  function joinView(card) {
+  // Formulário com trava de duplo clique. validate() devolve o erro; data() vai para a ação join.
+  function formView(title, lead, nodes, label, validate, data, onOut) {
     var f = document.createElement("form"); f.noValidate = true;
-    var name = field("Seu nome", { type: "text", autocomplete: "name", maxlength: 80 });
-    var phone = field("Celular com DDD", { type: "tel", autocomplete: "tel-national", inputmode: "tel", maxlength: 20, placeholder: "(85) 99999-9999" });
-    var consent = check("Aceito que o " + card.program + " guarde meu nome, telefone e visitas para o cartão fidelidade. Posso pedir a exclusão no restaurante.");
-    var mkt = check("Quero receber novidades e promoções (opcional).");
     var err = el("p", "err"); err.setAttribute("role", "alert");
-    var btn = el("button", "", "Marcar meu ponto"); btn.type = "submit";
-    f.append(name.node, phone.node, consent.node, mkt.node, err, btn);
+    var btn = el("button", "", label); btn.type = "submit";
+    f.append.apply(f, nodes.concat([err, btn]));
     f.onsubmit = function (e) {
       e.preventDefault();
       if (btn.disabled) return;
-      var digits = phone.input.value.replace(/\D/g, "");
-      err.textContent = name.input.value.trim().length < 2 ? "Informe seu nome."
-        : digits.length < 10 ? "Informe o celular com DDD."
-        : !consent.input.checked ? "É preciso aceitar o uso dos dados para participar." : "";
+      err.textContent = validate();
       if (err.textContent) return;
       btn.disabled = true; btn.textContent = "Carregando…";
-      call("join", Object.assign({ name: name.input.value, phone: digits, consent: true, marketing: mkt.input.checked }, tap))
-        .then(function (out) { if (out.device) setDevice(out.device); render(out); })
-        .catch(function (ex) { err.textContent = ex.message; btn.disabled = false; btn.textContent = "Marcar meu ponto"; });
+      call("join", Object.assign(data(), tap))
+        .then(function (out) { if (out.device) setDevice(out.device); onOut(out); })
+        .catch(function (ex) { err.textContent = ex.message; btn.disabled = false; btn.textContent = label; });
     };
-    show(el("h1", "", "Cartão Fidelidade " + card.program),
-      el("p", "lead", card.required + " visitas valem " + card.reward_label + ". Já tem cartão? Use o mesmo telefone."), f);
+    show(el("h1", "", title), el("p", "lead", lead), f);
+  }
+
+  // 1º passo: só o telefone. Quem já tem cartão marca o ponto aqui mesmo.
+  function joinView(card) {
+    var phone = field("Celular com DDD", { type: "tel", autocomplete: "tel-national", inputmode: "tel", maxlength: 20, placeholder: "(86) 99999-9999" });
+    var digits = function () { return phone.input.value.replace(/\D/g, ""); };
+    formView("Cartão Fidelidade", card.required + " visitas valem " + card.reward_label + ". Informe seu celular para marcar o ponto.",
+      [phone.node], "Continuar",
+      function () { return digits().length < 10 ? "Informe o celular com DDD." : ""; },
+      function () { return { phone: digits() }; },
+      function (out) { if (out.status === "need_name") nameView(card, digits()); else render(out); });
+  }
+
+  // 2º passo: só para telefone ainda sem cadastro.
+  function nameView(card, digits) {
+    var name = field("Seu nome", { type: "text", autocomplete: "name", maxlength: 80 });
+    var consent = check("Aceito que o " + card.program + " guarde meu nome, telefone e visitas para o cartão fidelidade. Posso pedir a exclusão no restaurante.");
+    var shown = digits.replace(/^(\d{2})(\d{4,5})(\d{4})$/, "($1) $2-$3");
+    var back = el("button", "link", "Corrigir o celular"); back.type = "button";
+    back.onclick = function () { joinView(card); };
+    formView("Crie seu cartão", "É seu primeiro ponto com o celular " + shown + ".",
+      [name.node, consent.node], "Marcar meu ponto",
+      function () {
+        return name.input.value.trim().length < 2 ? "Informe seu nome."
+          : !consent.input.checked ? "É preciso aceitar o uso dos dados para participar." : "";
+      },
+      function () { return { name: name.input.value, phone: digits, consent: true }; }, render);
+    app.append(back);
+    name.input.focus();
   }
 
   function start() {

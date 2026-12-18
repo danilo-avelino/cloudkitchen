@@ -3748,7 +3748,7 @@ async function dbLoyaltyLoad(tenantId) {
     const since = new Date(Date.now() - 30 * 86400000).toISOString();
     const [prog, customers, rewards, tags, visits, members] = await Promise.all([
       _client.from("loyalty_programs").select("id, name, active, visits_required, reward_label").eq("tenant_id", tenantId).maybeSingle(),
-      all("loyalty_customers", "id, name, phone, points, last_point_at, marketing_opt_in, created_at"),
+      all("loyalty_customers", "id, name, phone, points, last_point_at, created_at"),
       all("loyalty_rewards", "id, customer_id, label, status, usable_from, expires_at, redeemed_at, redeemed_by, created_at"),
       all("loyalty_tags", "id, label, mode, active, created_at"),
       _client.from("loyalty_visits").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId).gte("created_at", since),
