@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="robots" content="noindex" />
+<meta name="referrer" content="no-referrer" />
+<meta name="theme-color" content="#1f4d36" />
+<title>Cartão Fidelidade</title>
+<!-- Página pública do Cartão Fidelidade, aberta pelo toque na plaquinha NFC.
+     Fala só com a edge function `loyalty`; o link traz t (plaquinha) e, nas tags
+     NTAG 424 DNA, u/c/m (UID, contador e assinatura do toque). -->
+<style>
+  :root { --green: #1f4d36; --green-2: #2c6a4b; --cream: #f6f1e7; --ink: #1d2a23; --muted: #5d6b63; --line: #ddd5c5; --gold: #e2a83b; --crit: #a8321f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--cream); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 440px; margin: 0 auto; padding: 24px 18px calc(32px + env(safe-area-inset-bottom)); }
+  h1 { margin: 0 0 6px; font-size: 25px; line-height: 1.2; letter-spacing: -0.02em; }
+  p { margin: 0; }
+  .lead { color: var(--muted); margin-bottom: 20px; }
+  .card { background: var(--green); color: #fff; border-radius: 20px; padding: 20px; margin-bottom: 18px; }
+  .card-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 18px; }
+  .card-name { font-size: 19px; font-weight: 700; }
+  .count { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .stamps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 18px; }
+  .stamp { aspect-ratio: 1; border-radius: 50%; background: rgba(255,255,255,.13); display: grid; place-items: center; }
+  .stamp.on { background: #fff; color: var(--green); }
+  .stamp.new { background: var(--gold); color: var(--ink); animation: pop .45s ease-out; }
+  .stamp svg { width: 46%; height: 46%; }
+  @keyframes pop { from { transform: scale(.5); } 60% { transform: scale(1.12); } to { transform: scale(1); } }
+  @media (prefers-reduced-motion: reduce) { .stamp.new { animation: none; } }
+  .card-foot { font-size: 14.5px; color: #dfe9e3; }
+  .prize { background: #fff; border: 2px solid var(--gold); border-radius: 20px; padding: 20px; text-align: center; margin-bottom: 18px; }
+  .prize h2 { margin: 0 0 4px; font-size: 18px; }
+  .code { font: 700 46px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .14em; margin: 10px 0 8px .14em; }
+  .small { font-size: 14px; color: var(--muted); }
+  form { display: flex; flex-direction: column; gap: 14px; }
+  .field span { display: block; font-size: 14.5px; font-weight: 600; margin-bottom: 6px; }
+  input[type=text], input[type=tel] { width: 100%; height: 50px; padding: 0 14px; border: 1px solid #b9b09d; border-radius: 12px; background: #fff; color: var(--ink); font: inherit; }
+  .check { display: flex; gap: 10px; align-items: flex-start; font-size: 14.5px; }
+  .check input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--green); }
+  button { height: 54px; border: 0; border-radius: 14px; background: var(--green); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  :focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+  .err { color: var(--crit); font-size: 14.5px; font-weight: 600; }
+  .err:empty { display: none; }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"><p class="lead">Carregando…</p></main>
+<script>
+(function () {
+  var API = "https://dnvrerivultswuirxnns.supabase.co/functions/v1/loyalty";
+  var KEY = "loyalty.device";
+  var app = document.getElementById("app");
+  var q = new URLSearchParams(location.search);
+  var tap = q.get("t") ? { t: q.get("t"), u: q.get("u"), c: q.get("c"), m: q.get("m") } : null;
+
+  function getDevice() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
+  function setDevice(v) { try { localStorage.setItem(KEY, v); } catch (e) {} }
+
+  function call(action, data) {
+    return fetch(API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ action: action }, data)) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error(j.error || "Não deu certo. Tente de novo.");
+        return j;
+      }); }, function () { throw new Error("Sem conexão. Confira a internet e tente de novo."); });
+  }
+
+  // Monta elementos com textContent: nada vindo do servidor vira HTML.
+  function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+  function show() { app.replaceChildren.apply(app, Array.prototype.slice.call(arguments).filter(Boolean)); }
+  function date(iso, time) {
+    var o = { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "America/Fortaleza" };
+    if (time) { delete o.year; o.hour = "2-digit"; o.minute = "2-digit"; }
+    return new Date(iso).toLocaleString("pt-BR", o).replace(",", " às");
+  }
+  function message(title, text, retry) {
+    var b = null;
+    if (retry) { b = el("button", "", "Tentar de novo"); b.style.width = "100%"; b.onclick = function () { b.disabled = true; b.textContent = "Carregando…"; start(); }; }
+    show(el("h1", "", title), el("p", "lead", text), b);
+  }
+
+  function stamps(card, isNew) {
+    var box = el("div", "stamps");
+    box.setAttribute("role", "img");
+    box.setAttribute("aria-label", card.points + " de " + card.required + " visitas");
+    for (var i = 1; i <= card.required; i++) {
+      var s = el("div", "stamp" + (i <= card.points ? (isNew && i === card.points ? " new" : " on") : ""));
+      if (i <= card.points) s.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4.5 4.5L19 7"/></svg>';
+      box.appendChild(s);
+    }
+    return box;
+  }
+
+  function cardView(card, isNew) {
+    var c = el("section", "card"), top = el("div", "card-top"), left = card.required - card.points;
+    top.append(el("span", "card-name", card.program), el("span", "count", card.points + "/" + card.required));
+    c.append(top, stamps(card, isNew), el("p", "card-foot", left > 0
+      ? (left === 1 ? "Falta 1 visita" : "Faltam " + left + " visitas") + " para ganhar " + card.reward_label + "."
+      : "Cartão completo!"));
+    return c;
+  }
+
+  function prizeView(r) {
+    var b = el("section", "prize"), waiting = new Date(r.usable_from) > new Date();
+    b.append(el("h2", "", "Seu prêmio: " + r.label));
+    if (r.code) b.append(el("p", "small", "Diga este código no caixa:"), el("p", "code", r.code));
+    else b.append(el("p", "", "Para usar, informe seu nome e telefone no caixa."));
+    b.append(el("p", "small", (waiting ? "Vale a partir de " + date(r.usable_from, true) + ", até " : "Vale até ") + date(r.expires_at) + "."));
+    return b;
+  }
+
+  var TITLES = {
+    marked: "Ponto marcado!", reward_earned: "Você completou o cartão!", too_soon: "Seu ponto desta visita já está garantido",
+    reward_pending: "Você tem um prêmio para usar", tap_used: "Este toque já foi usado", tap_expired: "Este link venceu", card: "Seu cartão"
+  };
+  var TEXTS = {
+    marked: "Obrigado pela visita.", reward_earned: "Guarde o código para a próxima visita.", too_soon: "Volte em outro momento para marcar mais um.",
+    reward_pending: "Use o prêmio para começar um cartão novo.", tap_used: "Para marcar ponto, encoste o celular na plaquinha de novo.",
+    tap_expired: "Para marcar ponto, encoste o celular na plaquinha de novo.", card: "Para marcar ponto, encoste o celular na plaquinha do caixa."
+  };
+
+  function render(out) {
+    var card = out.card;
+    if (card) document.title = "Cartão Fidelidade · " + card.program;
+    if (out.status === "need_join") return joinView(card);
+    if (out.status === "inactive") return message("Cartão indisponível", "Esta plaquinha não está ativa. Fale com o atendente.");
+    if (out.status === "busy") return message("Muitos cadastros agora", "Aguarde alguns minutos e encoste o celular de novo.");
+    if (out.status === "unknown") return message("Cartão Fidelidade", "Encoste o celular na plaquinha do caixa para ver seu cartão e marcar ponto.");
+    if (!card || card.points == null) return message(TITLES[out.status] || "Cartão Fidelidade", TEXTS[out.status] || "Encoste o celular na plaquinha de novo.");
+    // Tira o toque da URL: recarregar a página só mostra o cartão.
+    history.replaceState(null, "", location.pathname); tap = null;
+    var title = TITLES[out.status] || TITLES.card;
+    if (card.first_name && (out.status === "marked" || out.status === "card")) title = card.first_name + ", " + title.charAt(0).toLowerCase() + title.slice(1);
+    show(el("h1", "", title), el("p", "lead", TEXTS[out.status] || ""),
+      card.reward && prizeView(card.reward), cardView(card, out.status === "marked" || out.status === "reward_earned"));
+  }
+
+  function field(label, attrs) {
+    var l = el("label", "field"), i = document.createElement("input");
+    Object.keys(attrs).forEach(function (k) { i.setAttribute(k, attrs[k]); });
+    l.append(el("span", "", label), i);
+    return { node: l, input: i };
+  }
+  function check(text) {
+    var l = el("label", "check"), i = document.createElement("input"); i.type = "checkbox";
+    l.append(i, el("span", "", text));
+    return { node: l, input: i };
+  }
+
+  function joinView(card) {
+    var f = document.createElement("form"); f.noValidate = true;
+    var name = field("Seu nome", { type: "text", autocomplete: "name", maxlength: 80 });
+    var phone = field("Celular com DDD", { type: "tel", autocomplete: "tel-national", inputmode: "tel", maxlength: 20, placeholder: "(85) 99999-9999" });
+    var consent = check("Aceito que o " + card.program + " guarde meu nome, telefone e visitas para o cartão fidelidade. Posso pedir a exclusão no restaurante.");
+    var mkt = check("Quero receber novidades e promoções (opcional).");
+    var err = el("p", "err"); err.setAttribute("role", "alert");
+    var btn = el("button", "", "Marcar meu ponto"); btn.type = "submit";
+    f.append(name.node, phone.node, consent.node, mkt.node, err, btn);
+    f.onsubmit = function (e) {
+      e.preventDefault();
+      if (btn.disabled) return;
+      var digits = phone.input.value.replace(/\D/g, "");
+      err.textContent = name.input.value.trim().length < 2 ? "Informe seu nome."
+        : digits.length < 10 ? "Informe o celular com DDD."
+        : !consent.input.checked ? "É preciso aceitar o uso dos dados para participar." : "";
+      if (err.textContent) return;
+      btn.disabled = true; btn.textContent = "Carregando…";
+      call("join", Object.assign({ name: name.input.value, phone: digits, consent: true, marketing: mkt.input.checked }, tap))
+        .then(function (out) { if (out.device) setDevice(out.device); render(out); })
+        .catch(function (ex) { err.textContent = ex.message; btn.disabled = false; btn.textContent = "Marcar meu ponto"; });
+    };
+    show(el("h1", "", "Cartão Fidelidade " + card.program),
+      el("p", "lead", card.required + " visitas valem " + card.reward_label + ". Já tem cartão? Use o mesmo telefone."), f);
+  }
+
+  function start() {
+    var device = getDevice();
+    (tap ? call("tap", Object.assign({ device: device }, tap)) : call("card", { device: device }))
+      .then(render).catch(function (e) { message("Não deu certo", e.message, true); });
+  }
+  start();
+})();
+</script>
+</body>
+</html>

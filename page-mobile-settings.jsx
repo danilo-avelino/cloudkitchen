@@ -8,7 +8,7 @@ const _stRoleToDb = { "Super Admin": "owner", "Gestor de marca": "manager", "Ope
 const _ST_MODULES = [
   { id: "dashboard", label: "Dashboard" }, { id: "stock", label: "Estoque" }, { id: "production", label: "Produção" },
   { id: "supply", label: "Cadeia de suprimentos" }, { id: "distribution", label: "Central" }, { id: "recipes", label: "Fichas técnicas" },
-  { id: "revenue", label: "Faturamento" }, { id: "crm", label: "CRM" }, { id: "requests", label: "Requisições" },
+  { id: "revenue", label: "Faturamento" }, { id: "crm", label: "CRM" }, { id: "loyalty", label: "Cartão Fidelidade" }, { id: "requests", label: "Requisições" },
   { id: "purchases", label: "Compras" }, { id: "cmv", label: "CMV & margem" }, { id: "finance", label: "Financeiro" },
   { id: "boletos", label: "Boletos" }, { id: "dre", label: "DRE & Fechamento" }, { id: "settings", label: "Configurações" },
 ];
@@ -381,7 +381,7 @@ function UserFormSheet({ initial, ops, onClose, onSave }) {
 
       <MSectionLabel>Módulos ({modules.length})</MSectionLabel>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
-        {_ST_MODULES.map((m) => {
+        {_ST_MODULES.filter((m) => m.id !== "loyalty" || window.loyaltyEnabled?.(window.getStoredSession?.()?.tenantId)).map((m) => {
           const on = modules.includes(m.id);
           return (
             <button key={m.id} onClick={() => toggleMod(m.id)} style={{

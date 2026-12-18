@@ -4,8 +4,11 @@
 // Catálogo único de módulos do app — espelha src/App.jsx e page-settings.jsx
 // "saas" é exclusivo do superadmin (gestão multi-tenant da plataforma).
 // "transformed" deixou de ser módulo próprio em 2026-07-12 — virou abas do módulo Produção.
-const APP_MODULES = ["dashboard","requests","stock","production","supply","distribution","recipes","revenue","delivery","cardapio","crm","staff","purchases","cmv","finance","boletos","dre","settings"];
+const APP_MODULES = ["dashboard","requests","stock","production","supply","distribution","recipes","revenue","delivery","cardapio","crm","loyalty","staff","purchases","cmv","finance","boletos","dre","settings"];
 const SUPERADMIN_MODULES = ["saas"];
+// Cartão Fidelidade: por enquanto só na unidade Terra Querida - Dom Severino.
+const LOYALTY_TENANT_IDS = ["2898f7ca-4df4-4bae-87aa-1b20893ba07d"];
+const loyaltyEnabled = (tenantId) => LOYALTY_TENANT_IDS.includes(tenantId);
 
 // Preset padrão por role do banco quando o membro não tem `modules` customizado
 // (espelhado em app.role_default_modules no banco e ROLE_MODULE_PRESETS em page-settings.jsx)
@@ -40,11 +43,13 @@ function getAllowedModules(user) {
   } else {
     mods = ROLE_DEFAULT_MODULES[dbRole] || ["dashboard"];
   }
+  if (!loyaltyEnabled(user.tenantId)) mods = mods.filter((m) => m !== "loyalty");
   // Superadmin que também é membro de um tenant: módulos do tenant + plataforma.
   return isSuper ? [...mods, ...SUPERADMIN_MODULES] : mods;
 }
 
 window.getAllowedModules = getAllowedModules;
+window.loyaltyEnabled = loyaltyEnabled;
 window.APP_MODULES = APP_MODULES;
 window.ROLE_DEFAULT_MODULES = ROLE_DEFAULT_MODULES;
 
@@ -157,6 +162,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     { id: "delivery",   label: "Logística",       icon: I.Clock },
     { id: "cardapio",   label: "Análise de Cardápio", icon: I.Recipe },
     { id: "crm",        label: "CRM",             icon: I.WhatsApp },
+    { id: "loyalty",    label: "Cartão Fidelidade", icon: I.Star },
     { id: "staff",      label: "Escala",          icon: I.User },
     { id: "purchases",  label: "Compras",         icon: I.ShoppingList },
     { id: "cmv",        label: "CMV & margem",    icon: I.CMV },
@@ -188,7 +194,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
   const NAV_GROUPS = [
     { title: null,         ids: ["dashboard"] },
     { title: "Operação",   ids: ["requests", "stock", "production", "supply", "distribution", "recipes", "purchases", "delivery", "staff"] },
-    { title: "Vendas",     ids: ["revenue", "cardapio", "crm"] },
+    { title: "Vendas",     ids: ["revenue", "cardapio", "crm", "loyalty"] },
     { title: "Financeiro", ids: ["cmv", "bonus-nippon", "finance", "boletos", "dre"] },
   ];
   const navById = Object.fromEntries(allNav.map((n) => [n.id, n]));
@@ -348,6 +354,7 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
     delivery: "Logística",
     cardapio: "Análise de Cardápio",
     crm: "CRM",
+    loyalty: "Cartão Fidelidade",
     staff: "Escala",
     requests: "Requisições",
     purchases: "Compras",

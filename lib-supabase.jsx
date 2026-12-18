@@ -3728,6 +3728,73 @@ function useSession() {
 }
 
 // =====================================================================
+// Cartão Fidelidade (módulo 'loyalty'). Leitura pela RLS; pontos e resgate só
+// pela edge fn `loyalty`. O código do prêmio não é legível por aqui.
+// =====================================================================
+async function dbLoyaltyLoad(tenantId) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  // Pagina com .range() — PostgREST corta em 1000.
+  const all = async (table, cols) => {
+    const PAGE = 1000, out = [];
+    for (let off = 0; ; off += PAGE) {
+      const { data, error } = await _client.from(table).select(cols).eq("tenant_id", tenantId)
+        .order("created_at", { ascending: false }).order("id", { ascending: true }).range(off, off + PAGE - 1);
+      if (error) throw error;
+      out.push(...data);
+      if (data.length < PAGE) return out;
+    }
+  };
+  try {
+    const since = new Date(Date.now() - 30 * 86400000).toISOString();
+    const [prog, customers, rewards, tags, visits, members] = await Promise.all([
+      _client.from("loyalty_programs").select("id, name, active, visits_required, reward_label").eq("tenant_id", tenantId).maybeSingle(),
+      all("loyalty_customers", "id, name, phone, points, last_point_at, marketing_opt_in, created_at"),
+      all("loyalty_rewards", "id, customer_id, label, status, usable_from, expires_at, redeemed_at, redeemed_by, created_at"),
+      all("loyalty_tags", "id, label, mode, active, created_at"),
+      _client.from("loyalty_visits").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId).gte("created_at", since),
+      _client.rpc("list_tenant_members", { p_tenant: tenantId }), // sem permissão → a baixa aparece sem o nome
+    ]);
+    if (prog.error) throw prog.error;
+    if (visits.error) throw visits.error;
+    const staff = Object.fromEntries((members.data || []).map((m) => [m.user_id, m.full_name || m.email]));
+    return { data: { program: prog.data, customers, rewards, tags, visits30: visits.count || 0, staff }, error: null };
+  } catch (e) {
+    return { data: null, error: e };
+  }
+}
+
+// lookup { programId, code | phone } · redeem { programId, rewardId }
+async function dbLoyaltyCall(action, payload) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  try {
+    const { data: { session } } = await _client.auth.getSession();
+    if (!session) return { data: null, error: new Error("Não autenticado") };
+    const res = await fetch(window.SK_CONFIG?.supabaseUrl + "/functions/v1/loyalty", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + session.access_token },
+      body: JSON.stringify({ action, ...payload }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { data: null, error: new Error(json?.error || `[${res.status}] ${res.statusText}`) };
+    return { data: json, error: null };
+  } catch (e) {
+    return { data: null, error: e };
+  }
+}
+
+async function dbLoyaltySetTagActive(id, active) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const { error } = await _client.from("loyalty_tags").update({ active }).eq("id", id);
+  return { error };
+}
+
+async function dbLoyaltyDeleteCustomer(id) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const { error } = await _client.from("loyalty_customers").delete().eq("id", id);
+  return { error };
+}
+
+// =====================================================================
 // Escala · colaboradores, exceções do dia e cobertura mínima (módulo 'staff')
 // A escala é derivada da regra no cliente (lib-escala.js); aqui só CRUD.
 // =====================================================================
@@ -5066,6 +5133,7 @@ Object.assign(window, {
   dbCrmListContacts, dbCrmInsertContact, dbCrmUpdateContact, dbCrmDeleteContact,
   dbCrmGetOrCreateDefaultPipeline, dbCrmListDeals, dbCrmInsertDeal, dbCrmUpdateDeal, dbCrmDeleteDeal,
   dbCrmWhatsappStatus,
+  dbLoyaltyLoad, dbLoyaltyCall, dbLoyaltySetTagActive, dbLoyaltyDeleteCustomer,
   dbStaffList, dbStaffInsert, dbStaffUpdate, dbStaffDelete,
   dbStaffListDays, dbStaffSetDay,
   dbStaffListSectors, dbStaffInsertSector, dbStaffUpdateSector, dbStaffDeleteSector,

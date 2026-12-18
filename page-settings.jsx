@@ -665,6 +665,7 @@ const USER_MODULES = [
   { id: "recipes",   label: "Fichas técnicas"  },
   { id: "revenue",   label: "Faturamento"      },
   { id: "crm",       label: "CRM"              },
+  { id: "loyalty",   label: "Cartão Fidelidade" },
   { id: "staff",     label: "Escala"           },
   { id: "requests",  label: "Requisições"      },
   { id: "purchases", label: "Compras"          },
@@ -886,7 +887,7 @@ function UserModal({ initial, onClose, onSave }) {
             gridTemplateColumns: "repeat(3, 1fr)",
             gap: 6,
           }}>
-            {USER_MODULES.map((m) => {
+            {USER_MODULES.filter((m) => m.id !== "loyalty" || window.loyaltyEnabled?.(window.getStoredSession?.()?.tenantId)).map((m) => {
               const on = modules.includes(m.id);
               return (
                 <button

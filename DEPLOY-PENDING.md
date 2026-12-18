@@ -5,6 +5,19 @@
 > tests** (seção 3) e os **commits** do front (seção 4) — este último só com
 > pedido explícito.
 
+## ⏳ Aplicado em 2026-12-17, falta commit do front e tag assinada — Cartão Fidelidade (só Terra Querida)
+
+| # | Arquivo | O que faz |
+|---|---------|-----------|
+| 0 | `supabase/migrations/20261217120000_loyalty_module.sql` | ✅ aplicada. Tabelas `loyalty_*`, módulo `loyalty` nos presets, RPCs `loyalty_tap/join/card_by_device/lookup/redeem` (só service_role). Programa do Terra Querida: 10 visitas = 400 g, 1 ponto a cada 12 h, prêmio vale 60 dias. Regras testadas em transação com rollback. |
+| 1 | `supabase/functions/loyalty/` | ✅ deployada (`verify_jwt = false`). Cliente prova presença pela plaquinha (`sun.ts` valida a NTAG 424 DNA, conferida com o vetor da NXP); caixa entra por JWT + RLS de `loyalty_programs`. |
+| 2 | `public/fidelidade.html` | Página do cliente. Só fica no ar após commit + deploy do site. Testada localmente contra a função real. |
+| 3 | `page-fidelidade.jsx`, `page-mobile-fidelidade.jsx`, shells, Configurações, `lib-supabase.jsx` | Aba Cartão Fidelidade. Testada com dados simulados; **falta testar o resgate com login real**. Liberada por `LOYALTY_TENANT_IDS` em `shell.jsx`. |
+
+**Antes de abrir aos clientes:** gravar as tags NTAG 424 DNA (UID e contador em texto + CMAC, link `?t=<id>&u=&c=&m=`), inserir `loyalty_tags` com `mode = 'signed'`, `uid` e `sdm_key`, e desativar a plaquinha "Teste (link fixo)".
+
+**Próximas etapas:** Apple Wallet e Google Wallet.
+
 ## ⏳ Aplicado em 2026-12-16, falta credencial da Stone — Boletos: agendar pagamento pela Stone
 
 | # | Arquivo | O que faz |
