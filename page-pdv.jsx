@@ -12,6 +12,7 @@
 import qrcode from "qrcode-generator";
 import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint } from "./lib-pdv.js";
 import printBat from "./pdv-impressao.bat?raw";
+import printIco from "./pdv-impressao.ico?url";
 
 const PDV_POLL_MS = 5000;
 const _pdvBRL = (v) => (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -23,8 +24,19 @@ const _pdvAgo = (iso) => { const m = _pdvMin(iso); return m < 60 ? `${m} min` : 
 const _pdvPage = (file, key, value) => `${window.location.origin}${import.meta.env.BASE_URL}${file}?${key}=${value}`;
 const pdvTableLink = (t) => _pdvPage("mesa.html", "m", t.token);
 const pdvWaiterLink = (s) => _pdvPage("garcom.html", "u", s.waiter_link);
-// Janela aberta pelo pdv-impressao.bat: imprime sozinha cada pedido novo.
+// Janela oculta aberta pelo pdv-impressao.bat: imprime sozinha cada pedido novo.
+// O programa da bandeja lê o título dela (PDV-…) para saber se está funcionando.
 const PDV_AUTO_PRINT = new URLSearchParams(window.location.search).get("impressao") === "1";
+const PDV_PRINTING = "PDV-IMPRIMINDO";
+if (PDV_AUTO_PRINT) {
+  document.title = "PDV-SEM-LOGIN";
+  // Login ou saída feitos na janela visível (mesmo perfil do Chrome).
+  window.addEventListener("storage", (e) => {
+    if (e.key !== "stockkitchen.session.v1" || (e.newValue && document.title === PDV_PRINTING)) return;
+    window.location.hash = "#/pdv";
+    window.location.reload();
+  });
+}
 const _pdvPhoto = (path) => `${window.SK_CONFIG?.supabaseUrl}/storage/v1/object/public/pdv-menu/${path}`;
 
 const PDV_STATUS = {
@@ -128,6 +140,13 @@ function usePdvData() {
   }, [live, cat]);
 
   usePdvAutoPrint(tid, live);
+  useEffect(() => {
+    if (!PDV_AUTO_PRINT || loading) return;
+    document.title = ready && !stale && !live.loading ? PDV_PRINTING : "PDV-SEM-CONEXAO";
+    // Ninguém vê esta janela: se não carregou, tenta de novo sozinha.
+    const id = ready ? null : setTimeout(() => window.location.reload(), 30000);
+    return () => { clearTimeout(id); document.title = "PDV-SEM-LOGIN"; };
+  }, [loading, ready, stale, live.loading]);
 
   return { loading, ready, tid, stale, ...(cat || {}), cash: live.cash, moves: live.moves, ...view, run, save, reload, reloadCatalog };
 }
@@ -169,9 +188,18 @@ function _pdvDownload(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
-function pdvDownloadPrintBat() {
-  const url = `${window.location.origin}${window.location.pathname}?impressao=1#/pdv`;
-  _pdvDownload(new Blob([printBat.replace("__URL__", url).replace(/\r?\n/g, "\r\n")], { type: "application/octet-stream" }), "PDV - Impressao automatica.bat");
+async function pdvDownloadPrintBat() {
+  let ico;
+  try {
+    const res = await fetch(printIco);
+    if (!res.ok) throw new Error(res.status);
+    ico = btoa(Array.from(new Uint8Array(await res.arrayBuffer()), (b) => String.fromCharCode(b)).join(""));
+  } catch {
+    window.showToast?.("Não foi possível baixar. Confira a internet e tente de novo.", { tone: "crit" });
+    return;
+  }
+  const url = `${window.location.origin}${window.location.pathname}#/pdv`;
+  _pdvDownload(new Blob([printBat.replace("__URL__", url).replace("__ICO__", ico).replace(/\r?\n/g, "\r\n")], { type: "application/octet-stream" }), "PDV - Impressao automatica.bat");
 }
 
 // =====================================================================
@@ -1026,8 +1054,8 @@ function PdvSetup({ d, mobile }) {
             <>
               <ol style={{ margin: 0, paddingLeft: 18 }}>
                 <li>No computador ligado à impressora, baixe o arquivo e salve na área de trabalho.</li>
-                <li>Abra o arquivo, escolha a impressora térmica e responda S para abrir sempre com o Windows.</li>
-                <li>Entre com seu login e deixe a janela aberta no PDV.</li>
+                <li>Abra o arquivo, escolha a impressora térmica e salve.</li>
+                <li>Entre com seu login. Pode fechar a janela: o programa continua imprimindo, com a baleia perto do relógio.</li>
               </ol>
               <CkBusyButton style={{ alignSelf: "flex-start" }} onClick={pdvDownloadPrintBat}><I.Print size={14} /> Baixar para Windows</CkBusyButton>
               <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Use em um computador só, senão cada pedido sai duas vezes.</span>
