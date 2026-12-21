@@ -39,6 +39,18 @@
     return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] > 0.18 ? "#1d1d1b" : "#ffffff";
   }
 
+  // Marca escolhida em PDV > Configurar: cor dos botões, detalhe e logo (letreiros prontos em marcas/<slug>.svg).
+  var LOGOS = ["nippon"];
+  function paint(b) {
+    var set = function (k, v) { document.body.style.setProperty(k, v); }, hex = /^#[0-9a-f]{6}$/i;
+    if (b && hex.test(b.color || "")) { set("--accent", b.color); set("--accent-fg", ink(b.color)); }
+    if (b && hex.test(b.accent || "")) { set("--mark", b.accent); set("--mark-fg", ink(b.accent)); }
+  }
+  function brandMark(b, title) {
+    var src = b && b.logo ? photo(b.logo) : b && LOGOS.indexOf(b.slug) >= 0 ? "marcas/" + b.slug + ".svg" : null;
+    return h("h1", {}, src ? h("img", { src: src, alt: title }) : title);
+  }
+
   function brl(v) { return (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
   function time(iso) { return new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); }
 
@@ -303,5 +315,5 @@
     return h("button", { type: "button", class: "primary num go", onclick: onclick }, h("em", {}, String(cart.count())), h("span", {}, "Conferir pedido"), brl(cart.total(menu)));
   }
 
-  window.PDV = { icon: icon, photo: photo, ink: ink, cartButton: cartButton, h: h, call: call, brl: brl, time: time, toast: toast, button: button, sheet: sheet, orderCard: orderCard, totals: totals, Cart: Cart, menuView: menuView, reviewOrder: reviewOrder };
+  window.PDV = { paint: paint, brandMark: brandMark, icon: icon, photo: photo, ink: ink, cartButton: cartButton, h: h, call: call, brl: brl, time: time, toast: toast, button: button, sheet: sheet, orderCard: orderCard, totals: totals, Cart: Cart, menuView: menuView, reviewOrder: reviewOrder };
 })();

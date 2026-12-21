@@ -29,7 +29,7 @@
       if (s.menu) menu = s.menu;
       delete s.menu;
       var changed = JSON.stringify(s) !== last || withMenu || offline;
-      last = JSON.stringify(s); state = s; offline = false; paint();
+      last = JSON.stringify(s); state = s; offline = false; P.paint(s.brand);
       if (changed) render();
     });
   }
@@ -38,15 +38,8 @@
   function go(v) { view = v; render(); scrollTo(0, 0); }
   function callWaiter() { return P.call("table.call", { t: token }).then(function () { P.toast("Garçom avisado. Ele já vem."); return load(false); }); }
 
-  var LOGOS = ["nippon"]; // letreiros em marcas/
-  function paint() {
-    var b = state.brand || {}, set = function (k, v) { document.body.style.setProperty(k, v); };
-    if (/^#[0-9a-f]{6}$/i.test(b.color || "")) { set("--accent", b.color); set("--accent-fg", P.ink(b.color)); }
-    if (/^#[0-9a-f]{6}$/i.test(b.accent || "")) { set("--mark", b.accent); set("--mark-fg", P.ink(b.accent)); }
-  }
   function top() {
-    var b = state.brand || {}, src = b.logo ? P.photo(b.logo) : LOGOS.indexOf(b.slug) >= 0 ? "marcas/" + b.slug + ".svg" : null;
-    return h("header", { class: "top" }, h("h1", {}, src ? h("img", { src: src, alt: state.title }) : state.title), h("span", {}, state.table),
+    return h("header", { class: "top" }, P.brandMark(state.brand, state.title), h("span", {}, state.table),
       state.called ? h("button", { type: "button", disabled: true }, "Garçom avisado") : P.button("Garçom", "", callWaiter, "bell"));
   }
 
