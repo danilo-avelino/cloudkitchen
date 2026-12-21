@@ -39,6 +39,11 @@
   --info-soft: rgba(44, 90, 158, 0.09);
   --info-line: rgba(44, 90, 158, 0.26);
 
+  --on-tone: #ffffff;    /* texto sobre --ok/--crit cheios (PDV) */
+  --attn: #f5b93f;       /* atenção em fundo cheio (PDV) */
+  --attn-fg: #2b1b00;
+  --sea: #0b4457;
+
   --sans: "Geist", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
 
@@ -101,6 +106,11 @@
   --info: #7aa7e6;
   --info-soft: rgba(122, 167, 230, 0.12);
   --info-line: rgba(122, 167, 230, 0.30);
+
+  --on-tone: #101214;    /* texto sobre --ok/--crit cheios (PDV) */
+  --attn: #f5b93f;       /* atenção em fundo cheio (PDV) */
+  --attn-fg: #2b1b00;
+  --sea: #0b4457;
 
   --shadow-float: 0 14px 36px -12px rgba(0, 0, 0, 0.6);
 

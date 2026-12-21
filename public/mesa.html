@@ -5,14 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="robots" content="noindex" />
 <meta name="referrer" content="no-referrer" />
-<meta name="theme-color" content="#f6f6f3" />
+<meta name="theme-color" content="#1d1d1b" />
 <title>Cardápio</title>
 <!-- Página pública do cliente, aberta pelo QR code da mesa (?m=código). Cardápio, pedido,
-     conta, chamar garçom e pedir a conta. Regras no banco (pdv_table_*). -->
+     conta, chamar garçom e pedir a conta. Regras no banco (pdv_table_*). A marca (logo e cores)
+     vem de PDV > Configurar; os letreiros prontos ficam em marcas/<slug>.svg. -->
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" />
 <link rel="stylesheet" href="pdv-celular.css" />
 </head>
-<body>
-<main id="app"><p class="muted">Carregando…</p></main>
+<body class="marca">
+<main id="app"><p class="muted" style="padding-top:28px">Carregando…</p></main>
 <div id="bar" class="bar" hidden></div>
 <script src="pdv-celular.js"></script>
 <script>
@@ -26,7 +29,7 @@
       if (s.menu) menu = s.menu;
       delete s.menu;
       var changed = JSON.stringify(s) !== last || withMenu || offline;
-      last = JSON.stringify(s); state = s; offline = false;
+      last = JSON.stringify(s); state = s; offline = false; paint();
       if (changed) render();
     });
   }
@@ -34,6 +37,18 @@
   function canOrder() { return state.ordering && state.tab && !state.tab.bill_requested_at && !(state.tab.paid > 0); }
   function go(v) { view = v; render(); scrollTo(0, 0); }
   function callWaiter() { return P.call("table.call", { t: token }).then(function () { P.toast("Garçom avisado. Ele já vem."); return load(false); }); }
+
+  var LOGOS = ["nippon"]; // letreiros em marcas/
+  function paint() {
+    var b = state.brand || {}, set = function (k, v) { document.body.style.setProperty(k, v); };
+    if (/^#[0-9a-f]{6}$/i.test(b.color || "")) { set("--accent", b.color); set("--accent-fg", P.ink(b.color)); }
+    if (/^#[0-9a-f]{6}$/i.test(b.accent || "")) { set("--mark", b.accent); set("--mark-fg", P.ink(b.accent)); }
+  }
+  function top() {
+    var b = state.brand || {}, src = b.logo ? P.photo(b.logo) : LOGOS.indexOf(b.slug) >= 0 ? "marcas/" + b.slug + ".svg" : null;
+    return h("header", { class: "top" }, h("h1", {}, src ? h("img", { src: src, alt: state.title }) : state.title), h("span", {}, state.table),
+      state.called ? h("button", { type: "button", disabled: true }, "Garçom avisado") : P.button("Garçom", "", callWaiter, "bell"));
+  }
 
   function notice() {
     if (offline) return h("div", { class: "notice off", role: "status" }, "Sem conexão. Confira a internet do celular.");
@@ -46,22 +61,19 @@
     var n = cart.count(), buttons = [];
     if (view === "menu") {
       if (n > 0 && canOrder()) {
-        buttons.push(h("button", { type: "button", class: "primary num", onclick: function () {
+        buttons.push(P.cartButton(cart, menu, function () {
           P.reviewOrder(menu, cart, "O pedido vai direto para a cozinha.", function (c) {
             return P.call("table.order", { t: token, key: c.key, items: c.items() }).catch(function (e) { load(true).catch(function () {}); throw e; });
           }, function () { view = "tab"; load(false).then(render).catch(function () {}); });
-        } }, "Conferir pedido (" + n + ") · " + P.brl(cart.total(menu))));
-      } else {
-        buttons.push(state.called ? h("button", { type: "button", disabled: true }, "Garçom avisado") : P.button("Chamar garçom", "", callWaiter));
-        if (state.tab) buttons.push(h("button", { type: "button", class: "primary num", onclick: function () { go("tab"); } }, "Minha conta · " + P.brl(state.tab.total)));
-      }
+        }));
+      } else if (state.tab) buttons.push(h("button", { type: "button", class: "num", onclick: function () { go("tab"); } }, "Ver minha conta · " + P.brl(state.tab.total)));
     } else {
       buttons.push(h("button", { type: "button", onclick: function () { go("menu"); } }, "Ver cardápio"));
       if (!state.tab.bill_requested_at && state.tab.subtotal > 0) buttons.push(P.button("Pedir a conta", "primary", function () {
         return P.call("table.bill", { t: token }).then(function () { P.toast("Conta pedida. O garçom já vem."); return load(false); });
       }));
     }
-    bar.replaceChildren(h("div", {}, buttons)); bar.hidden = false;
+    bar.replaceChildren(h("div", {}, buttons)); bar.hidden = !buttons.length;
   }
   cart.onchange = drawBar;
 
@@ -70,17 +82,17 @@
     if (!canOrder()) cart.lines = {};
     var y = scrollY;
     document.title = state.title + " · " + state.table;
-    var top = [h("div", { class: "head" }, h("div", {}, h("h1", {}, state.title), h("p", { class: "muted" }, state.table))), notice()];
-    if (view === "menu") app.replaceChildren.apply(app, top.concat(P.menuView(menu, canOrder() ? cart : null, { nav: cart })).filter(Boolean));
-    else app.replaceChildren.apply(app, top.concat(h("h2", {}, "Conta da mesa"), h("div", { class: "stack" },
-      P.totals(state.tab), state.tab.orders.map(function (o) { return P.orderCard(o); }),
-      !state.tab.orders.length && h("p", { class: "muted" }, "Nenhum pedido ainda."))).filter(Boolean));
+    var start = [top(), notice()];
+    if (view === "menu") app.replaceChildren.apply(app, start.concat(P.menuView(menu, canOrder() ? cart : null, { nav: cart, stars: true })).filter(Boolean));
+    else app.replaceChildren.apply(app, start.concat(h("h2", { class: "lead", style: "padding-bottom:12px" }, "Conta da mesa"), h("div", { class: "stack" },
+      state.tab.orders.map(function (o) { return P.orderCard(o, null, true); }),
+      !state.tab.orders.length && h("p", { class: "muted" }, "Nenhum pedido ainda."), P.totals(state.tab))).filter(Boolean));
     drawBar(); scrollTo(0, y);
   }
 
   function fail(e) {
     bar.hidden = true;
-    app.replaceChildren(h("h1", {}, "Não deu certo"), h("p", { class: "muted", style: "margin:8px 0 16px" }, e.message),
+    app.replaceChildren(h("h1", { style: "padding-top:28px" }, "Não deu certo"), h("p", { class: "muted", style: "margin:8px 0 16px" }, e.message),
       e.status === 404 || e.status === 400 ? "" : P.button("Tentar de novo", "primary full", function () { return load(true).catch(fail); }));
   }
 

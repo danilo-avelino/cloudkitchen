@@ -3820,12 +3820,12 @@ async function dbPdvCatalog(tenantId) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   const q = (table, cols) => _client.from(table).select(cols).eq("tenant_id", tenantId);
   const [settings, items, tables, waiters, methods, ops] = await Promise.all([
-    q("pdv_settings", "tenant_id, title, service_pct, qr_ordering, waiter_link").maybeSingle(),
-    q("pdv_items", "id, operation_id, category, name, description, price, sector, photo_path, sort_order, available, options").is("archived_at", null).order("sort_order").order("name"),
+    q("pdv_settings", "tenant_id, title, service_pct, qr_ordering, waiter_link, operation_id, button_color, logo_path, qr_dark").maybeSingle(),
+    q("pdv_items", "id, operation_id, category, name, description, price, sector, photo_path, sort_order, available, options, featured").is("archived_at", null).order("sort_order").order("name"),
     q("pdv_tables", "id, label, sort_order, token, call_at").eq("active", true).order("sort_order").order("label"),
     q("pdv_waiters", "id, name, active").order("name"),
     q("payment_methods", "id, slug, label").eq("is_active", true).order("sort_order"),
-    q("operations", "id, name, color").eq("is_active", true).order("sort_order"),
+    q("operations", "id, name, color, slug").eq("is_active", true).order("sort_order"),
   ]);
   const error = [settings, items, tables, waiters, methods, ops].find((r) => r.error)?.error;
   if (error) return { data: null, error };

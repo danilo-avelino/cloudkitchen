@@ -5,21 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="robots" content="noindex" />
 <meta name="referrer" content="no-referrer" />
-<meta name="theme-color" content="#f6f6f3" />
+<meta name="theme-color" content="#0b4457" />
 <title>Garçom</title>
 <!-- Celular do garçom: link da unidade (?u=chave) + PIN. Abre mesa, lança pedido, marca
      entregue, atende chamado e pede a conta. Receber pagamento e cancelar item é só no caixa. -->
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" />
 <link rel="stylesheet" href="pdv-celular.css" />
 </head>
 <body>
-<main id="app"><p class="muted">Carregando…</p></main>
+<main id="app"><p class="muted" style="padding-top:28px">Carregando…</p></main>
 <div id="bar" class="bar" hidden></div>
 <script src="pdv-celular.js"></script>
 <script>
 (function () {
   var P = window.PDV, h = P.h, app = document.getElementById("app"), bar = document.getElementById("bar");
   var link = new URLSearchParams(location.search).get("u"), KEY = "pdv.waiter." + link;
-  var session = null, state = null, menu = [], last = "", offline = false, view = { name: "tables" }, cart = P.Cart(), wasReady = null;
+  var session = null, state = null, menu = [], last = "", offline = false, view = { name: "tables" }, cart = P.Cart(), wasReady = null, show = "all", stopKeys = null;
   try { session = localStorage.getItem(KEY); } catch (e) {}
 
   function setSession(v) { session = v; try { if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY); } catch (e) {} }
@@ -48,7 +50,7 @@
   function go(v) { view = v; render(); scrollTo(0, 0); }
   function setBar(buttons) { bar.replaceChildren(h("div", {}, buttons)); bar.hidden = !buttons.length; }
   function head(title, sub, back, right) {
-    return h("div", { class: "head" }, back && h("button", { type: "button", class: "back", "aria-label": "Voltar", onclick: back }, "‹"),
+    return h("div", { class: "head" }, back && h("button", { type: "button", class: "back", "aria-label": "Voltar", onclick: back }, P.icon("back", 22)),
       h("div", {}, h("h1", {}, title), sub && h("p", { class: "muted" }, sub)), right);
   }
 
@@ -57,20 +59,40 @@
     P.call("waiter.names", { link: link }).then(function (out) {
       document.title = "Garçom · " + out.title;
       if (!out.waiters.length) return fail({ status: 404, message: "Nenhum garçom cadastrado. Cadastre no PDV, em Configurar." });
-      var who = h("select", {}, h("option", { value: "" }, "Escolha seu nome"), out.waiters.map(function (w) { return h("option", { value: w.id }, w.name); }));
-      var pin = h("input", { type: "password", inputmode: "numeric", autocomplete: "off", maxlength: 4, pattern: "[0-9]*" });
-      var err = h("p", { class: "err", role: "alert" }), btn = h("button", { class: "primary full" }, "Entrar");
-      var form = h("form", { class: "stack", novalidate: true, onsubmit: function (e) {
-        e.preventDefault();
-        if (btn.disabled) return;
-        err.textContent = !who.value ? "Escolha seu nome." : !/^\d{4}$/.test(pin.value) ? "Digite o PIN de 4 números." : "";
-        if (err.textContent) return;
-        btn.disabled = true; btn.textContent = "Carregando…";
-        P.call("waiter.login", { link: link, waiter: who.value, pin: pin.value })
-          .then(function (r) { setSession(r.session); view = { name: "tables" }; return load(true); })
-          .catch(function (ex) { err.textContent = ex.message; pin.value = ""; btn.disabled = false; btn.textContent = "Entrar"; });
-      } }, h("label", {}, h("span", {}, "Seu nome"), who), h("label", {}, h("span", {}, "PIN"), pin), err, btn);
-      app.replaceChildren(head(out.title, "Entrada do garçom"), form);
+      var who = out.waiters.length === 1 ? out.waiters[0].id : null, pin = "", busy = false;
+      var hint = h("p", { role: "status" }), err = h("p", { class: "err", role: "alert" }), dots = h("div", { class: "dots", "aria-hidden": "true" });
+      var names = h("div", { class: "names" }, out.waiters.map(function (w) {
+        return h("button", { type: "button", "data-id": w.id, onclick: function () { if (busy) return; who = w.id; pin = ""; err.textContent = ""; draw(); } }, w.name);
+      }));
+      function draw() {
+        Array.from(names.children).forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.id === who)); });
+        dots.replaceChildren.apply(dots, [0, 1, 2, 3].map(function (n) { return h("i", { class: pin.length > n ? "on" : "" }); }));
+        hint.textContent = busy ? "Carregando…" : who ? "Digite seu PIN de 4 números" : "Escolha seu nome";
+      }
+      function press(k) {
+        if (busy) return;
+        if (!who) { err.textContent = "Escolha seu nome primeiro."; return; }
+        err.textContent = "";
+        pin = k === "del" ? pin.slice(0, -1) : (pin + k).slice(0, 4);
+        busy = pin.length === 4; // trava enquanto confere
+        draw();
+        if (!busy) return;
+        P.call("waiter.login", { link: link, waiter: who, pin: pin })
+          .then(function (r) { stopKeys(); setSession(r.session); view = { name: "tables" }; return load(true).catch(fail); })
+          .catch(function (ex) { err.textContent = ex.message; pin = ""; busy = false; draw(); });
+      }
+      function key(k) { return h("button", { type: "button", onclick: function () { press(k); } }, k); }
+      function typed(e) { if (/^\d$/.test(e.key)) press(e.key); else if (e.key === "Backspace") press("del"); }
+      if (stopKeys) stopKeys();
+      document.addEventListener("keydown", typed);
+      stopKeys = function () { document.removeEventListener("keydown", typed); stopKeys = null; };
+      app.replaceChildren(h("div", { class: "login" }, h("div", {},
+        h("div", {}, h("h1", {}, out.title), h("p", {}, "Entrada do garçom")),
+        h("div", {}, h("p", {}, "Quem é você?"), names),
+        h("div", { class: "pin" }, hint, dots, err),
+        h("div", { class: "keys" }, ["1", "2", "3", "4", "5", "6", "7", "8", "9"].map(key), h("span"), key("0"),
+          h("button", { type: "button", class: "del", "aria-label": "Apagar", onclick: function () { press("del"); } }, P.icon("del", 28))))));
+      draw();
     }).catch(fail);
   }
 
@@ -78,17 +100,24 @@
     return after(act("open_tab", data)).then(function (id) { go({ name: "tab", id: id }); });
   }
 
+  var FLAG = { call: ["call", "Chamando", "bell"], bill: ["bill", "Pediu a conta", "bill"], ready: ["done2", "Pronto para servir", "check"] };
+  function readyOf(tab) { return tab && tab.orders.find(function (o) { return o.status === "ready"; }); }
+  function flagOf(tab, call) { return call ? "call" : tab && tab.bill_requested_at ? "bill" : readyOf(tab) ? "ready" : null; }
+  function ago(iso) { var m = Math.max(0, Math.floor((Date.now() - new Date(iso)) / 60000)); return m < 60 ? m + " min" : Math.floor(m / 60) + "h" + String(m % 60).padStart(2, "0"); }
+
   function tablesView() {
     var byTable = {};
     state.tabs.forEach(function (t) { if (t.table_id) byTable[t.table_id] = t; });
+    function openView(id) { return function () { go({ name: "tab", id: id }); }; }
     function tile(label, tab, call, onclick) {
-      var ready = tab && tab.orders.some(function (o) { return o.status === "ready"; });
-      var tag = call ? h("span", { class: "tag call" }, "Chamando") : tab && tab.bill_requested_at ? h("span", { class: "tag new" }, "Pediu a conta") : ready ? h("span", { class: "tag ready" }, "Pronto") : null;
-      return h("button", { type: "button", class: (tab ? "open" : "") + (call ? " flag" : ""), onclick: onclick }, label, tag, h("span", { class: "num" }, tab ? P.brl(tab.total) : "Livre"));
+      var f = FLAG[flagOf(tab, call)], m = /^(.*?)\s*(\d+)$/.exec(label), word = !m ? label : /^mesa$/i.test(m[1]) ? "" : m[1];
+      return h("button", { type: "button", "aria-label": label + ": " + (f ? f[1] + ", " : "") + (tab ? P.brl(tab.total) : "livre"), class: f ? f[0] : tab ? "open" : "", onclick: onclick },
+        h("span", { class: "row" }, h("span", {}, word, m && h("span", { class: "big num", style: "display:block" }, m[2])), tab && h("small", { class: "num" }, ago(tab.opened_at))),
+        f && h("span", { class: "flag" }, P.icon(f[2], 15), f[1]), h("span", { class: "num" }, tab ? P.brl(tab.total) : "Livre"));
     }
     function free(t) {
       P.sheet("Abrir " + t.label + "?", function (close) {
-        return [h("div", { class: "stack" },
+        return [h("div", { class: "stack near" },
           P.button("Abrir mesa", "primary full", function () { return openTab({ table: t.id }).then(close); }),
           t.call_at && P.button("Só atender o chamado", "full", function () { return after(act("clear_call", { table: t.id })).then(close); }))];
       });
@@ -100,27 +129,46 @@
           P.button("Abrir comanda", "primary full", function () { return openTab({ label: name.value }).then(close); }))];
       });
     }
+    function touch(t) { return function () { var tab = byTable[t.id]; if (tab) go({ name: "tab", id: tab.id }); else free(t); }; }
     var others = state.tabs.filter(function (t) { return !t.table_id; });
-    var out = h("button", { type: "button", class: "small", onclick: function () { setSession(null); state = null; login(); } }, "Sair");
+    var rank = ["call", "bill", "ready"];
+    var alerts = state.tables.map(function (t) { return { label: t.label, table: t, tab: byTable[t.id], call: t.call_at, open: touch(t) }; })
+      .concat(others.map(function (t) { return { label: t.label, tab: t, open: openView(t.id) }; }))
+      .map(function (x) { x.flag = flagOf(x.tab, x.call); return x; }).filter(function (x) { return x.flag; })
+      .sort(function (a, b) { return rank.indexOf(a.flag) - rank.indexOf(b.flag); });
+    function alertRow(x) {
+      var f = FLAG[x.flag], o = x.flag === "ready" && readyOf(x.tab);
+      return h("div", {}, h("i", { class: f[0] }, P.icon(f[2], 20)),
+        h("button", { type: "button", class: "who", onclick: x.open }, x.label, h("span", { class: "num" }, o ? "Pronto · nº " + o.number : f[1] + " · há " + ago(x.flag === "call" ? x.call : x.tab.bill_requested_at))),
+        x.flag === "call" ? P.button("Já atendi", "small", function () { return after(act("clear_call", { table: x.table.id })); })
+          : o ? P.button("Entregue", "small", function () { return after(act("status", { order: o.id, status: "delivered" })); })
+          : h("button", { type: "button", class: "small", onclick: x.open }, "Ver conta"));
+    }
+    var busy = state.tables.filter(function (t) { return byTable[t.id]; }).length;
+    var tables = state.tables.filter(function (t) { return show === "all" || (show === "busy") === !!byTable[t.id]; });
+    var out = h("button", { type: "button", class: "back", "aria-label": "Sair", onclick: function () { setSession(null); state = null; login(); } }, P.icon("out", 21));
     app.replaceChildren.apply(app, [
-      head("Mesas", state.name, null, out),
+      head("Mesas", state.name + " · garçom", null, out),
       offline && h("div", { class: "notice off", role: "status" }, "Sem conexão. Confira a internet do celular."),
       !state.cash_open && h("div", { class: "notice" }, "O caixa está fechado. Peça para abrir o caixa no PDV."),
-      state.cash_open && h("div", { class: "tables" }, state.tables.map(function (t) {
-        var tab = byTable[t.id];
-        return tile(t.label, tab, t.call_at, function () { if (tab) go({ name: "tab", id: tab.id }); else free(t); });
-      })),
-      state.cash_open && others.length > 0 && h("h2", {}, "Balcão e comandas"),
-      state.cash_open && others.length > 0 && h("div", { class: "tables" }, others.map(function (t) { return tile(t.label, t, null, function () { go({ name: "tab", id: t.id }); }); })),
+      state.cash_open && h("div", { class: "stack", style: "padding-top:14px" },
+        alerts.length > 0 && h("section", { class: "card calls" }, h("h2", {}, "Precisam de você ", h("span", { class: "num", style: "color:var(--muted)" }, String(alerts.length))), alerts.map(alertRow)),
+        h("div", { class: "row" }, h("h2", {}, "Salão"), h("div", { class: "seg", role: "group", "aria-label": "Mostrar mesas" }, [["all", "Todas", state.tables.length], ["busy", "Ocupadas", busy], ["free", "Livres", state.tables.length - busy]].map(function (o) {
+          return h("button", { type: "button", "aria-pressed": String(show === o[0]), onclick: function () { show = o[0]; render(); } }, o[1], h("span", { class: "num" }, String(o[2])));
+        }))),
+        h("div", { class: "tables" }, tables.map(function (t) { return tile(t.label, byTable[t.id], t.call_at, touch(t)); })),
+        !tables.length && h("p", { class: "muted" }, "Nenhuma mesa aqui."),
+        others.length > 0 && h("h2", {}, "Balcão e comandas"),
+        others.length > 0 && h("div", { class: "tables" }, others.map(function (t) { return tile(t.label, t, null, openView(t.id)); }))),
     ].filter(Boolean));
-    setBar(state.cash_open ? [h("button", { type: "button", onclick: loose }, "Nova comanda")] : []);
+    setBar(state.cash_open ? [h("button", { type: "button", onclick: loose }, P.icon("plus"), "Nova comanda")] : []);
   }
 
   function moveSheet(tab) {
     var taken = state.tabs.map(function (t) { return t.table_id; });
     var free = state.tables.filter(function (t) { return taken.indexOf(t.id) < 0; });
     P.sheet("Mudar de mesa", function (close) {
-      return [h("div", { class: "tables" }, free.map(function (t) {
+      return [h("div", { class: "tables free" }, free.map(function (t) {
         return P.button(t.label, "", function () { return after(act("move_tab", { tab: tab.id, table: t.id })).then(function () { close(); P.toast("Conta movida para " + t.label); }); });
       })), !free.length && h("p", { class: "muted" }, "Nenhuma mesa livre.")].filter(Boolean);
     });
@@ -131,36 +179,35 @@
     if (!tab) { P.toast("Esta conta foi fechada no caixa."); return go({ name: "tables" }); }
     var table = state.tables.find(function (t) { return t.id === tab.table_id; });
     app.replaceChildren.apply(app, [
-      head(tab.label, "Aberta às " + P.time(tab.opened_at), function () { go({ name: "tables" }); }),
+      head(tab.label, "Aberta há " + ago(tab.opened_at), function () { go({ name: "tables" }); }),
       offline && h("div", { class: "notice off", role: "status" }, "Sem conexão. Confira a internet do celular."),
       table && table.call_at && h("div", { class: "notice" }, "A mesa está chamando.", P.button("Já atendi", "small", function () { return after(act("clear_call", { table: table.id })); })),
       tab.bill_requested_at && h("div", { class: "notice" }, "Conta pedida às " + P.time(tab.bill_requested_at) + ". O pagamento é no caixa."),
-      h("div", { class: "stack" },
+      h("div", { class: "stack", style: "padding-top:14px" },
+        P.totals(tab, h("div", { class: "row acts" },
+          h("button", { type: "button", class: "small", style: "flex:1", onclick: function () { moveSheet(tab); } }, P.icon("move"), "Mudar mesa"),
+          !tab.bill_requested_at && tab.subtotal > 0 && (function () { var b = P.button("Pedir a conta", "small", function () { return after(act("request_bill", { tab: tab.id })).then(function () { P.toast("Caixa avisado"); }); }); b.style.flex = "1"; return b; })())),
         tab.orders.map(function (o) {
-          return P.orderCard(o, o.status === "ready" ? P.button("Marcar entregue", "small", function () { return after(act("status", { order: o.id, status: "delivered" })); }) : null);
+          return P.orderCard(o, o.status === "ready" ? P.button("Marcar entregue", "full", function () { return after(act("status", { order: o.id, status: "delivered" })); }) : null);
         }),
-        !tab.orders.length && h("p", { class: "muted" }, "Nenhum pedido ainda."),
-        P.totals(tab),
-        h("div", { class: "row" },
-          !tab.bill_requested_at && tab.subtotal > 0 && P.button("Pedir a conta", "small", function () { return after(act("request_bill", { tab: tab.id })).then(function () { P.toast("Caixa avisado"); }); }),
-          h("button", { type: "button", class: "small", onclick: function () { moveSheet(tab); } }, "Mudar de mesa"))),
+        !tab.orders.length && h("p", { class: "muted", style: "text-align:center;padding:20px 0" }, "Nenhum pedido ainda.")),
     ].filter(Boolean));
-    setBar([h("button", { type: "button", class: "primary", onclick: function () { cart = P.Cart(); go({ name: "order", id: tab.id, label: tab.label }); } }, "Lançar pedido")]);
+    setBar([h("button", { type: "button", class: "primary", onclick: function () { cart = P.Cart(); go({ name: "order", id: tab.id, label: tab.label }); } }, P.icon("plus"), "Lançar pedido")]);
   }
 
   function orderView() {
     function back() { go({ name: "tab", id: view.id }); }
     function draw() {
       var n = cart.count();
-      setBar(n ? [h("button", { type: "button", class: "primary num", onclick: function () {
+      setBar(n ? [P.cartButton(cart, menu, function () {
         var tab = view.id;
         P.reviewOrder(menu, cart, null, function (c) {
           return act("order", { tab: tab, key: c.key, items: c.items() }).catch(function (e) { if (e.status === 409) load(true).catch(function () {}); throw e; });
         }, function () { load(false).catch(function () {}).then(back); });
-      } }, "Conferir (" + n + ") · " + P.brl(cart.total(menu)))] : []);
+      })] : []);
     }
     cart.onchange = draw;
-    app.replaceChildren(head("Pedido", view.label, back), P.menuView(menu, cart, { search: true, nav: cart }));
+    app.replaceChildren(head("Novo pedido", view.label, back), P.menuView(menu, cart, { search: true, tiles: true, nav: cart }));
     draw();
   }
 
@@ -173,7 +220,7 @@
 
   function fail(e) {
     bar.hidden = true;
-    app.replaceChildren(h("h1", {}, "Não deu certo"), h("p", { class: "muted", style: "margin:8px 0 16px" }, e.message),
+    app.replaceChildren(h("h1", { style: "padding-top:28px" }, "Não deu certo"), h("p", { class: "muted", style: "margin:8px 0 16px" }, e.message),
       e.status === 404 || e.status === 400 ? "" : P.button("Tentar de novo", "primary full", start));
   }
   function start() {

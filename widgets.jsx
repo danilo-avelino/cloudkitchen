@@ -868,10 +868,12 @@ function ckDownloadCsv(filename, header, rows) {
 // Botão com trava de duplo clique e "Carregando…" (action pode ser async).
 function CkBusyButton({ onClick, children, busyLabel = "Carregando…", variant, size, disabled, style, title }) {
   const [busy, setBusy] = useState(false);
+  const lock = useRef(false); // o estado só muda no próximo render: dois cliques no mesmo instante passariam
   const run = async () => {
-    if (busy) return;
+    if (lock.current) return;
+    lock.current = true;
     setBusy(true);
-    try { await onClick?.(); } finally { setBusy(false); }
+    try { await onClick?.(); } finally { lock.current = false; setBusy(false); }
   };
   return (
     <button className="btn" data-variant={variant} data-size={size} disabled={disabled || busy} aria-busy={busy} onClick={run} style={style} title={title}>

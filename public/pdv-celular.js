@@ -25,6 +25,20 @@
       }, function () { throw new Error("Sem conexão. Confira a internet e tente de novo."); });
   }
 
+  var ICONS = { bell: "M6 16V11a6 6 0 0 1 12 0V16L19.5 18H4.5ZM10 21H14", bill: "M6 3H18V21L15 19L12 21L9 19L6 21ZM9 8H15M9 12H15", check: "M5 12L10 17L19 7", plus: "M12 5V19M5 12H19", minus: "M5 12H19", x: "M6 6L18 18M18 6L6 18", back: "M15 5L8 12L15 19", clock: "M12 7V12L15 14M12 3a9 9 0 1 0 .01 0", out: "M10 4H4V20H10M15 8L19 12L15 16M19 12H9", del: "M9 6H21V18H9L3 12ZM12.5 9.5L17 14.5M17 9.5L12.5 14.5", move: "M4 8H18L14 4M20 16H6L10 20" };
+  function icon(name, size) {
+    var NS = "http://www.w3.org/2000/svg", s = document.createElementNS(NS, "svg"), p = document.createElementNS(NS, "path");
+    s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("width", size || 18); s.setAttribute("height", size || 18); s.setAttribute("aria-hidden", "true");
+    p.setAttribute("d", ICONS[name]); s.append(p);
+    return s;
+  }
+  function photo(path) { return BASE + "/storage/v1/object/public/pdv-menu/" + path; }
+  // Texto preto ou branco sobre a cor da marca (mesma conta de lib-pdv.js).
+  function ink(hex) {
+    var c = [1, 3, 5].map(function (k) { var v = parseInt(hex.slice(k, k + 2), 16) / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] > 0.18 ? "#1d1d1b" : "#ffffff";
+  }
+
   function brl(v) { return (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
   function time(iso) { return new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); }
 
@@ -36,22 +50,23 @@
   }
 
   // Botão com trava de duplo toque e "Carregando…". fn devolve uma promise; o erro vira aviso.
-  function button(label, cls, fn) {
-    var b = h("button", { type: "button", class: cls || "" }, label);
+  function button(label, cls, fn, ico) {
+    var inside = ico ? [icon(ico), label] : [label], b = h("button", { type: "button", class: cls || "" }, inside);
     b.onclick = function () {
       if (b.disabled) return;
       b.disabled = true; b.textContent = "Carregando…";
-      Promise.resolve().then(fn).catch(function (e) { toast(e.message); }).then(function () { b.disabled = false; b.textContent = label; });
+      Promise.resolve().then(fn).catch(function (e) { toast(e.message); }).then(function () { b.disabled = false; b.replaceChildren.apply(b, inside); });
     };
     return b;
   }
 
   // Janela de baixo para cima. build(close) devolve os elementos.
-  function sheet(title, build) {
-    var d = h("dialog", { "aria-label": title });
+  function sheet(title, build, img) {
+    var d = h("dialog", { "aria-label": title, class: img ? "photo" : "" });
     function close() { d.close(); }
     d.onclose = function () { d.remove(); };
-    d.append(h("div", { class: "head" }, h("div", {}, h("h1", {}, title)), h("button", { type: "button", class: "small", onclick: close }, "Voltar")));
+    if (img) d.append(h("img", { class: "hero", src: photo(img), alt: "" }), h("button", { type: "button", class: "close", "aria-label": "Voltar", onclick: close }, icon("x", 20)));
+    d.append(h("div", { class: "head" }, h("div", {}, h("h1", {}, title)), !img && h("button", { type: "button", class: "small", onclick: close }, "Voltar")));
     d.append.apply(d, build(close));
     document.body.append(d);
     d.showModal();
@@ -60,25 +75,27 @@
 
   var STATUS = { new: "Recebido", preparing: "Em preparo", ready: "Pronto", delivered: "Entregue", cancelled: "Cancelado" };
 
-  function orderCard(o, extra) {
-    return h("div", { class: "card stack" },
-      h("div", { class: "row" }, h("span", { class: "muted num" }, "Pedido nº " + o.number + " · " + time(o.created_at) + (o.by ? " · " + o.by : "")), h("span", { class: "tag " + o.status }, STATUS[o.status])),
+  // steps: linha do tempo para o cliente; sem ela, só o selo da situação.
+  function orderCard(o, extra, steps) {
+    var flow = ["new", "preparing", "ready", "delivered"], at = flow.indexOf(o.status), live = steps && at >= 0 && at < 3;
+    return h("section", { class: "card" },
+      h("div", { class: "row" }, h("span", { class: "muted num" }, h("b", { style: "color:var(--ink);font-size:16px" }, "Pedido nº " + o.number), " · " + time(o.created_at) + (!steps && o.by ? " · " + o.by : "")), !live && h("span", { class: "tag " + o.status }, STATUS[o.status])),
+      live && h("div", { class: "steps", role: "img", "aria-label": "Situação: " + STATUS[o.status] }, flow.map(function (f, n) { return h("span", { class: n < at ? "past" : n === at ? "now" : "" }, STATUS[f]); })),
       o.items.map(function (i) {
-        return h("div", { class: "row" + (i.cancelled ? " gone" : "") },
-          h("span", {}, h("b", { class: "num" }, i.qty + "x "), i.name, optionText(i.options), i.notes ? h("span", { class: "opt" }, i.notes) : null),
-          h("span", { class: "num" }, brl(i.total)));
+        return h("div", { class: "lines" + (i.cancelled ? " gone" : "") }, h("b", { class: "num" }, i.qty + "x"),
+          h("span", {}, i.name, optionText(i.options), i.notes ? h("span", { class: "note" }, i.notes) : null), h("span", { class: "num" }, brl(i.total)));
       }), extra);
   }
 
-  function totals(tab) {
-    function line(a, v, strong) { return h("div", { class: "row num" }, h(strong ? "b" : "span", {}, a), h(strong ? "b" : "span", {}, v)); }
-    return h("div", { class: "card stack" },
+  function totals(tab, extra) {
+    function line(a, v, big) { return h("div", { class: "row num" + (big ? " big" : "") }, h("span", {}, a), h("span", {}, v)); }
+    return h("section", { class: "card sum" },
       line("Consumo", brl(tab.subtotal)),
       tab.discount > 0 && line("Desconto", "− " + brl(tab.discount)),
       tab.service > 0 && line("Taxa de serviço opcional (" + Number(tab.service_pct) + "%)", brl(tab.service)),
-      line("Total", brl(tab.total), true),
-      tab.paid > 0 && line("Já pago", brl(tab.paid)),
-      tab.paid > 0 && line("Falta pagar", brl(tab.total - tab.paid), true));
+      tab.paid > 0 && line("Total", brl(tab.total)),
+      tab.paid > 0 && line("Já pago", "− " + brl(tab.paid)),
+      tab.paid > 0 ? line("Falta pagar", brl(tab.total - tab.paid), true) : line("Total", brl(tab.total), true), extra);
   }
 
   // ---- Complementos: mesmas regras de lib-pdv.js (aqui não há bundle). O banco confere de novo.
@@ -135,11 +152,12 @@
     key = key || item.id;
     var box = h("div", { class: "qty" });
     function draw() {
+      box.className = cart.lines[key] ? "qty" : "act";
       var n = cart.lines[key] ? cart.lines[key].qty : 0;
       box.replaceChildren.apply(box, [
-        n > 0 && h("button", { type: "button", "aria-label": "Tirar um " + item.name, onclick: function () { cart.set(key, n - 1); draw(); if (redraw) redraw(); } }, "−"),
+        n > 0 && h("button", { type: "button", "aria-label": "Tirar um " + item.name, onclick: function () { cart.set(key, n - 1); draw(); if (redraw) redraw(); } }, icon("minus", 16)),
         n > 0 && h("b", {}, String(n)),
-        h("button", { type: "button", "aria-label": "Adicionar " + item.name, onclick: function () { cart.set(key, n + 1); draw(); if (redraw) redraw(); } }, "+"),
+        h("button", { type: "button", "aria-label": "Adicionar " + item.name, onclick: function () { cart.set(key, n + 1); draw(); if (redraw) redraw(); } }, icon("plus", 16)),
       ].filter(Boolean));
     }
     draw();
@@ -157,90 +175,120 @@
         function change(delta) { return function () { picks = pick(g, picks, o.id, delta); draw(); }; }
         return h("div", { class: "pick" + (q ? " on" : "") },
           h("button", { type: "button", disabled: !o.available || (full && !q), "aria-pressed": String(q > 0), onclick: change(g.max === 1 && q && !g.min ? -1 : 1) },
-            o.photo && h("img", { src: BASE + "/storage/v1/object/public/pdv-menu/" + o.photo, alt: "", loading: "lazy" }),
-            h("span", {}, o.name, (!o.available || o.price > 0) && h("small", { class: "num" }, o.available ? "+ " + brl(o.price) : "Esgotado")),
-            q > 0 && h("b", { class: "num" }, g.max === 1 ? "✓" : q + "x")),
-          q > 0 && g.max > 1 && h("button", { type: "button", class: "less", "aria-label": "Tirar um " + o.name, onclick: change(-1) }, "−"));
+            h("i", { class: g.max === 1 ? "one" : "" }, q > 0 && icon("check", 13)),
+            o.photo && h("img", { src: photo(o.photo), alt: "", loading: "lazy" }),
+            h("span", {}, o.name, (!o.available || o.price > 0) && h("small", { class: "num" }, o.available ? "+ " + brl(o.price) : "Esgotado"))),
+          q > 0 && g.max > 1 && h("div", { class: "qty" }, h("button", { type: "button", "aria-label": "Tirar um " + o.name, onclick: change(-1) }, icon("minus", 16)), h("b", {}, String(q)),
+            h("button", { type: "button", "aria-label": "Mais um " + o.name, disabled: full, onclick: change(1) }, icon("plus", 16))));
       }
       function draw() {
         var missing = item.options.filter(function (g) { return groupQty(g, picks) < g.min; });
         var groups = item.options.map(function (g) {
           var n = groupQty(g, picks);
-          return h("section", {},
-            h("h2", {}, g.name, h("span", { class: "rule" + (n < g.min ? " need" : "") }, rule(g) + (g.max > 1 && n ? " · " + n + (n === 1 ? " escolhido" : " escolhidos") : ""))),
+          var done = n > 0 && n >= g.min;
+          return h("section", { class: "group" },
+            h("div", { class: "row" }, h("h2", {}, g.name, h("span", { class: "rule num" }, rule(g) + (g.max > 1 && n ? " · " + n + (n === 1 ? " escolhido" : " escolhidos") : ""))),
+              h("span", { class: "tag" + (done ? " done" : g.min ? " need" : "") }, done ? "Escolhido" : g.min ? "Obrigatório" : "Opcional")),
             g.options.map(function (o) { return option(g, o, g.max > 1 && n >= g.max); }));
         });
         var add = h("button", { type: "button", class: "primary full num", disabled: missing.length > 0, onclick: function () {
           var key = item.id + "|" + picks.map(function (p) { return p.id + ":" + p.qty; }).sort().join(",");
           cart.set(key, (cart.lines[key] ? cart.lines[key].qty : 0) + 1, item.id, picks);
           close(); done();
-        } }, missing.length ? "Falta escolher: " + missing[0].name : "Adicionar " + brl(unitPrice(item, picks)));
-        body.replaceChildren.apply(body, [item.description ? h("p", { class: "muted" }, item.description) : ""].concat(groups, h("div", { class: "foot" }, add)));
+        } }, missing.length ? "Falta escolher: " + missing[0].name : "Adicionar · " + brl(unitPrice(item, picks)));
+        body.replaceChildren.apply(body, [item.description ? h("p", { class: "muted", style: "padding-bottom:14px" }, item.description) : ""].concat(groups, h("div", { class: "foot" }, add)));
       }
       draw();
       return [body];
-    });
+    }, item.photo);
   }
 
-  // Cardápio em blocos de categoria (e busca, para o garçom). cart null = só leitura.
-  // opts.nav guarda a categoria aberta quando a tela é redesenhada.
+  // Cardápio inteiro, uma seção por categoria; os botões do topo levam até ela.
+  // cart null = só leitura. opts: search e tiles (garçom), stars (destaques, cliente),
+  // nav guarda a categoria à vista quando a tela é redesenhada.
   function menuView(menu, cart, opts) {
-    var root = h("div"), list = h("div"), cats = [], nav = opts.nav, term = "", search = null;
+    var root = h("div"), list = h("div"), chips = h("nav", { class: "chips", "aria-label": "Categorias" }), cats = [], nav = opts.nav, term = "", search = null;
     menu.forEach(function (i) { if (cats.indexOf(i.category) < 0) cats.push(i.category); });
     function norm(s) { return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
-    if (cats.indexOf(nav.cat) < 0) nav.cat = null;
-    function open(c) { nav.cat = c; term = ""; if (search) search.value = ""; draw(); scrollTo(0, 0); }
-    function tile(c) {
-      var items = menu.filter(function (i) { return i.category === c; }), first = items.find(function (i) { return i.photo; });
-      return h("button", { type: "button", onclick: function () { open(c); } },
-        first ? h("img", { src: BASE + "/storage/v1/object/public/pdv-menu/" + first.photo, alt: "", loading: "lazy" }) : h("i"),
-        h("b", {}, c), h("span", {}, items.length + (items.length === 1 ? " item" : " itens")));
+    if (cats.indexOf(nav.cat) < 0) nav.cat = cats[0];
+    function options(i) { return i.options && i.options.length; }
+    function choose(i, redraw) { return function () { if (options(i)) optionsSheet(i, cart, redraw); else { cart.set(i.id, (cart.lines[i.id] ? cart.lines[i.id].qty : 0) + 1); redraw(); } }; }
+
+    function item(i) {
+      var off = soldOut(i), box = h("div", { class: "pic" }), desc = i.description && h("p", { class: "desc", onclick: function () { desc.classList.toggle("open"); } }, i.description);
+      function draw() {
+        var n = cart ? cart.qtyOf(i.id) : 0;
+        box.replaceChildren.apply(box, [i.photo && h("img", { src: photo(i.photo), alt: "", loading: "lazy" }),
+          !off && cart && (options(i) ? h("div", { class: "act" }, h("button", { type: "button", class: n ? "on num" : "", "aria-label": "Escolher " + i.name + (n ? ", " + n + " no pedido" : ""), onclick: choose(i, draw) }, n ? String(n) : icon("plus", 18)))
+            : h("div", { class: "act" }, qty(cart, i)))].filter(Boolean));
+      }
+      draw();
+      return h("div", { class: "item" + (off ? " off" : "") }, h("div", { class: "txt" }, h("b", {}, i.name), desc, h("p", { class: "num" }, off ? "Esgotado" : priceText(i))), box);
     }
+    function tile(i) {
+      var off = soldOut(i), b = h("button", { type: "button", disabled: off || !cart, "aria-label": "Adicionar " + i.name, onclick: choose(i, draw) });
+      function draw() {
+        var n = cart ? cart.qtyOf(i.id) : 0;
+        b.className = n ? "on" : "";
+        b.replaceChildren.apply(b, [i.photo ? h("img", { src: photo(i.photo), alt: "", loading: "lazy" }) : h("i"), h("b", {}, i.name), h("span", { class: "num" }, off ? "Esgotado" : priceText(i)), n > 0 && h("em", { class: "num" }, String(n))].filter(Boolean));
+      }
+      draw();
+      return b;
+    }
+
     function draw() {
-      drawChips();
-      if (!term && !nav.cat && cats.length > 1) { list.replaceChildren(h("div", { class: "cats" }, cats.map(tile))); return; }
-      list.replaceChildren.apply(list, cats.filter(function (c) { return term || !nav.cat || c === nav.cat; }).flatMap(function (c) {
-        var items = menu.filter(function (i) { return i.category === c && norm(i.name).indexOf(norm(term)) >= 0; });
-        if (!items.length) return [];
-        return [h("h2", {}, c)].concat(items.map(function (i) {
-          var off = soldOut(i), more = i.options && i.options.length, n = cart && more ? cart.qtyOf(i.id) : 0;
-          return h("div", { class: "item" + (off ? " off" : "") },
-            i.photo && h("img", { src: BASE + "/storage/v1/object/public/pdv-menu/" + i.photo, alt: "", loading: "lazy" }),
-            h("div", {}, h("b", {}, i.name), i.description && h("p", { class: "desc" }, i.description), h("p", { class: "num" }, off ? "Esgotado" : priceText(i))),
-            !off && cart && (more ? h("button", { type: "button", class: "small", onclick: function () { optionsSheet(i, cart, draw); } }, n ? "Escolher (" + n + ")" : "Escolher") : qty(cart, i)));
-        }));
+      list.replaceChildren.apply(list, cats.flatMap(function (c) {
+        var items = menu.filter(function (i) { return i.category === c && norm(i.name + " " + c).indexOf(norm(term)) >= 0; });
+        return items.length ? [h("section", { class: "sec", "data-cat": c }, h("h2", {}, c), opts.tiles ? h("div", { class: "tiles" }, items.map(tile)) : items.map(item))] : [];
       }));
-      if (!list.children.length) list.append(h("p", { class: "muted", style: "padding:24px 0;text-align:center" }, menu.length ? "Nada encontrado." : "O cardápio ainda está vazio."));
+      if (!list.children.length) list.append(h("p", { class: "muted", style: "padding:40px 0;text-align:center" }, menu.length ? "Nada encontrado." : "O cardápio ainda está vazio."));
     }
-    var chips = h("div", { class: "chips" });
-    function drawChips() {
-      chips.hidden = !!term || !nav.cat;
-      chips.replaceChildren.apply(chips, [null].concat(cats).map(function (c) {
-        return h("button", { type: "button", "aria-pressed": String(c === nav.cat), onclick: function () { open(c); } }, c || "← Categorias");
-      }));
-      requestAnimationFrame(function () { var on = chips.querySelector("[aria-pressed=true]"); if (on) chips.scrollLeft = on.offsetLeft - (chips.clientWidth - on.offsetWidth) / 2; });
+    function mark() {
+      Array.from(chips.children).forEach(function (b) {
+        var on = b.textContent === nav.cat;
+        b.setAttribute("aria-pressed", String(on));
+        if (on) chips.scrollLeft = b.offsetLeft - (chips.clientWidth - b.offsetWidth) / 2;
+      });
     }
+    cats.forEach(function (c) {
+      chips.append(h("button", { type: "button", onclick: function () {
+        if (term) { term = ""; search.value = ""; draw(); }
+        var el = Array.from(list.children).find(function (s) { return s.dataset.cat === c; });
+        if (el) el.scrollIntoView();
+        nav.cat = c; mark();
+      } }, c));
+    });
+    window.onscroll = function () {
+      if (!root.isConnected) return;
+      var seen = Array.from(list.children).filter(function (s) { return s.dataset.cat && s.getBoundingClientRect().top <= 170; }).pop();
+      if (seen && seen.dataset.cat !== nav.cat) { nav.cat = seen.dataset.cat; mark(); }
+    };
     draw();
-    if (opts.search) root.append(search = h("input", { type: "search", placeholder: "Buscar item", "aria-label": "Buscar item", oninput: function () { term = this.value.trim(); draw(); } }));
+    var stars = opts.stars ? menu.filter(function (i) { return i.featured && i.photo && !soldOut(i); }) : [];
+    if (stars.length) root.append(h("h2", { class: "lead" }, "Para começar"), h("div", { class: "stars" }, stars.map(function (i) {
+      return h("button", { type: "button", disabled: !cart, style: cart ? "" : "opacity:1", onclick: cart && choose(i, function () { draw(); toast(i.name + " no pedido"); }) }, h("img", { src: photo(i.photo), alt: "", loading: "lazy" }), h("b", {}, i.name), h("span", { class: "num" }, priceText(i)));
+    })));
     if (cats.length > 1) root.append(chips);
+    if (opts.search) root.append(h("div", { class: "find" }, search = h("input", { type: "search", placeholder: "Buscar item", "aria-label": "Buscar item", oninput: function () { term = this.value.trim(); draw(); } })));
     root.append(list);
+    requestAnimationFrame(mark);
     return root;
   }
 
   // Revisão do pedido com observações. send() devolve promise com { number }.
   function reviewOrder(menu, cart, note, send, done) {
     sheet("Conferir pedido", function (close) {
-      var body = h("div"), foot = h("div", { class: "stack", style: "margin-top:16px" });
+      var body = h("div"), foot = h("div", { class: "foot stack near" });
       function draw() {
         var lines = Object.keys(cart.lines).map(function (k) { return { key: k, line: cart.lines[k], item: menu.find(function (i) { return i.id === cart.lines[k].id; }) }; }).filter(function (l) { return l.item; });
         if (!lines.length) { close(); return; }
         body.replaceChildren.apply(body, lines.map(function (l) {
           var i = l.item;
-          return h("div", { class: "item", style: "flex-wrap:wrap" },
-            h("div", {}, h("b", {}, i.name), optionText(picked(i, l.line.options)), h("p", { class: "num muted" }, brl(unitPrice(i, l.line.options) * l.line.qty))), qty(cart, i, draw, l.key),
+          return h("div", { class: "line" },
+            h("div", { class: "row" }, i.photo && h("img", { src: photo(i.photo), alt: "" }), h("span", {}, h("b", {}, i.name), optionText(picked(i, l.line.options)), h("span", { class: "num muted" }, brl(unitPrice(i, l.line.options) * l.line.qty))), qty(cart, i, draw, l.key)),
             h("input", { maxlength: 200, placeholder: "Observação (ex.: sem cebola)", "aria-label": "Observação de " + i.name, value: l.line.notes, oninput: function () { cart.note(l.key, this.value); } }));
         }));
-        foot.replaceChildren(h("div", { class: "row num" }, h("b", {}, "Total do pedido"), h("b", {}, brl(cart.total(menu)))), note ? h("p", { class: "muted" }, note) : "",
+        foot.replaceChildren(h("div", { class: "sum" }, h("div", { class: "row num big" }, h("span", {}, "Total do pedido"), h("span", {}, brl(cart.total(menu))))), note ? h("p", { class: "muted" }, note) : "",
           button("Enviar pedido", "primary full", function () {
             return send(cart).then(function (out) { cart.clear(); close(); toast("Pedido nº " + out.number + " enviado"); done(); });
           }));
@@ -250,5 +298,10 @@
     });
   }
 
-  window.PDV = { h: h, call: call, brl: brl, time: time, toast: toast, button: button, sheet: sheet, orderCard: orderCard, totals: totals, Cart: Cart, menuView: menuView, reviewOrder: reviewOrder };
+  // Botão "Conferir pedido" com a quantidade e o total.
+  function cartButton(cart, menu, onclick) {
+    return h("button", { type: "button", class: "primary num go", onclick: onclick }, h("em", {}, String(cart.count())), h("span", {}, "Conferir pedido"), brl(cart.total(menu)));
+  }
+
+  window.PDV = { icon: icon, photo: photo, ink: ink, cartButton: cartButton, h: h, call: call, brl: brl, time: time, toast: toast, button: button, sheet: sheet, orderCard: orderCard, totals: totals, Cart: Cart, menuView: menuView, reviewOrder: reviewOrder };
 })();

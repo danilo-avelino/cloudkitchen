@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories } from "./lib-pdv.js";
+import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -87,4 +87,15 @@ test("complementos: formulário", () => {
   const g = (o) => ({ id: "g", name: " Molho ", min: "", max: "2", options: [{ id: "a", name: " Shoyu ", price: "1,50", available: true }, { id: "b", name: "Teriaki", price: "", available: true }], ...o });
   assert.deepEqual(pdvParseOptions([g()]), [{ id: "g", name: "Molho", min: 0, max: 2, options: [{ id: "a", name: "Shoyu", price: 1.5, available: true }, { id: "b", name: "Teriaki", price: 0, available: true }] }]);
   for (const bad of [{ name: " " }, { min: "3" }, { max: "0" }, { max: "x" }, { options: [] }, { options: [{ id: "a", name: "A", price: "abc" }] }]) assert.equal(pdvParseOptions([g(bad)]), null);
+});
+
+test("cozinha: soma por item, sem prontos nem cancelados", () => {
+  const o = (status, ...items) => ({ status, items: items.map(([name, qty, cancelled_at]) => ({ name, qty, cancelled_at })) });
+  assert.deepEqual(pdvKitchenSum([o("new", ["Temaki", 1], ["Poke", 2]), o("preparing", ["Temaki", 2], ["Ceviche", 1, "x"]), o("ready", ["Poke", 5])]), [{ name: "Temaki", qty: 3 }, { name: "Poke", qty: 2 }]);
+  assert.deepEqual(pdvKitchenSum([]), []);
+});
+
+test("cor do texto sobre a cor da marca", () => {
+  for (const dark of ["#1d1d1b", "#c8092f", "#0018cc"]) assert.equal(pdvInk(dark), "#ffffff");
+  for (const light of ["#ffffff", "#e0e26e", "#e68a0a"]) assert.equal(pdvInk(light), "#1d1d1b");
 });

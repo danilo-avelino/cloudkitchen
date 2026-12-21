@@ -4,17 +4,19 @@
 //   Cozinha     → pedidos por setor de preparo: novo → em preparo → pronto → entregue.
 //   Caixa       → abrir, sangria/suprimento, contas fechadas e fechamento.
 //   Cardápio    → itens de venda (marca, categoria, preço, setor, foto, esgotado).
-//   Configurar  → mesas e QR codes, garçons (PIN), taxa de serviço.
+//   Configurar  → marca que o cliente vê, mesas e QR codes, garçons (PIN), taxa de serviço.
 //
 // O cliente usa public/mesa.html (QR) e o garçom public/garcom.html (link + PIN).
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk } from "./lib-pdv.js";
+import { PDV_LOGOS } from "./lib-pdv-logos.js";
 import printBat from "./pdv-impressao.bat?raw";
 import printIco from "./pdv-impressao.ico?url";
 
 const PDV_POLL_MS = 5000;
+const PDV_BLACK = "#1d1d1b"; // topo do cliente e placa preta (public/mesa.html usa o mesmo)
 const _pdvBRL = (v) => (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const _pdvInput = (v) => (Number(v) || 0).toFixed(2).replace(".", ",");
 const _pdvTime = (iso) => new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
@@ -247,18 +249,33 @@ function pdvPrintBill(d, tab) {
     <hr><div class="c">Não é documento fiscal</div>`);
 }
 
-function pdvQrSvg(text) {
+// inverted: código branco sobre fundo preto.
+function pdvQrSvg(text, inverted) {
   const qr = qrcode(0, "M");
   qr.addData(text);
   qr.make();
-  return qr.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+  const svg = qr.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+  return inverted ? svg.replace(/fill="(white|black)"/g, (_, c) => `fill="${c === "white" ? PDV_BLACK : "white"}"`) : svg;
 }
 
 // QR codes em arquivo PDF (A4, 6 por folha). Não usa window.print: na janela de impressão
 // automática tudo iria para a térmica.
-function pdvQrPdf(d, tables) {
+async function pdvQrPdf(d, tables) {
   const mm = 72 / 25.4, W = 210 * mm, H = 297 * mm, cw = 91 * mm, ch = 87 * mm;
+  const { name, slug, logo } = _pdvBrand(d), dark = d.settings.qr_dark, art = !logo && PDV_LOGOS[slug];
+  // Logo enviado: JPEG com fundo preto, então só entra na placa preta (na branca sai o nome).
+  let jpg = null;
+  if (logo && dark) {
+    try {
+      const res = await fetch(_pdvPhoto(logo));
+      if (!res.ok) throw new Error(res.status);
+      const blob = await res.blob(), img = await createImageBitmap(blob);
+      jpg = { w: img.width, h: img.height, data: Array.from(new Uint8Array(await blob.arrayBuffer()), (b) => String.fromCharCode(b)).join("") };
+    } catch { window.showToast?.("Não foi possível baixar o logo. Confira a internet e tente de novo.", { tone: "crit" }); return; }
+  }
   const ctx = document.createElement("canvas").getContext("2d");
+  const rgb = (hex) => [1, 3, 5].map((k) => (parseInt(hex.slice(k, k + 2), 16) / 255).toFixed(3)).join(" ");
+  const ink = dark ? "1 g\n" : `${rgb(PDV_BLACK)} rg\n`;
   // Helvetica do PDF só tem os caracteres do Windows-1252.
   const latin = (t) => String(t ?? "").normalize("NFC").replace(/[\u2013\u2014]/g, "-").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[^\x20-\x7e\xa0-\xff]/gu, "?");
   const text = (raw, x, y, size, bold) => {
@@ -267,39 +284,65 @@ function pdvQrPdf(d, tables) {
     const w = ctx.measureText(t).width / 100, fit = Math.min(size, (cw - 10 * mm) / (w || 1));
     return `BT /${bold ? "F2" : "F1"} ${fit.toFixed(2)} Tf ${(x - (w * fit) / 2).toFixed(2)} ${y.toFixed(2)} Td (${t.replace(/[\\()]/g, "\\$&")}) Tj ET\n`;
   };
+  const mark = (cx, top) => {
+    if (art) {
+      const k = (46 * mm) / art.w; // o vetor usa y para baixo; o PDF, para cima
+      return `q ${k.toFixed(4)} 0 0 ${(-k).toFixed(4)} ${(cx - 23 * mm).toFixed(2)} ${(top - 7 * mm).toFixed(2)} cm\n`
+        + art.paths.map(([fill, p]) => (fill ? `${rgb(fill)} rg\n` : ink) + p.replace(/([MLC])([^MLCZ]*)/g, (_, op, n) => `${n.trim()} ${{ M: "m", L: "l", C: "c" }[op]}\n`).replace(/Z/g, "h\n") + "f\n").join("") + "Q\n";
+    }
+    if (jpg) {
+      const k = Math.min((56 * mm) / jpg.w, (12 * mm) / jpg.h), w = jpg.w * k, h = jpg.h * k;
+      return `q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${(cx - w / 2).toFixed(2)} ${(top - 11.5 * mm - h / 2).toFixed(2)} cm /Logo Do Q\n`;
+    }
+    return text(name, cx, top - 13 * mm, 20, true);
+  };
   const pages = [];
   tables.forEach((t, n) => {
     const k = n % 6, x = 10 * mm + (k % 2) * (cw + 8 * mm), top = H - 10 * mm - Math.floor(k / 2) * (ch + 8 * mm), cx = x + cw / 2;
     const qr = qrcode(0, "M");
     qr.addData(pdvTableLink(t));
     qr.make();
-    const count = qr.getModuleCount(), m = (52 * mm) / count, qx = cx - 26 * mm, qy = top - 18 * mm;
-    let out = `0.6 G 0.5 w [3 3] 0 d ${x.toFixed(2)} ${(top - ch).toFixed(2)} ${cw.toFixed(2)} ${ch.toFixed(2)} re S\n0 g\n`;
+    const count = qr.getModuleCount(), m = (48 * mm) / count, qx = cx - 24 * mm, qy = top - 27 * mm;
+    const box = `${x.toFixed(2)} ${(top - ch).toFixed(2)} ${cw.toFixed(2)} ${ch.toFixed(2)} re`;
+    let out = dark ? `${rgb(PDV_BLACK)} rg ${box} f\n` : `0.6 G 0.5 w [3 3] 0 d ${box} S\n`;
+    out += ink;
     for (let r = 0; r < count; r++) for (let c = 0; c < count; c++) {
       if (qr.isDark(r, c)) out += `${(qx + c * m).toFixed(3)} ${(qy - (r + 1) * m).toFixed(3)} ${(m + 0.02).toFixed(3)} ${(m + 0.02).toFixed(3)} re\n`;
     }
-    out += "f\n" + text(t.label, cx, top - 13 * mm, 24, true)
-      + text(`Aponte a câmera para ver o cardápio${d.settings.qr_ordering ? " e pedir" : ""}`, cx, top - 76 * mm, 10)
-      + text(d.settings.title, cx, top - 82 * mm, 10);
+    out += "f\n" + text(t.label, cx, top - 23.5 * mm, 17, true) + text(pdvQrText(d), cx, top - 81 * mm, 10) + mark(cx, top);
     if (k === 0) pages.push("");
     pages[pages.length - 1] += out;
   });
-  const font = (name) => `<</Type/Font/Subtype/Type1/BaseFont/${name}/Encoding/WinAnsiEncoding>>`;
-  const objs = ["<</Type/Catalog/Pages 2 0 R>>", `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, i) => `${5 + i * 2} 0 R`).join(" ")}]>>`, font("Helvetica"), font("Helvetica-Bold")];
+  const font = (f) => `<</Type/Font/Subtype/Type1/BaseFont/${f}/Encoding/WinAnsiEncoding>>`;
+  const first = jpg ? 6 : 5; // número do objeto da primeira página
+  const objs = ["<</Type/Catalog/Pages 2 0 R>>", `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, i) => `${first + i * 2} 0 R`).join(" ")}]>>`, font("Helvetica"), font("Helvetica-Bold")];
+  if (jpg) objs.push(`<</Type/XObject/Subtype/Image/Width ${jpg.w}/Height ${jpg.h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${jpg.data.length}>>\nstream\n${jpg.data}\nendstream`);
   pages.forEach((c, i) => objs.push(
-    `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${W.toFixed(2)} ${H.toFixed(2)}]/Resources<</Font<</F1 3 0 R/F2 4 0 R>>>>/Contents ${6 + i * 2} 0 R>>`,
+    `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${W.toFixed(2)} ${H.toFixed(2)}]/Resources<</Font<</F1 3 0 R/F2 4 0 R>>${jpg ? "/XObject<</Logo 5 0 R>>" : ""}>>/Contents ${first + 1 + i * 2} 0 R>>`,
     `<</Length ${c.length}>>\nstream\n${c}\nendstream`));
   let pdf = "%PDF-1.4\n";
   const at = objs.map((o, i) => { const pos = pdf.length; pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; return pos; });
   const xref = pdf.length;
   pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((a) => `${String(a).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`;
-  const name = tables.length === 1 ? `QR code - ${tables[0].label.replace(/[\\/:*?"<>|]/g, "-")}.pdf` : "QR codes das mesas.pdf";
-  _pdvDownload(new Blob([Uint8Array.from(pdf, (c) => c.charCodeAt(0))], { type: "application/pdf" }), name);
+  const file = tables.length === 1 ? `QR code - ${tables[0].label.replace(/[\\/:*?"<>|]/g, "-")}.pdf` : "QR codes das mesas.pdf";
+  _pdvDownload(new Blob([Uint8Array.from(pdf, (c) => c.charCodeAt(0))], { type: "application/pdf" }), file);
 }
 
 // =====================================================================
 // Peças comuns
 // =====================================================================
+const PDV_LATE = 20, PDV_SLOW = 12; // minutos na cozinha: vermelho e amarelo
+const PDV_D = {
+  plus: "M12 5V19M5 12H19", minus: "M5 12H19", x: "M6 6L18 18M18 6L6 18", check: "M5 12L10 17L19 7", back: "M15 5L8 12L15 19", go: "M9 6L15 12L9 18",
+  print: "M7 9V3H17V9M7 18H4V9H20V18H17M7 14H17V21H7Z", move: "M4 8H18L14 4M20 16H6L10 20", pct: "M6 18L18 6M7.5 5.5a2 2 0 1 0 .01 0M16.5 14.5a2 2 0 1 0 .01 0",
+  call: "M6 16V11a6 6 0 0 1 12 0V16L19.5 18H4.5ZM10 21H14", bill: "M6 3H18V21L15 19L12 21L9 19L6 21ZM9 8H15M9 12H15", clock: "M12 7V12L15 14M12 3a9 9 0 1 0 .01 0",
+  download: "M12 4V15M7 11L12 16L17 11M5 20H19", upload: "M12 16V4M7 9L12 4L17 9M5 20H19", link: "M10 14a4 4 0 0 0 6 0L19 11a4 4 0 0 0-6-6L12 6M14 10a4 4 0 0 0-6 0L5 13a4 4 0 0 0 6 6L12 18",
+  pix: "M12 3L21 12L12 21L3 12ZM8 12L12 8L16 12L12 16Z", card: "M3 6H21V18H3ZM3 10H21M6 15H10", cash: "M3 6H21V18H3ZM12 9.5a2.5 2.5 0 1 0 .01 0", food: "M7 3V9a2.5 2.5 0 0 0 5 0V3M9.5 11.5V21M17 3C15 5 15 10 17 12V21",
+};
+const PdvIc = ({ d, size = 18, w = 1.8 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" style={{ flex: "none", fill: "none", stroke: "currentColor", strokeWidth: w, strokeLinecap: "round", strokeLinejoin: "round" }}><path d={PDV_D[d]} /></svg>
+);
+
 // Mesma janela no desktop (Modal) e no celular (BottomSheet).
 function PdvDialog({ mobile, title, subtitle, onClose, footer, width, children }) {
   return mobile
@@ -311,8 +354,8 @@ function PdvDialog({ mobile, title, subtitle, onClose, footer, width, children }
 function PdvForm({ mobile, title, subtitle, onClose, label, onSubmit, disabled, width = 440, danger, children }) {
   return (
     <PdvDialog mobile={mobile} title={title} subtitle={subtitle} onClose={onClose} width={width} footer={<>
-      <button className="btn" onClick={onClose} style={mobile ? { height: 44 } : undefined}>Cancelar</button>
-      <CkBusyButton variant={danger ? "danger" : "primary"} disabled={disabled} style={mobile ? { height: 44 } : undefined}
+      <button className="btn" onClick={onClose} style={{ height: 44 }}>Cancelar</button>
+      <CkBusyButton variant={danger ? "danger" : "primary"} disabled={disabled} style={{ height: 44 }}
         onClick={async () => { if (await onSubmit()) onClose(); }}>{label}</CkBusyButton>
     </>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>{children}</div>
@@ -320,26 +363,97 @@ function PdvForm({ mobile, title, subtitle, onClose, label, onSubmit, disabled, 
   );
 }
 
+// Tela inteira por cima do sistema (lançar pedido; conta e pagamento no celular).
+// Portal: a página tem transform, que prenderia o position: fixed dentro dela.
+function PdvFull({ label, children }) {
+  return ReactDOM.createPortal(
+    <div role="dialog" aria-modal="true" aria-label={label} style={{ position: "fixed", inset: 0, zIndex: 200, background: "var(--bg-0)", color: "var(--fg-1)", display: "flex", flexDirection: "column", paddingTop: "env(safe-area-inset-top)", animation: "fadeUp 160ms ease both" }}>{children}</div>,
+    document.body);
+}
+
+const PdvIconBtn = ({ d, label, onClick, style }) => (
+  <button type="button" className="btn" data-variant="ghost" aria-label={label} title={label} onClick={onClick} style={{ width: 44, height: 44, padding: 0, justifyContent: "center", flex: "none", ...style }}><PdvIc d={d} size={19} w={2} /></button>
+);
+
+// Moldura da conta e do pagamento: painel ao lado (desktop) ou tela inteira (celular).
+function PdvFrame({ mobile, title, sub, onBack, onClose, footer, children }) {
+  const body = (
+    <>
+      <div style={{ flex: "none", display: "flex", alignItems: "center", gap: 6, padding: mobile ? "8px 8px" : onBack ? "14px 14px 10px 8px" : "16px 14px 12px 22px", borderBottom: mobile ? "1px solid var(--line)" : 0 }}>
+        {(mobile || onBack) && <PdvIconBtn d="back" label="Voltar" onClick={onBack || onClose} />}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <h2 style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.2, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{title}</h2>
+          {sub && <div className="tnum" style={{ fontSize: 13, color: "var(--fg-3)" }}>{sub}</div>}
+        </div>
+        {!mobile && !onBack && <PdvIconBtn d="x" label="Fechar painel" onClick={onClose} />}
+      </div>
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: mobile ? 14 : "4px 22px 18px", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", alignContent: "start", gap: 14 }}>{children}</div>
+      {footer && <div style={{ flex: "none", padding: mobile ? "12px 14px calc(14px + env(safe-area-inset-bottom))" : "14px 22px 20px", background: "var(--bg-1)", borderTop: "1px solid var(--line)", display: "grid", gap: 12 }}>{footer}</div>}
+    </>
+  );
+  return mobile ? <PdvFull label={title}>{body}</PdvFull>
+    : <aside aria-label={title} style={{ width: 400, flex: "none", display: "flex", flexDirection: "column", minHeight: 0, background: "var(--bg-1)", borderLeft: "1px solid var(--line)" }}>{body}</aside>;
+}
+
 function PdvEmpty({ title, children }) {
   return (
-    <div style={{ padding: "36px 20px", textAlign: "center", border: "1px dashed var(--line-strong)", borderRadius: 14, color: "var(--fg-2)", fontSize: 14 }}>
-      <div style={{ fontSize: 16, fontWeight: 600, color: "var(--fg-0)", marginBottom: 6 }}>{title}</div>
+    <div style={{ padding: "36px 20px", textAlign: "center", border: "1px dashed var(--line-strong)", borderRadius: 16, color: "var(--fg-2)", fontSize: 14 }}>
+      <div style={{ fontSize: 17, fontWeight: 600, color: "var(--fg-0)", marginBottom: 6 }}>{title}</div>
       {children}
     </div>
   );
 }
 
+const PdvH2 = ({ children, style }) => <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em", color: "var(--fg-0)", ...style }}>{children}</h2>;
+const _pdvCard = { background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 16, minWidth: 0 };
+
 function PdvOptionText({ options, style }) {
   const lines = pdvOptionLines(options);
-  return lines.length > 0 && <span style={{ display: "block", fontSize: 12.5, color: "var(--fg-2)", ...style }}>{lines.map((t) => <span key={t} style={{ display: "block" }}>{t}</span>)}</span>;
+  return lines.length > 0 && <span style={{ display: "block", fontSize: 13, color: "var(--fg-3)", ...style }}>{lines.map((t) => <span key={t} style={{ display: "block" }}>{t}</span>)}</span>;
 }
 
 const _pdvRow = { display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, fontSize: 14 };
 function PdvLine({ label, value, strong, big }) {
   return (
-    <div style={{ ..._pdvRow, color: strong ? "var(--fg-0)" : "var(--fg-2)", fontWeight: strong ? 600 : 400, fontSize: big ? 18 : 14 }}>
-      <span>{label}</span><span className="tnum">{value}</span>
+    <div style={{ ..._pdvRow, color: strong ? "var(--fg-0)" : "var(--fg-2)", fontWeight: strong ? 600 : 400 }}>
+      <span>{label}</span><span className="tnum" style={big ? { fontSize: 26, letterSpacing: "-0.03em", lineHeight: 1.2 } : undefined}>{value}</span>
     </div>
+  );
+}
+
+const _pdvStep = { width: 44, height: 44, padding: 0, border: 0, background: "transparent", color: "var(--fg-0)", display: "grid", placeItems: "center", cursor: "pointer" };
+function PdvStepper({ name, qty, onLess, onMore, moreOff }) {
+  return (
+    <span style={{ flex: "none", display: "inline-flex", alignItems: "center", border: "1px solid var(--line-strong)", borderRadius: 10, background: "var(--bg-1)" }}>
+      <button type="button" aria-label={`Diminuir ${name}`} onClick={onLess} style={_pdvStep}><PdvIc d="minus" size={15} w={2} /></button>
+      <b className="tnum" style={{ minWidth: 20, textAlign: "center", color: "var(--fg-0)" }}>{qty}</b>
+      <button type="button" aria-label={`Aumentar ${name}`} disabled={moreOff} onClick={onMore} style={{ ..._pdvStep, opacity: moreOff ? 0.35 : 1 }}><PdvIc d="plus" size={15} w={2} /></button>
+    </span>
+  );
+}
+
+// Chave liga/desliga com trava de duplo clique e aviso de carregando.
+function PdvSwitch({ on, label, text, tone, onToggle }) {
+  const [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+  const run = async () => { if (lock.current) return; lock.current = true; setBusy(true); try { await onToggle(); } finally { lock.current = false; setBusy(false); } };
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={label} aria-busy={busy} onClick={run} style={{ flex: "none", display: "inline-flex", alignItems: "center", gap: 8, minHeight: 44, padding: 0, border: 0, background: "transparent", fontFamily: "inherit", cursor: "pointer", fontSize: 13, fontWeight: 500, color: tone || "var(--fg-2)" }}>
+      {(busy || text) && <span>{busy ? "Carregando…" : text}</span>}
+      <span style={{ position: "relative", width: 48, height: 28, borderRadius: 14, background: on ? "var(--ok)" : "var(--line-strong)", opacity: busy ? 0.6 : 1 }}>
+        <span style={{ position: "absolute", top: 3, left: on ? 23 : 3, width: 22, height: 22, borderRadius: "50%", background: "#fff" }} />
+      </span>
+    </button>
+  );
+}
+
+function PdvSearch({ value, onChange, height = 44, style }) {
+  return (
+    <label style={{ position: "relative", display: "flex", alignItems: "center", minWidth: 0, ...style }}>
+      <span style={{ position: "absolute", left: 13, display: "grid", color: "var(--fg-3)", pointerEvents: "none" }}><I.Search size={16} style={{ color: "inherit" }} /></span>
+      <input type="search" aria-label="Buscar item" placeholder="Buscar item" value={value} onChange={(e) => onChange(e.target.value)}
+        style={{ width: "100%", height, padding: "0 12px 0 39px", borderRadius: 12, border: "1px solid var(--line)", background: "var(--bg-1)", color: "var(--fg-0)", fontFamily: "inherit", fontSize: 15 }} />
+    </label>
   );
 }
 
@@ -350,12 +464,12 @@ function PdvOpenCash({ d, mobile }) {
   return (
     <PdvEmpty title="O caixa está fechado">
       <div style={{ marginBottom: 14 }}>Abra o caixa para liberar as mesas, os garçons e os pedidos pelo QR code.</div>
-      <button className="btn" data-variant="primary" onClick={() => setOpen(true)} style={{ height: 44 }}>Abrir caixa</button>
+      <button className="btn" data-variant="primary" onClick={() => setOpen(true)} style={{ height: 48, fontSize: 15 }}>Abrir caixa</button>
       {open && (
         <PdvForm mobile={mobile} title="Abrir caixa" label="Abrir caixa" disabled={amount == null} onClose={() => setOpen(false)}
           onSubmit={() => d.run("open_cash", { amount }, "Caixa aberto")}>
           <FormRow label="Dinheiro na gaveta (R$)" hint="Troco inicial. Deixe vazio se não houver.">
-            <input className="input" autoFocus inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0,00" />
+            <input className="input" autoFocus inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0,00" style={{ height: 48, fontSize: 18 }} />
           </FormRow>
         </PdvForm>
       )}
@@ -366,28 +480,50 @@ function PdvOpenCash({ d, mobile }) {
 // =====================================================================
 // Mesas
 // =====================================================================
+const PDV_FLAG = {
+  call:  { label: "Chamando", d: "call", bg: "var(--crit)", fg: "var(--on-tone)" },
+  bill:  { label: "Pediu a conta", d: "bill", bg: "var(--attn)", fg: "var(--attn-fg)" },
+  ready: { label: "Pronto para servir", d: "check", bg: "var(--ok)", fg: "var(--on-tone)" },
+  late:  { label: "Atrasado", d: "clock" }, // só o selo: não pede ação do salão
+};
+const _pdvFlag = (tab, callAt) => (callAt ? "call" : tab?.bill_requested_at ? "bill" : tab?.readyCount ? "ready"
+  : tab?.orders.some((o) => (o.status === "new" || o.status === "preparing") && _pdvMin(o.created_at) >= PDV_LATE) ? "late" : null);
+// "Mesa 12" → número grande; outros nomes ("Varanda 3") mantêm a palavra em cima.
+const _pdvShort = (label) => { const m = /^(.*?)\s*(\d+)$/.exec(label); return m ? { word: /^mesa$/i.test(m[1]) ? "" : m[1], num: m[2] } : { word: label, num: "" }; };
+
 function PdvTile({ title, tab, callAt, selected, onClick }) {
-  const flag = callAt ? { tone: "crit", label: "Chamando" } : tab?.bill_requested_at ? { tone: "warn", label: "Pediu a conta" } : tab?.readyCount ? { tone: "ok", label: "Pronto p/ servir" } : null;
+  const key = _pdvFlag(tab, callAt), flag = PDV_FLAG[key], solid = flag?.bg, soft = solid ? "inherit" : "var(--fg-3)";
+  const { word, num } = _pdvShort(title);
   return (
-    <button type="button" onClick={onClick} aria-pressed={selected} style={{
-      display: "flex", flexDirection: "column", alignItems: "flex-start", justifyContent: "space-between", gap: 8, minHeight: 112, padding: "12px 14px",
-      borderRadius: 14, textAlign: "left", fontFamily: "inherit", cursor: "pointer", color: "var(--fg-0)", minWidth: 0,
-      background: tab ? "var(--bg-1)" : "transparent",
-      border: `${selected ? 2 : 1}px ${tab || callAt ? "solid" : "dashed"} ${selected ? "var(--fg-0)" : flag ? `var(--${flag.tone})` : "var(--line-strong)"}`,
+    <button type="button" onClick={onClick} aria-pressed={!!selected} aria-label={`${title}: ${flag ? flag.label + ", " : ""}${tab ? _pdvBRL(tab.total) : "livre"}`} style={{
+      display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6, minHeight: 122, minWidth: 0, padding: "12px 14px", borderRadius: 16,
+      textAlign: "left", fontFamily: "inherit", cursor: "pointer",
+      background: solid || (tab ? "var(--bg-1)" : "transparent"), color: solid ? flag.fg : tab ? "var(--fg-0)" : "var(--fg-3)",
+      border: `1.5px ${tab || solid ? "solid" : "dashed"} ${solid ? "transparent" : tab ? "var(--line)" : "var(--line-strong)"}`,
+      boxShadow: selected ? "0 0 0 2px var(--bg-0), 0 0 0 5px var(--fg-0)" : "none",
     }}>
-      <span style={{ fontSize: 16, fontWeight: 600, overflowWrap: "anywhere" }}>{title}</span>
-      {flag && <CkPill tone={flag.tone} dot>{flag.label}</CkPill>}
-      {tab
-        ? <span className="tnum" style={{ width: "100%", ..._pdvRow, fontSize: 13 }}><strong style={{ fontSize: 15 }}>{_pdvBRL(tab.total)}</strong><span style={{ color: "var(--fg-3)" }}>{_pdvAgo(tab.opened_at)}</span></span>
-        : <span style={{ fontSize: 13, color: "var(--fg-3)" }}>Livre</span>}
+      <span style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, width: "100%" }}>
+        <span style={{ minWidth: 0 }}>
+          {word && <span style={{ display: "block", fontSize: num ? 13 : 15.5, fontWeight: 600, lineHeight: 1.25, overflowWrap: "anywhere" }}>{word}</span>}
+          {num && <span className="tnum" style={{ fontSize: 32, fontWeight: 600, letterSpacing: "-0.04em", lineHeight: 1 }}>{num}</span>}
+        </span>
+        {tab && <span className="tnum" style={{ fontSize: 13, whiteSpace: "nowrap", color: soft }}>{_pdvAgo(tab.opened_at)}</span>}
+      </span>
+      {flag && <span style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: 6, minHeight: 24, fontSize: 13, fontWeight: 600, lineHeight: 1.2, borderRadius: 7, ...(solid ? {} : { padding: "0 8px", background: "var(--crit-soft)", color: "var(--crit)" }) }}><PdvIc d={flag.d} size={15} w={2} />{flag.label}</span>}
+      <span style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8, width: "100%" }}>
+        <span className="tnum" style={{ fontSize: 15, fontWeight: 600, whiteSpace: "nowrap" }}>{tab ? _pdvBRL(tab.total) : "Livre"}</span>
+        {tab?.opened_by_name && <span style={{ fontSize: 12.5, color: soft, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tab.opened_by_name}</span>}
+      </span>
     </button>
   );
 }
 
+// onOpen(id, pagar): abre a conta; com pagar = true já no pagamento.
 function PdvFloor({ d, mobile, selected, onOpen }) {
   const [free, setFree] = useState(null);   // mesa livre tocada
   const [loose, setLoose] = useState(false);
   const [name, setName] = useState("");
+  const [show, setShow] = useState("all");
   if (!d.cash) return <PdvOpenCash d={d} mobile={mobile} />;
 
   const openTab = async (payload) => {
@@ -395,30 +531,69 @@ function PdvFloor({ d, mobile, selected, onOpen }) {
     if (id) onOpen(id);
     return id;
   };
-  const grid = { display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(${mobile ? 140 : 156}px, 1fr))`, gap: 10 };
+  const openTable = (t) => (t.tab ? onOpen(t.tab.id) : setFree(t));
+  const alerts = [...d.tables.map((t) => ({ label: t.label, tab: t.tab, table: t, call_at: t.call_at })), ...d.loose.map((t) => ({ label: t.label, tab: t }))]
+    .map((x) => ({ ...x, flag: _pdvFlag(x.tab, x.call_at) })).filter((x) => PDV_FLAG[x.flag]?.bg)
+    .sort((a, b) => ["call", "bill", "ready"].indexOf(a.flag) - ["call", "bill", "ready"].indexOf(b.flag));
+  const busy = d.tables.filter((t) => t.tab).length;
+  const tables = d.tables.filter((t) => show === "all" || (show === "busy") === !!t.tab);
+  const grid = { display: "grid", gridTemplateColumns: mobile ? "repeat(2, minmax(0, 1fr))" : "repeat(auto-fill, minmax(150px, 1fr))", gap: mobile ? 10 : 12 };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      {alerts.length > 0 && (
+        <section aria-label="Precisam de atenção" style={{ display: "grid", gridTemplateColumns: mobile ? "minmax(0, 1fr)" : "repeat(auto-fit, minmax(300px, 1fr))", gap: mobile ? 8 : 10 }}>
+          {alerts.map((x) => {
+            const f = PDV_FLAG[x.flag], ready = x.flag === "ready" && x.tab.orders.find((o) => o.status === "ready");
+            return (
+              <div key={x.table?.id || x.tab.id} style={{ ..._pdvCard, borderRadius: 14, display: "flex", alignItems: "center", gap: 12, minHeight: 60, padding: "8px 10px" }}>
+                <span style={{ flex: "none", width: 40, height: 40, borderRadius: 11, background: f.bg, color: f.fg, display: "grid", placeItems: "center" }}><PdvIc d={f.d} size={20} w={2} /></span>
+                <button type="button" onClick={() => (x.table ? openTable(x.table) : onOpen(x.tab.id))} style={{ flex: 1, minWidth: 0, minHeight: 44, padding: 0, border: 0, background: "transparent", fontFamily: "inherit", textAlign: "left", cursor: "pointer", lineHeight: 1.3 }}>
+                  <span style={{ display: "block", fontSize: 14.5, fontWeight: 600, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{x.label}</span>
+                  <span className="tnum" style={{ display: "block", fontSize: 13, color: "var(--fg-3)" }}>{ready ? `Pronto · nº ${ready.number}` : `${f.label} · há ${_pdvAgo(x.flag === "call" ? x.call_at : x.tab.bill_requested_at)}`}</span>
+                </button>
+                {x.flag === "call" ? <CkBusyButton style={{ height: 44 }} onClick={() => d.run("clear_call", { table: x.table.id })}>Já atendi</CkBusyButton>
+                  : x.flag === "bill" ? <button type="button" className="btn" style={{ height: 44 }} onClick={() => onOpen(x.tab.id, true)}>Receber</button>
+                  : <CkBusyButton style={{ height: 44 }} onClick={() => d.run("status", { order: ready.id, status: "delivered" })}>Entregue</CkBusyButton>}
+              </div>
+            );
+          })}
+        </section>
+      )}
+
       {d.tables.length === 0
         ? <PdvEmpty title="Nenhuma mesa cadastrada">Cadastre as mesas em Configurar. Enquanto isso, dá para vender no balcão.</PdvEmpty>
-        : <div style={grid}>{d.tables.map((t) => <PdvTile key={t.id} title={t.label} tab={t.tab} callAt={t.call_at} selected={!!t.tab && t.tab.id === selected}
-            onClick={() => (t.tab ? onOpen(t.tab.id) : setFree(t))} />)}</div>}
-      <div>
-        <div style={{ ..._pdvRow, alignItems: "center", marginBottom: 10 }}>
-          <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>Balcão e comandas</h2>
-          <button className="btn" onClick={() => { setName(""); setLoose(true); }} style={mobile ? { height: 40 } : undefined}><I.Plus size={14} /> Nova comanda</button>
-        </div>
-        {d.loose.length === 0
-          ? <div style={{ fontSize: 13.5, color: "var(--fg-3)" }}>Nenhuma comanda avulsa aberta.</div>
-          : <div style={grid}>{d.loose.map((t) => <PdvTile key={t.id} title={t.label} tab={t} selected={t.id === selected} onClick={() => onOpen(t.id)} />)}</div>}
+        : (
+          <>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+              <PdvH2 style={{ flex: 1 }}>Salão</PdvH2>
+              <div role="group" aria-label="Mostrar mesas" style={{ display: "inline-flex", gap: 2, padding: 3, borderRadius: 12, background: "var(--bg-3)" }}>
+                {[["all", "Todas", d.tables.length], ["busy", "Ocupadas", busy], ["free", "Livres", d.tables.length - busy]].map(([id, label, n]) => (
+                  <button key={id} type="button" aria-pressed={show === id} onClick={() => setShow(id)} style={{ height: 38, padding: mobile ? "0 10px" : "0 14px", border: 0, borderRadius: 9, fontFamily: "inherit", fontSize: 14, fontWeight: 600, cursor: "pointer", background: show === id ? "var(--fg-0)" : "transparent", color: show === id ? "var(--bg-1)" : "var(--fg-2)" }}>
+                    {label} <span className="tnum" style={{ fontWeight: 500, opacity: 0.75 }}>{n}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div style={grid}>{tables.map((t) => <PdvTile key={t.id} title={t.label} tab={t.tab} callAt={t.call_at} selected={!!t.tab && t.tab.id === selected} onClick={() => openTable(t)} />)}</div>
+            {tables.length === 0 && <div style={{ fontSize: 14, color: "var(--fg-3)" }}>{show === "busy" ? "Nenhuma mesa ocupada." : "Nenhuma mesa livre."}</div>}
+          </>
+        )}
+
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <PdvH2 style={{ flex: 1 }}>Balcão e comandas</PdvH2>
+        <button className="btn" onClick={() => { setName(""); setLoose(true); }} style={{ height: 44 }}><PdvIc d="plus" size={15} w={2} /> Nova comanda</button>
       </div>
+      {d.loose.length === 0
+        ? <div style={{ fontSize: 14, color: "var(--fg-3)" }}>Nenhuma comanda avulsa aberta.</div>
+        : <div style={grid}>{d.loose.map((t) => <PdvTile key={t.id} title={t.label} tab={t} selected={t.id === selected} onClick={() => onOpen(t.id)} />)}</div>}
 
       {free && (
         <PdvForm mobile={mobile} title={`Abrir ${free.label}?`} label="Abrir mesa" onClose={() => setFree(null)} onSubmit={() => openTab({ table: free.id })}>
           {free.call_at && (
             <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 14, color: "var(--fg-1)" }}>
               <span style={{ flex: 1 }}>Esta mesa está chamando o garçom desde {_pdvTime(free.call_at)}.</span>
-              <CkBusyButton size="sm" onClick={async () => { if (await d.run("clear_call", { table: free.id })) setFree(null); }}>Já atendi</CkBusyButton>
+              <CkBusyButton style={{ height: 44 }} onClick={async () => { if (await d.run("clear_call", { table: free.id })) setFree(null); }}>Já atendi</CkBusyButton>
             </div>
           )}
           <div style={{ fontSize: 14, color: "var(--fg-2)" }}>Com a mesa aberta, garçom, caixa{d.settings.qr_ordering ? " e cliente (pelo QR code)" : ""} já podem lançar pedidos.</div>
@@ -427,7 +602,7 @@ function PdvFloor({ d, mobile, selected, onOpen }) {
       {loose && (
         <PdvForm mobile={mobile} title="Nova comanda" label="Abrir comanda" disabled={!name.trim()} onClose={() => setLoose(false)} onSubmit={() => openTab({ label: name })}>
           <FormRow label="Nome ou número" hint="Sem taxa de serviço; dá para incluir na conta.">
-            <input className="input" autoFocus maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Balcão - João" />
+            <input className="input" autoFocus maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Balcão - João" style={{ height: 44 }} />
           </FormRow>
         </PdvForm>
       )}
@@ -436,97 +611,98 @@ function PdvFloor({ d, mobile, selected, onOpen }) {
 }
 
 // Conta aberta (ou fechada, só para consulta): pedidos, ajustes e pagamento.
-function PdvTab({ d, tab, mobile, onClose }) {
-  const [dialog, setDialog] = useState(null); // order | pay | bill | move | {cancel: item}
+function PdvTab({ d, tab, mobile, startPay, onClose }) {
+  const [paying, setPaying] = useState(!!startPay);
+  const [dialog, setDialog] = useState(null); // order | bill | move | {cancel: item}
   const [reason, setReason] = useState("");
   const isOpen = tab.status === "open";
   const table = d.tables.find((t) => t.id === tab.table_id);
   const payments = tab.payments.filter((p) => !p.voided_at);
   const orders = [...tab.orders].reverse();
-  const h = mobile ? { height: 44 } : undefined;
   const close = () => setDialog(null);
 
+  if (paying && isOpen && tab.due > 0) return <PdvPay d={d} tab={tab} mobile={mobile} onBack={() => setPaying(false)} onPaid={onClose} />;
+
+  const act = (icon, label, onClick) => (
+    <button key={label} type="button" className="btn" onClick={onClick} style={{ flexDirection: "column", justifyContent: "center", gap: 5, height: 60, padding: "0 4px", borderRadius: 12, fontSize: 12.5, color: "var(--fg-2)" }}><PdvIc d={icon} />{label}</button>
+  );
+  const actions = [act("print", "Imprimir", () => pdvPrintBill(d, tab)), isOpen && act("move", "Mudar mesa", () => setDialog("move")), isOpen && d.isAdmin && act("pct", "Taxa e desconto", () => setDialog("bill"))].filter(Boolean);
+  const big = { height: 54, justifyContent: "center", fontSize: 16, fontWeight: 600, borderRadius: 12 };
+  const orderBtn = isOpen && <button className="btn" data-variant="primary" onClick={() => setDialog("order")} style={{ ...big, flex: mobile ? 1 : undefined }}><PdvIc d="plus" w={2} /> Lançar pedido</button>;
+  const payBtn = isOpen && (tab.due > 0
+    ? <button className="btn" onClick={() => setPaying(true)} style={{ ...big, flex: 1, background: "var(--fg-0)", borderColor: "var(--fg-0)", color: "var(--bg-1)" }}>Receber</button>
+    : !d.isAdmin && !payments.length ? <span style={{ flex: 1, alignSelf: "center", textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>Só um administrador fecha conta sem cobrar.</span>
+    : <CkBusyButton onClick={async () => { if (await d.run("close_tab", { tab: tab.id }, "Conta fechada")) onClose(); }} style={{ ...big, flex: 1 }}>{payments.length ? "Fechar conta" : "Fechar conta sem cobrar"}</CkBusyButton>);
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      {table?.call_at && (
-        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 10, background: "var(--crit-soft)", color: "var(--crit)", fontSize: 14, fontWeight: 500 }}>
-          <span style={{ flex: 1 }}>Mesa chamando desde {_pdvTime(table.call_at)}</span>
-          <CkBusyButton size="sm" onClick={() => d.run("clear_call", { table: table.id })}>Já atendi</CkBusyButton>
-        </div>
-      )}
-      {isOpen && (
-        <>
-          <button className="btn" data-variant="primary" onClick={() => setDialog("order")} style={{ height: 48, justifyContent: "center", fontSize: 15 }}><I.Plus size={16} style={{ color: "inherit" }} /> Lançar pedido</button>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            <button className="btn" style={h} onClick={() => pdvPrintBill(d, tab)}><I.Print size={14} /> Imprimir conta</button>
-            {d.isAdmin && <button className="btn" style={h} onClick={() => setDialog("bill")}>Taxa e desconto</button>}
-            <button className="btn" style={h} onClick={() => setDialog("move")}>Mudar de mesa</button>
-          </div>
-        </>
-      )}
-
-      {orders.length === 0 && <div style={{ padding: "18px 0", textAlign: "center", fontSize: 14, color: "var(--fg-3)" }}>Nenhum pedido ainda.</div>}
-      {orders.map((o) => {
-        const st = PDV_STATUS[o.status];
-        return (
-          <div key={o.id} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "10px 12px" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-              <span className="tnum" style={{ flex: 1, fontSize: 12.5, color: "var(--fg-3)" }}>nº {o.number} · {o.sector} · {_pdvTime(o.created_at)} · {o.by_name || PDV_ORIGIN[o.origin]}</span>
-              <CkPill tone={st.tone}>{st.label}</CkPill>
-              {isOpen && o.status === "ready" && <CkBusyButton size="sm" onClick={() => d.run("status", { order: o.id, status: "delivered" })}>Entregue</CkBusyButton>}
+    <PdvFrame mobile={mobile} title={tab.label} onClose={onClose}
+      sub={isOpen ? `Aberta há ${_pdvAgo(tab.opened_at)}${tab.opened_by_name ? ` · ${tab.opened_by_name}` : ""}` : `Fechada às ${_pdvTime(tab.closed_at)}`}
+      footer={<>
+        <div style={{ display: "grid", gap: 4 }}>
+          <PdvLine label="Consumo" value={_pdvBRL(tab.subtotal)} />
+          {tab.discount > 0 && <PdvLine label="Desconto" value={`− ${_pdvBRL(tab.discount)}`} />}
+          {tab.service > 0 && <PdvLine label={`Taxa de serviço (${Number(tab.service_pct)}%)`} value={_pdvBRL(tab.service)} />}
+          {payments.length > 0 && <PdvLine label="Total" value={_pdvBRL(tab.total)} />}
+          {payments.map((p) => (
+            <div key={p.id} style={{ ..._pdvRow, alignItems: "center", color: "var(--ok)" }}>
+              <span>Pago · {d.methodById[p.payment_method_id]?.label || "Outro"} · {_pdvTime(p.created_at)}</span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                <span className="tnum">− {_pdvBRL(p.amount)}</span>
+                {isOpen && <CkBusyButton size="sm" style={{ minHeight: 36 }} onClick={() => d.run("void_payment", { payment: p.id }, "Pagamento estornado no PDV")}>Estornar</CkBusyButton>}
+              </span>
             </div>
-            {o.items.map((i) => (
-              <div key={i.id} style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "4px 0", fontSize: 14, color: i.cancelled_at ? "var(--fg-3)" : "var(--fg-0)" }}>
-                <span style={{ flex: 1, minWidth: 0 }}>
-                  <span style={{ textDecoration: i.cancelled_at ? "line-through" : undefined }}><b className="tnum">{i.qty}x</b> {i.name}</span>
-                  <PdvOptionText options={i.options} />
-                  {(i.notes || i.cancelled_at) && <span style={{ display: "block", fontSize: 12.5, color: "var(--fg-3)" }}>{i.cancelled_at ? `Cancelado: ${i.cancel_reason}` : i.notes}</span>}
-                </span>
-                <span className="tnum" style={{ textDecoration: i.cancelled_at ? "line-through" : undefined }}>{_pdvBRL(i.line_total)}</span>
-                {isOpen && !i.cancelled_at && (
-                  <button className="btn" data-variant="ghost" data-size="sm" aria-label={`Cancelar ${i.name}`} title="Cancelar item" onClick={() => { setReason(""); setDialog({ cancel: i }); }}><I.X size={13} /></button>
-                )}
-              </div>
-            ))}
-          </div>
-        );
-      })}
-
-      <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 12, borderTop: "1px solid var(--line)" }}>
-        <PdvLine label="Consumo" value={_pdvBRL(tab.subtotal)} />
-        {tab.discount > 0 && <PdvLine label="Desconto" value={`− ${_pdvBRL(tab.discount)}`} />}
-        {tab.service > 0 && <PdvLine label={`Taxa de serviço (${Number(tab.service_pct)}%)`} value={_pdvBRL(tab.service)} />}
-        <PdvLine label="Total" value={_pdvBRL(tab.total)} strong big />
-        {payments.map((p) => (
-          <div key={p.id} style={{ ..._pdvRow, alignItems: "center", color: "var(--fg-2)" }}>
-            <span>Pago · {d.methodById[p.payment_method_id]?.label || "Outro"} · {_pdvTime(p.created_at)}</span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span className="tnum">{_pdvBRL(p.amount)}</span>
-              {isOpen && <CkBusyButton size="sm" onClick={() => d.run("void_payment", { payment: p.id }, "Pagamento estornado no PDV")}>Estornar</CkBusyButton>}
-            </span>
-          </div>
-        ))}
-        {isOpen && payments.length > 0 && <PdvLine label="Falta pagar" value={_pdvBRL(tab.due)} strong />}
-      </div>
-      {isOpen && (tab.due > 0
-        ? <button className="btn" data-variant="primary" onClick={() => setDialog("pay")} style={{ height: 48, justifyContent: "center", fontSize: 15 }}>Receber {_pdvBRL(tab.due)}</button>
-        : !d.isAdmin && !payments.length ? <span style={{ textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>Só um administrador fecha conta sem cobrar.</span>
-        : <CkBusyButton onClick={async () => { if (await d.run("close_tab", { tab: tab.id }, "Conta fechada")) onClose(); }} style={{ height: 48, justifyContent: "center", fontSize: 15 }}>{payments.length ? "Fechar conta" : "Fechar conta sem cobrar"}</CkBusyButton>)}
-      {!isOpen && (
-        <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn" style={h} onClick={() => pdvPrintBill(d, tab)}><I.Print size={14} /> Imprimir conta</button>
-          <CkBusyButton style={h} onClick={() => d.run("reopen_tab", { tab: tab.id }, "Conta reaberta")}>Reabrir conta</CkBusyButton>
+          ))}
+          <PdvLine label={isOpen && payments.length ? "Falta pagar" : "Total"} value={_pdvBRL(isOpen && payments.length ? tab.due : tab.total)} strong big />
+        </div>
+        {isOpen ? <div style={{ display: "flex", gap: 8 }}>{mobile && orderBtn}{payBtn}</div>
+          : <CkBusyButton style={big} onClick={() => d.run("reopen_tab", { tab: tab.id }, "Conta reaberta")}>Reabrir conta</CkBusyButton>}
+      </>}>
+      {table?.call_at && (
+        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 8px 8px 14px", borderRadius: 12, background: "var(--crit)", color: "var(--on-tone)", fontSize: 14, fontWeight: 600 }}>
+          <PdvIc d="call" w={2} /><span className="tnum" style={{ flex: 1 }}>Chamando desde {_pdvTime(table.call_at)}</span>
+          <CkBusyButton style={{ height: 44 }} onClick={() => d.run("clear_call", { table: table.id })}>Já atendi</CkBusyButton>
         </div>
       )}
+      {isOpen && tab.bill_requested_at && <div className="tnum" style={{ padding: "12px 14px", borderRadius: 12, background: "var(--attn)", color: "var(--attn-fg)", fontSize: 14, fontWeight: 600 }}>Conta pedida às {_pdvTime(tab.bill_requested_at)}</div>}
+      {!mobile && orderBtn}
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${actions.length}, minmax(0, 1fr))`, gap: 8 }}>{actions}</div>
+
+      <div style={mobile ? { ..._pdvCard, padding: "0 16px" } : undefined}>
+        {orders.length === 0 && <div style={{ padding: "28px 0", textAlign: "center", fontSize: 14, color: "var(--fg-3)", borderTop: mobile ? 0 : "1px solid var(--line)" }}>Nenhum pedido ainda.</div>}
+        {orders.map((o, n) => {
+          const ready = o.status === "ready", st = PDV_STATUS[o.status];
+          return (
+            <section key={o.id} style={{ padding: "12px 0", borderTop: mobile && n === 0 ? 0 : "1px solid var(--line)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, paddingBottom: 4 }}>
+                <span className="tnum" style={{ flex: 1, fontSize: 13, color: "var(--fg-3)" }}><b style={{ fontWeight: 600, color: "var(--fg-0)" }}>Nº {o.number}</b> · {_pdvTime(o.created_at)} · {o.sector} · {o.by_name || PDV_ORIGIN[o.origin]}</span>
+                <CkPill tone={st.tone} style={{ height: 24, borderRadius: 8, ...(ready ? { background: "var(--ok)", color: "var(--on-tone)" } : {}) }}>{st.label}</CkPill>
+              </div>
+              {o.items.map((i) => (
+                <div key={i.id} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "7px 0", fontSize: 14, color: i.cancelled_at ? "var(--fg-3)" : "var(--fg-0)" }}>
+                  <b className="tnum" style={{ flex: "none", width: 26, fontWeight: 600, color: "var(--fg-3)" }}>{i.qty}x</b>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ textDecoration: i.cancelled_at ? "line-through" : undefined }}>{i.name}</span>
+                    <PdvOptionText options={i.options} />
+                    {i.cancelled_at ? <span style={{ display: "block", fontSize: 13 }}>Cancelado: {i.cancel_reason}</span>
+                      : i.notes && <span style={{ display: "block", fontSize: 13, fontWeight: 600, color: "var(--warn)" }}>{i.notes}</span>}
+                  </span>
+                  <span className="tnum" style={{ textDecoration: i.cancelled_at ? "line-through" : undefined }}>{_pdvBRL(i.line_total)}</span>
+                  {isOpen && !i.cancelled_at && <PdvIconBtn d="x" label={`Cancelar ${i.name}`} onClick={() => { setReason(""); setDialog({ cancel: i }); }} style={{ margin: "-11px -13px -11px -8px", color: "var(--fg-3)" }} />}
+                </div>
+              ))}
+              {isOpen && ready && <CkBusyButton style={{ width: "100%", height: 44, marginTop: 6, justifyContent: "center", fontWeight: 600, borderColor: "var(--ok)", color: "var(--ok)" }} onClick={() => d.run("status", { order: o.id, status: "delivered" })}>Marcar entregue</CkBusyButton>}
+            </section>
+          );
+        })}
+      </div>
 
       {dialog === "order" && <PdvOrderEntry d={d} tab={tab} mobile={mobile} onClose={close} />}
-      {dialog === "pay" && <PdvPay d={d} tab={tab} mobile={mobile} onClose={close} onPaid={onClose} />}
       {dialog === "bill" && <PdvBillEdit d={d} tab={tab} mobile={mobile} onClose={close} />}
       {dialog === "move" && (
         <PdvDialog mobile={mobile} title={`Mudar ${tab.label} de lugar`} subtitle="Escolha uma mesa livre. Pedidos e pagamentos vão junto." onClose={close}>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             {d.tables.filter((t) => !t.tab).map((t) => (
-              <CkBusyButton key={t.id} style={{ height: 44 }} onClick={async () => { if (await d.run("move_tab", { tab: tab.id, table: t.id }, `Conta movida para ${t.label}`)) close(); }}>{t.label}</CkBusyButton>
+              <CkBusyButton key={t.id} style={{ height: 48 }} onClick={async () => { if (await d.run("move_tab", { tab: tab.id, table: t.id }, `Conta movida para ${t.label}`)) close(); }}>{t.label}</CkBusyButton>
             ))}
             {d.tables.every((t) => t.tab) && <span style={{ fontSize: 14, color: "var(--fg-3)" }}>Nenhuma mesa livre.</span>}
           </div>
@@ -535,10 +711,10 @@ function PdvTab({ d, tab, mobile, onClose }) {
       {dialog?.cancel && (
         <PdvForm mobile={mobile} title="Cancelar item" subtitle={`${dialog.cancel.qty}x ${dialog.cancel.name} · ${_pdvBRL(dialog.cancel.line_total)}`} label="Cancelar item" danger
           disabled={!reason.trim()} onClose={close} onSubmit={() => d.run("cancel_item", { line: dialog.cancel.id, reason }, "Item cancelado")}>
-          <FormRow label="Motivo"><input className="input" autoFocus maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: lançado errado" /></FormRow>
+          <FormRow label="Motivo"><input className="input" autoFocus maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: lançado errado" style={{ height: 44 }} /></FormRow>
         </PdvForm>
       )}
-    </div>
+    </PdvFrame>
   );
 }
 
@@ -550,14 +726,16 @@ function PdvBillEdit({ d, tab, mobile, onClose }) {
     <PdvForm mobile={mobile} title="Taxa e desconto" label="Salvar" onClose={onClose} disabled={servicePct == null || discount == null}
       onSubmit={() => d.run("set_bill", { tab: tab.id, servicePct, discount })}>
       <FormRow label="Taxa de serviço (%)" hint="A taxa é opcional para o cliente. Use 0 para retirar.">
-        <input className="input" inputMode="decimal" value={pct} onChange={(e) => setPct(e.target.value)} />
+        <input className="input" inputMode="decimal" value={pct} onChange={(e) => setPct(e.target.value)} style={{ height: 44 }} />
       </FormRow>
-      <FormRow label="Desconto (R$)"><input className="input" inputMode="decimal" value={disc} onChange={(e) => setDisc(e.target.value)} placeholder="0,00" /></FormRow>
+      <FormRow label="Desconto (R$)"><input className="input" inputMode="decimal" value={disc} onChange={(e) => setDisc(e.target.value)} placeholder="0,00" style={{ height: 44 }} /></FormRow>
     </PdvForm>
   );
 }
 
-function PdvPay({ d, tab, mobile, onClose, onPaid }) {
+const PDV_METHOD_ICON = { pix: "pix", dinheiro: "cash", voucher: "food", vale: "food" };
+
+function PdvPay({ d, tab, mobile, onBack, onPaid }) {
   const [method, setMethod] = useState(null);
   const [people, setPeople] = useState(1);
   const [value, setValue] = useState(_pdvInput(tab.due));
@@ -567,157 +745,186 @@ function PdvPay({ d, tab, mobile, onClose, onPaid }) {
   const amount = pdvMoney(value);
   const isCash = d.methodById[method]?.slug === "dinheiro";
   const back = isCash && pdvMoney(received) != null && amount != null ? pdvMoney(received) - amount : null;
+  const paidN = tab.payments.filter((p) => !p.voided_at).length;
 
   const split = change((n) => { setPeople(n); setValue(_pdvInput(pdvSplit(tab.due, n))); });
   const submit = async () => {
     const out = await d.run("pay", { tab: tab.id, method, amount, key: key.current });
-    if (!out) return false;
+    if (!out) return;
     window.showToast?.(out.closed ? `${tab.label} · conta paga e fechada` : `Pagamento de ${_pdvBRL(amount)} recebido`, { tone: "ok" });
-    if (out.closed) { onPaid(); return true; }
+    if (out.closed) { onPaid(); return; }
     // Conta dividida: prepara a parte da próxima pessoa.
     key.current = crypto.randomUUID();
     const due = Math.round((tab.due - amount) * 100) / 100, left = Math.max(1, people - 1);
     setPeople(left); setValue(_pdvInput(pdvSplit(due, left))); setMethod(null); setReceived("");
-    return false;
   };
+  const big = { width: 44, height: 44, padding: 0, justifyContent: "center" };
+  const notes = amount ? [["Valor exato", amount], ...[50, 100, 200].filter((v) => v > amount).map((v) => [`R$ ${v}`, v])] : [];
 
   return (
-    <PdvForm mobile={mobile} title={`Receber · ${tab.label}`} subtitle={`Falta pagar ${_pdvBRL(tab.due)}`} label={amount ? `Confirmar ${_pdvBRL(amount)}` : "Confirmar"} width={480}
-      disabled={!method || !amount || amount > tab.due || (back != null && back < 0)} onClose={onClose} onSubmit={submit}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <span style={{ flex: 1, fontSize: 14, color: "var(--fg-1)" }}>Dividir por</span>
-        <button className="btn" aria-label="Menos uma pessoa" disabled={people <= 1} onClick={() => split(people - 1)} style={{ width: 44, height: 44, justifyContent: "center" }}>−</button>
-        <span className="tnum" style={{ minWidth: 76, textAlign: "center", fontSize: 15, fontWeight: 600 }}>{people} {people === 1 ? "pessoa" : "pessoas"}</span>
-        <button className="btn" aria-label="Mais uma pessoa" disabled={people >= 30} onClick={() => split(people + 1)} style={{ width: 44, height: 44, justifyContent: "center" }}>+</button>
+    <PdvFrame mobile={mobile} title={`Receber · ${tab.label}`} onBack={onBack} onClose={onBack} footer={
+      <CkBusyButton variant="primary" disabled={!method || !amount || amount > tab.due || (back != null && back < 0)} onClick={submit} style={{ height: 56, justifyContent: "center", fontSize: 17, borderRadius: 12 }}>
+        {!method ? "Escolha a forma de pagamento" : `Confirmar ${amount ? _pdvBRL(amount) : ""}`}
+      </CkBusyButton>}>
+      <div style={{ display: "grid", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 13, color: "var(--fg-3)" }}>Falta pagar</div>
+            <div className="tnum" style={{ fontSize: 36, fontWeight: 600, letterSpacing: "-0.04em", lineHeight: 1.1, color: "var(--fg-0)" }}>{_pdvBRL(tab.due)}</div>
+          </div>
+          <div className="tnum" style={{ textAlign: "right", fontSize: 13, color: "var(--fg-3)", paddingBottom: 4 }}>Total {_pdvBRL(tab.total)}{tab.paid > 0 && <div style={{ fontWeight: 600, color: "var(--ok)" }}>Já pago {_pdvBRL(tab.paid)}</div>}</div>
+        </div>
+        <div aria-hidden="true" style={{ height: 8, borderRadius: 4, background: "var(--bg-3)", overflow: "hidden" }}><div style={{ width: `${tab.total ? (tab.paid / tab.total) * 100 : 0}%`, height: "100%", background: "var(--ok)" }} /></div>
       </div>
-      <FormRow label="Valor deste pagamento (R$)" hint={amount > tab.due ? "Maior que o que falta pagar. Para troco, use o campo de valor recebido." : null}>
-        <input className="input" inputMode="decimal" value={value} onChange={(e) => change(setValue)(e.target.value)} style={{ fontSize: 20, fontWeight: 600, height: 48 }} />
-      </FormRow>
-      <div role="radiogroup" aria-label="Forma de pagamento" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
-        {d.methods.map((m) => (
-          <button key={m.id} type="button" role="radio" aria-checked={method === m.id} className="btn" data-variant={method === m.id ? "primary" : undefined}
-            onClick={() => change(setMethod)(m.id)} style={{ height: 48, justifyContent: "center" }}>{m.label}</button>
-        ))}
+
+      <div style={{ display: "grid", gap: 12, padding: 14, borderRadius: 14, background: mobile ? "var(--bg-1)" : "var(--bg-2)", border: mobile ? "1px solid var(--line)" : 0, fontSize: 14 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ flex: 1, fontWeight: 600, color: "var(--fg-0)" }}>Dividir por</span>
+          <button className="btn" aria-label="Menos uma pessoa" disabled={people <= 1} onClick={() => split(people - 1)} style={big}><PdvIc d="minus" size={16} w={2} /></button>
+          <span className="tnum" style={{ minWidth: 76, textAlign: "center", fontWeight: 600, color: "var(--fg-0)" }}>{people} {people === 1 ? "pessoa" : "pessoas"}</span>
+          <button className="btn" aria-label="Mais uma pessoa" disabled={people >= 30} onClick={() => split(people + 1)} style={big}><PdvIc d="plus" size={16} w={2} /></button>
+        </div>
+        {people > 1 && (
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {Array.from({ length: Math.min(people, 8) }, (_, i) => <span key={i} style={{ display: "inline-flex", alignItems: "center", height: 30, padding: "0 11px", borderRadius: 8, fontSize: 13, border: "1px solid var(--line)", fontWeight: i ? 500 : 600, background: i ? "transparent" : "var(--accent-soft)", color: i ? "var(--fg-2)" : "var(--accent-bright)" }}>Pessoa {paidN + i + 1}</span>)}
+          </div>
+        )}
+        <label style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <span style={{ flex: 1, fontWeight: 600, color: "var(--fg-0)" }}>{people > 1 ? "Parte desta pessoa" : "Valor deste pagamento"} (R$)</span>
+          <input className="input tnum" inputMode="decimal" value={value} onChange={(e) => change(setValue)(e.target.value)} style={{ width: 140, height: 48, fontSize: 19, fontWeight: 600, textAlign: "right" }} />
+        </label>
+        {amount > tab.due && <div role="alert" style={{ fontSize: 13, color: "var(--crit)" }}>Maior que o que falta pagar. Para troco, use o valor recebido em dinheiro.</div>}
+      </div>
+
+      <div style={{ display: "grid", gap: 10 }}>
+        <PdvH2 style={{ fontSize: 14 }}>Forma de pagamento</PdvH2>
+        <div role="radiogroup" aria-label="Forma de pagamento" style={{ display: "grid", gridTemplateColumns: `repeat(${mobile ? 2 : 3}, minmax(0, 1fr))`, gap: 8 }}>
+          {d.methods.map((m) => {
+            const on = method === m.id;
+            return (
+              <button key={m.id} type="button" role="radio" aria-checked={on} onClick={() => change(setMethod)(m.id)} style={{
+                display: "flex", flexDirection: mobile ? "row" : "column", alignItems: mobile ? "center" : "flex-start", justifyContent: mobile ? "flex-start" : "space-between", gap: 10, minHeight: mobile ? 56 : 78, padding: 11, minWidth: 0,
+                borderRadius: 12, fontFamily: "inherit", fontSize: 13.5, fontWeight: 600, textAlign: "left", cursor: "pointer",
+                border: `1.5px solid ${on ? "var(--accent-bright)" : "var(--line)"}`, background: on ? "var(--accent-soft)" : "var(--bg-1)", color: on ? "var(--accent-bright)" : "var(--fg-0)",
+              }}><PdvIc d={PDV_METHOD_ICON[m.slug] || "card"} size={21} w={1.7} /><span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{m.label}</span></button>
+            );
+          })}
+        </div>
       </div>
       {isCash && (
-        <FormRow label="Valor recebido (R$)" hint={back == null ? "Opcional, para calcular o troco." : back < 0 ? "Valor recebido menor que o pagamento." : null}>
-          <input className="input" inputMode="decimal" value={received} onChange={(e) => setReceived(e.target.value)} placeholder="0,00" />
-        </FormRow>
+        <div style={{ display: "grid", gap: 10 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {notes.map(([label, v]) => <button key={label} type="button" className="btn" aria-pressed={pdvMoney(received) === v} onClick={() => setReceived(_pdvInput(v))} style={{ height: 44, fontWeight: 600, ...(pdvMoney(received) === v ? { background: "var(--fg-0)", borderColor: "var(--fg-0)", color: "var(--bg-1)" } : {}) }}>{label}</button>)}
+          </div>
+          <FormRow label="Valor recebido (R$)" hint={back == null ? "Opcional, para calcular o troco." : back < 0 ? "Valor recebido menor que o pagamento." : null}>
+            <input className="input tnum" inputMode="decimal" value={received} onChange={(e) => setReceived(e.target.value)} placeholder="0,00" style={{ height: 48, fontSize: 17 }} />
+          </FormRow>
+          {back != null && back >= 0 && <div className="tnum" style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", padding: "12px 14px", borderRadius: 12, background: "var(--ok-soft)", color: "var(--ok)", fontWeight: 600 }}><span>Troco</span><span style={{ fontSize: 22, letterSpacing: "-0.02em" }}>{_pdvBRL(back)}</span></div>}
+        </div>
       )}
-      {back != null && back >= 0 && <PdvLine label="Troco" value={_pdvBRL(back)} strong big />}
-    </PdvForm>
+    </PdvFrame>
   );
 }
 
-// Blocos com foto (categorias e itens). cells = [{ key, photo, title, sub, desc?, badge?, disabled?, onClick }]
-function PdvPhotoGrid({ cells, mobile }) {
-  return (
-    <div style={{ display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(${mobile ? "100px" : "clamp(130px, 9.6vw, 200px)"}, 1fr))`, gap: 10 }}>
-      {cells.map((c) => (
-        <button key={c.key} type="button" disabled={c.disabled} onClick={c.onClick} title={c.desc || undefined} style={{
-          position: "relative", display: "flex", flexDirection: "column", padding: 0, overflow: "hidden", borderRadius: 12,
-          border: `1px solid ${c.badge ? "var(--fg-0)" : "var(--line)"}`, background: "var(--bg-1)", color: "var(--fg-0)", fontFamily: "inherit",
-          textAlign: "left", cursor: c.disabled ? "default" : "pointer", opacity: c.disabled ? 0.5 : 1,
-        }}>
-          {c.photo
-            ? <img src={_pdvPhoto(c.photo)} alt="" loading="lazy" style={{ width: "100%", aspectRatio: "4 / 3", objectFit: "cover", display: "block" }} />
-            : <span style={{ width: "100%", aspectRatio: "4 / 3", background: "var(--bg-3)", display: "grid", placeItems: "center", color: "var(--fg-3)", fontSize: 22, fontWeight: 600 }}>{c.title.slice(0, 1)}</span>}
-          {c.badge > 0 && <span className="tnum" style={{ position: "absolute", top: 8, right: 8, minWidth: 26, height: 26, padding: "0 8px", borderRadius: 13, background: "var(--fg-0)", color: "var(--bg-1)", fontSize: 13, fontWeight: 700, display: "grid", placeItems: "center" }}>{c.badge}</span>}
-          <span style={{ padding: "8px 10px 10px", fontSize: 13, fontWeight: 600, lineHeight: 1.25, overflowWrap: "anywhere", hyphens: "auto" }}>
-            {c.title}
-            {c.desc && <span style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", marginTop: 3, fontSize: 12, fontWeight: 400, color: "var(--fg-3)" }}>{c.desc}</span>}
-            <span className="tnum" style={{ display: "block", marginTop: 3, fontSize: 12.5, fontWeight: c.desc == null ? 400 : 600, color: c.desc == null ? "var(--fg-3)" : "var(--fg-0)" }}>{c.sub}</span>
-          </span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-const PdvCategories = ({ items, mobile, onPick }) => (
-  <PdvPhotoGrid mobile={mobile} cells={pdvCategories(items).map((c) => ({ key: c.name, photo: c.photo, title: c.name, sub: `${c.count} ${c.count === 1 ? "item" : "itens"}`, onClick: () => onPick(c.name) }))} />
-);
-
+// =====================================================================
+// Lançar pedido
+// =====================================================================
 const _pdvPriceText = (i) => { const p = pdvFrom(i); return `${p.from ? "a partir de " : ""}${_pdvBRL(p.price)}`; };
+const PdvImg = ({ path, name, style }) => (path
+  ? <img src={_pdvPhoto(path)} alt="" loading="lazy" style={{ objectFit: "cover", display: "block", flex: "none", ...style }} />
+  : <span aria-hidden="true" style={{ background: "var(--bg-3)", display: "grid", placeItems: "center", color: "var(--fg-3)", fontSize: 20, fontWeight: 600, flex: "none", ...style }}>{name.slice(0, 1)}</span>);
 
-// Escolha dos complementos de um item, no lugar da lista do cardápio.
+// Escolha dos complementos de um item, por cima do cardápio.
 function PdvOptions({ item, mobile, onBack, onAdd }) {
   const [picks, setPicks] = useState([]);
   const missing = pdvMissing(item, picks);
   const rule = (g) => (g.min === g.max ? `Escolha ${g.min}` : g.min ? (g.max >= 50 ? `Escolha pelo menos ${g.min}` : `Escolha de ${g.min} a ${g.max}`) : g.max >= 50 ? "Opcional" : `Opcional, até ${g.max}`);
-  return (
-    <div>
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
-        <button className="btn" onClick={onBack} style={{ height: 44 }}>← Voltar</button>
-        {item.photo_path && <img src={_pdvPhoto(item.photo_path)} alt="" style={{ width: 64, height: 48, borderRadius: 8, objectFit: "cover", flex: "none" }} />}
-        <div style={{ minWidth: 0 }}>
-          <strong style={{ display: "block", fontSize: 15, color: "var(--fg-0)" }}>{item.name}</strong>
-          {item.description && <span style={{ display: "block", fontSize: 12.5, color: "var(--fg-3)" }}>{item.description}</span>}
+  const groups = item.options.map((g) => {
+    const n = pdvGroupQty(g, picks), full = g.max > 1 && n >= g.max, done = n > 0 && n >= g.min;
+    return (
+      <section key={g.id} style={{ padding: "16px 0", borderTop: "1px solid var(--line)" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, paddingBottom: 10 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em", color: "var(--fg-0)" }}>{g.name}</h3>
+            <span className="tnum" style={{ fontSize: 13, color: "var(--fg-3)" }}>{rule(g)}{g.max > 1 && n > 0 ? ` · ${n} ${n === 1 ? "escolhido" : "escolhidos"}` : ""}</span>
+          </div>
+          <CkPill tone={done ? "ok" : g.min ? "warn" : "neutral"} style={{ height: 24, borderRadius: 8 }}>{done ? "Escolhido" : g.min ? "Obrigatório" : "Opcional"}</CkPill>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: mobile ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))", gap: 8 }}>
+          {g.options.map((o) => {
+            const q = pdvPickQty(picks, o.id), off = !o.available || (full && !q), one = g.max === 1;
+            return (
+              <div key={o.id} style={{ display: "flex", alignItems: "center", minHeight: 52, borderRadius: 12, border: `1.5px solid ${q ? "var(--accent-bright)" : "var(--line)"}`, background: q ? "var(--accent-soft)" : "var(--bg-1)", opacity: off ? 0.5 : 1 }}>
+                <button type="button" disabled={off} aria-pressed={q > 0} onClick={() => setPicks(pdvPick(g, picks, o.id, one && q && !g.min ? -1 : 1))} style={{ flex: 1, minWidth: 0, minHeight: 52, display: "flex", alignItems: "center", gap: 11, padding: "6px 12px", border: 0, background: "transparent", color: "var(--fg-0)", fontFamily: "inherit", fontSize: 14.5, fontWeight: 500, textAlign: "left", cursor: off ? "default" : "pointer" }}>
+                  <span style={{ flex: "none", width: 22, height: 22, borderRadius: one ? "50%" : 6, border: `2px solid ${q ? "var(--accent-bright)" : "var(--line-strong)"}`, background: q ? "var(--accent-bright)" : "transparent", color: "var(--accent-fg)", display: "grid", placeItems: "center" }}>{q > 0 && <PdvIc d="check" size={13} w={3} />}</span>
+                  {o.photo && <PdvImg path={o.photo} name={o.name} style={{ width: 40, height: 40, borderRadius: 8 }} />}
+                  <span style={{ flex: 1, minWidth: 0 }}>{o.name}{(!o.available || o.price > 0) && <span className="tnum" style={{ display: "block", fontSize: 13, fontWeight: 400, color: "var(--fg-2)" }}>{o.available ? `+ ${_pdvBRL(o.price)}` : "Esgotado"}</span>}</span>
+                </button>
+                {q > 0 && !one && <span style={{ paddingRight: 4 }}><PdvStepper name={o.name} qty={q} moreOff={full} onLess={() => setPicks(pdvPick(g, picks, o.id, -1))} onMore={() => setPicks(pdvPick(g, picks, o.id, 1))} /></span>}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    );
+  });
+  const add = (
+    <button className="btn" data-variant="primary" disabled={missing.length > 0} onClick={() => onAdd(picks)} style={{ width: "100%", minHeight: 54, justifyContent: "center", fontSize: 16, borderRadius: 12, whiteSpace: "normal" }}>
+      {missing.length ? `Falta escolher: ${missing[0].name}` : `Adicionar · ${_pdvBRL(pdvUnitPrice(item, picks))}`}
+    </button>
+  );
+  if (mobile) return (
+    <div role="dialog" aria-modal="true" aria-label={item.name} style={{ position: "absolute", inset: 0, zIndex: 2, display: "flex", flexDirection: "column", background: "var(--bg-1)" }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        <PdvImg path={item.photo_path} name={item.name} style={{ width: "100%", height: 210 }} />
+        <div style={{ padding: "0 16px" }}>
+          <div style={{ padding: "16px 0 14px" }}>
+            <h2 style={{ margin: 0, fontSize: 24, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.15, color: "var(--fg-0)" }}>{item.name}</h2>
+            {item.description && <p style={{ margin: "4px 0 0", fontSize: 14, color: "var(--fg-3)" }}>{item.description}</p>}
+          </div>
+          {groups}
         </div>
       </div>
-      {item.options.map((g) => {
-        const n = pdvGroupQty(g, picks), full = g.max > 1 && n >= g.max;
-        return (
-          <section key={g.id} style={{ marginBottom: 18 }}>
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: 8, marginBottom: 8 }}>
-              <strong style={{ fontSize: 14, color: "var(--fg-0)" }}>{g.name}</strong>
-              <span className="tnum" style={{ fontSize: 12.5, fontWeight: n < g.min ? 600 : 400, color: n < g.min ? "var(--warn)" : "var(--fg-3)" }}>{rule(g)}{g.max > 1 && n > 0 ? ` · ${n} ${n === 1 ? "escolhido" : "escolhidos"}` : ""}</span>
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 8 }}>
-              {g.options.map((o) => {
-                const q = pdvPickQty(picks, o.id), off = !o.available || (full && !q);
-                return (
-                  <div key={o.id} style={{ display: "flex", alignItems: "center", minHeight: 48, borderRadius: 10, overflow: "hidden", border: `1px solid ${q ? "var(--fg-0)" : "var(--line)"}`, background: q ? "var(--bg-2)" : "var(--bg-1)", opacity: off ? 0.5 : 1 }}>
-                    <button type="button" disabled={off} aria-pressed={q > 0} onClick={() => setPicks(pdvPick(g, picks, o.id, g.max === 1 && q && !g.min ? -1 : 1))} style={{ flex: 1, minWidth: 0, minHeight: 48, display: "flex", alignItems: "center", gap: 10, padding: "6px 12px 6px 8px", border: 0, background: "transparent", color: "var(--fg-0)", fontFamily: "inherit", fontSize: 14, textAlign: "left", cursor: off ? "default" : "pointer" }}>
-                      {o.photo && <img src={_pdvPhoto(o.photo)} alt="" loading="lazy" style={{ width: 40, height: 40, borderRadius: 8, objectFit: "cover", flex: "none" }} />}
-                      <span style={{ flex: 1, minWidth: 0, paddingLeft: o.photo ? 0 : 4 }}>
-                        {o.name}
-                        {(!o.available || o.price > 0) && <span className="tnum" style={{ display: "block", fontSize: 12.5, color: "var(--fg-3)" }}>{o.available ? `+ ${_pdvBRL(o.price)}` : "Esgotado"}</span>}
-                      </span>
-                      {q > 0 && <b className="tnum">{g.max === 1 ? "✓" : `${q}x`}</b>}
-                    </button>
-                    {q > 0 && g.max > 1 && <button type="button" className="btn" aria-label={`Tirar um ${o.name}`} onClick={() => setPicks(pdvPick(g, picks, o.id, -1))} style={{ width: 40, height: 40, marginRight: 4, justifyContent: "center" }}>−</button>}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })}
-      <div style={{ position: "sticky", bottom: 0, padding: "10px 0 2px", background: "var(--bg-1)" }}>
-        <button className="btn" data-variant="primary" disabled={missing.length > 0} onClick={() => onAdd(picks)} style={{ width: "100%", height: 48, justifyContent: "center", fontSize: 15 }}>
-          {missing.length ? `Falta escolher: ${missing[0].name}` : `Adicionar ${_pdvBRL(pdvUnitPrice(item, picks))}`}
-        </button>
+      <button type="button" aria-label="Voltar ao cardápio" onClick={onBack} style={{ position: "absolute", top: 12, right: 12, width: 46, height: 46, border: 0, borderRadius: "50%", background: "#fff", color: "#16181b", display: "grid", placeItems: "center", cursor: "pointer" }}><PdvIc d="x" size={19} w={2} /></button>
+      <div style={{ flex: "none", padding: "10px 14px calc(14px + env(safe-area-inset-bottom))", borderTop: "1px solid var(--line)" }}>{add}</div>
+    </div>
+  );
+  return (
+    <div style={{ position: "absolute", inset: 0, zIndex: 2, background: "rgba(22,24,27,0.45)", display: "flex", alignItems: "center", justifyContent: "center", padding: 28 }}>
+      <div role="dialog" aria-modal="true" aria-label={item.name} style={{ width: 940, maxWidth: "100%", maxHeight: "100%", display: "flex", overflow: "hidden", borderRadius: 20, background: "var(--bg-1)" }}>
+        <div style={{ flex: "0 0 36%", minWidth: 0, background: "var(--sea)", color: "#fff", overflowY: "auto" }}>
+          <PdvImg path={item.photo_path} name={item.name} style={{ width: "100%", aspectRatio: "8 / 7" }} />
+          <div style={{ padding: "20px 24px 24px" }}>
+            <h2 style={{ margin: 0, fontSize: 25, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.15 }}>{item.name}</h2>
+            {item.description && <p style={{ margin: "8px 0 0", fontSize: 14.5, color: "#d5e6ec" }}>{item.description}</p>}
+          </div>
+        </div>
+        <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+          <div style={{ display: "flex", alignItems: "center", padding: "10px 10px 6px 24px" }}><strong style={{ flex: 1, fontSize: 15, color: "var(--fg-0)" }}>Monte o item</strong><PdvIconBtn d="x" label="Voltar ao cardápio" onClick={onBack} /></div>
+          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 24px" }}>{groups}</div>
+          <div style={{ padding: "14px 24px 20px", borderTop: "1px solid var(--line)" }}>{add}</div>
+        </div>
       </div>
     </div>
   );
 }
 
-// Volta aos blocos + uma aba por categoria.
-function PdvCategoryTabs({ items, value, onPick, style }) {
-  const box = useRef(null);
-  useEffect(() => { box.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ inline: "center", block: "nearest" }); }, [value]);
-  return (
-    <div style={{ display: "flex", alignItems: "center", gap: 8, flex: "none", minWidth: 0, ...style }}>
-      <button type="button" className="btn" onClick={() => onPick("all")} style={{ height: 36, flex: "none" }}>← Categorias</button>
-      <div ref={box} style={{ minWidth: 0 }}><CkChips tabs={pdvCategories(items).map((c) => ({ id: c.name, label: c.name }))} value={value} onChange={onPick} style={{ padding: 0, borderBottom: 0 }} /></div>
-    </div>
-  );
-}
-
-// Lançamento de pedido: cardápio de um lado, itens escolhidos do outro.
+// Cardápio inteiro numa tela: as categorias levam até a seção; itens escolhidos ao lado (celular: em outra etapa).
 function PdvOrderEntry({ d, tab, mobile, onClose }) {
-  const [cat, setCat] = useState("all");
+  const [cat, setCat] = useState(d.items[0]?.category);
   const [q, setQ] = useState("");
   const [cart, setCart] = useState([]); // [{ id, qty, notes, options: [{ id, qty }] }]
   const [choosing, setChoosing] = useState(null); // item com complementos
+  const [review, setReview] = useState(false); // celular: conferência
   const key = useRef(crypto.randomUUID());
+  const box = useRef(null), chips = useRef(null);
   const norm = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const term = norm(q.trim()); // a busca olha o cardápio inteiro
-  const pick = (c) => { setCat(c); setQ(""); };
-  const shown = d.items.filter((i) => (term ? norm(`${i.name} ${i.category}`).includes(term) : i.category === cat));
+  const cats = pdvCategories(d.items);
+  const sections = cats.map((c) => ({ ...c, items: d.items.filter((i) => i.category === c.name && (!term || norm(`${i.name} ${i.category}`).includes(term))) })).filter((c) => c.items.length);
   const byId = Object.fromEntries(d.items.map((i) => [i.id, i]));
-  const total = cart.reduce((s, l) => s + (byId[l.id] ? l.qty * pdvUnitPrice(byId[l.id], l.options) : 0), 0);
+  const lines = cart.map((l, n) => ({ ...l, n, item: byId[l.id] })).filter((l) => l.item);
+  const total = lines.reduce((s, l) => s + l.qty * pdvUnitPrice(l.item, l.options), 0), count = lines.reduce((s, l) => s + l.qty, 0);
   const edit = (next) => { key.current = crypto.randomUUID(); setCart(next); };
   const add = (i, options = []) => {
     const same = (l) => l.id === i.id && !l.notes && pdvPicksKey(l.options) === pdvPicksKey(options);
@@ -725,58 +932,142 @@ function PdvOrderEntry({ d, tab, mobile, onClose }) {
   };
   const patch = (n, p) => edit(cart.map((l, k) => (k === n ? { ...l, ...p } : l)).filter((l) => l.qty > 0));
 
+  const jump = (name) => {
+    setQ(""); setCat(name);
+    requestAnimationFrame(() => { const el = [...(box.current?.children || [])].find((x) => x.dataset.cat === name); if (el) box.current.scrollTop = el.offsetTop - box.current.offsetTop; });
+  };
+  const onScroll = () => {
+    const b = box.current, seen = [...b.children].filter((x) => x.dataset.cat && x.offsetTop - b.offsetTop <= b.scrollTop + 80).pop();
+    if (seen && seen.dataset.cat !== cat) setCat(seen.dataset.cat);
+  };
+  useEffect(() => { const on = chips.current?.querySelector("[aria-pressed=true]"); if (on) chips.current.scrollLeft = on.offsetLeft - (chips.current.clientWidth - on.offsetWidth) / 2; }, [cat]);
+  // Esc volta uma etapa; não descarta itens já escolhidos.
+  useEffect(() => {
+    const onKey = (e) => { if (e.key !== "Escape") return; if (choosing) setChoosing(null); else if (review) setReview(false); else if (!cart.length) onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [choosing, review, cart.length, onClose]);
+
   const send = async () => {
     const out = await d.run("order", { tab: tab.id, key: key.current, items: cart });
-    if (!out) { d.reloadCatalog(); return false; } // pode ter esgotado: atualiza o cardápio
+    if (!out) { d.reloadCatalog(); return; } // pode ter esgotado: atualiza o cardápio
     window.showToast?.(`Pedido nº ${out.number} enviado para o preparo`, { tone: "ok" });
-    return true;
+    onClose();
   };
 
-  const scroll = mobile ? { maxHeight: "56vh", overflowY: "auto" } : { flex: 1, minHeight: 0, overflowY: "auto" };
-  const pane = { display: "flex", flexDirection: "column", gap: 10, minWidth: 0, minHeight: 0 };
-  return (
-    <PdvForm mobile={mobile} title={`Pedido · ${tab.label}`} label={cart.length ? `Enviar ${_pdvBRL(total)}` : "Enviar"} width="96vw" disabled={!cart.length} onClose={onClose} onSubmit={send}>
-      {d.items.length === 0 && <PdvEmpty title="Cardápio vazio">Cadastre os itens na aba Cardápio.</PdvEmpty>}
-      {d.items.length > 0 && (
-        <div style={{ display: "grid", gridTemplateColumns: mobile ? "minmax(0, 1fr)" : "minmax(0, 1fr) clamp(280px, 26vw, 380px)", gap: 18, height: mobile ? undefined : "calc(92vh - 170px)" }}>
-          <div style={pane}>
-            {choosing ? (
-              <div style={scroll}><PdvOptions key={choosing.id} item={choosing} mobile={mobile} onBack={() => setChoosing(null)} onAdd={(options) => { add(choosing, options); setChoosing(null); }} /></div>
-            ) : (
-              <>
-                <div style={{ display: "flex", flex: "none" }}><CkSearch value={q} onChange={setQ} placeholder="Buscar item" width="100%" /></div>
-                {!term && cat !== "all" && <PdvCategoryTabs items={d.items} value={cat} onPick={pick} style={{ padding: 0 }} />}
-                <div style={scroll}>
-                  {!term && cat === "all" ? <PdvCategories items={d.items} mobile={mobile} onPick={pick} /> : (
-                    <PdvPhotoGrid mobile={mobile} cells={shown.map((i) => ({
-                      key: i.id, photo: i.photo_path, title: i.name, desc: i.description || "", sub: pdvSoldOut(i) ? "Esgotado" : _pdvPriceText(i), disabled: pdvSoldOut(i),
-                      badge: cart.reduce((s, l) => s + (l.id === i.id ? l.qty : 0), 0), onClick: () => (i.options?.length ? setChoosing(i) : add(i)),
-                    }))} />
-                  )}
-                  {(term || cat !== "all") && shown.length === 0 && <div style={{ padding: 24, textAlign: "center", fontSize: 14, color: "var(--fg-3)" }}>Nada encontrado.</div>}
-                </div>
-              </>
-            )}
+  const menu = (
+    <div ref={box} onScroll={onScroll} style={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: "auto", padding: mobile ? "0 14px 20px" : "0 20px 40px" }}>
+      {sections.map((c) => (
+        <section key={c.name} data-cat={c.name}>
+          <h2 style={{ margin: 0, padding: "18px 0 10px", fontSize: 18, fontWeight: 600, letterSpacing: "-0.02em", color: "var(--fg-0)" }}>{c.name}</h2>
+          <div style={{ display: "grid", gridTemplateColumns: mobile ? "repeat(2, minmax(0, 1fr))" : "repeat(auto-fill, minmax(168px, 1fr))", gap: mobile ? 10 : 12 }}>
+            {c.items.map((i) => {
+              const off = pdvSoldOut(i), n = cart.reduce((s, l) => s + (l.id === i.id ? l.qty : 0), 0);
+              return (
+                <button key={i.id} type="button" disabled={off} title={i.description || undefined} onClick={() => (i.options?.length ? setChoosing(i) : add(i))} style={{
+                  position: "relative", display: "flex", flexDirection: "column", minWidth: 0, padding: 0, overflow: "hidden", borderRadius: 14, fontFamily: "inherit", textAlign: "left", cursor: off ? "default" : "pointer",
+                  border: `1.5px solid ${n ? "var(--fg-0)" : "var(--line)"}`, background: "var(--bg-1)", color: "var(--fg-0)", opacity: off ? 0.5 : 1,
+                }}>
+                  <PdvImg path={i.photo_path} name={i.name} style={{ width: "100%", aspectRatio: mobile ? "3 / 2" : "4 / 3" }} />
+                  {n > 0 && <span className="tnum" style={{ position: "absolute", top: 8, right: 8, minWidth: 30, height: 30, padding: "0 9px", borderRadius: 15, background: "var(--fg-0)", color: "var(--bg-1)", fontSize: 14, fontWeight: 700, display: "grid", placeItems: "center" }}>{n}</span>}
+                  <span style={{ flex: 1, width: "100%", display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 4, padding: "9px 11px 11px" }}>
+                    <span style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.25, overflowWrap: "anywhere" }}>{i.name}</span>
+                    <span className="tnum" style={{ fontSize: 13.5, color: off ? "var(--crit)" : "var(--fg-1)" }}>{off ? "Esgotado" : _pdvPriceText(i)}</span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
-          <div style={{ ...pane, overflowY: mobile ? undefined : "auto" }}>
-            <strong style={{ fontSize: 14, color: "var(--fg-0)" }}>Itens do pedido</strong>
-            {cart.length === 0 && <span style={{ fontSize: 13.5, color: "var(--fg-3)" }}>Toque nos itens do cardápio para adicionar.</span>}
-            {cart.map((l, n) => byId[l.id] && (
-              <div key={n} style={{ flex: "none", border: "1px solid var(--line)", borderRadius: 10, padding: 10 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-                  <span style={{ flex: 1, minWidth: 0, fontSize: 14, color: "var(--fg-0)" }}>{byId[l.id].name}<span className="tnum" style={{ display: "block", fontSize: 12.5, color: "var(--fg-3)" }}>{_pdvBRL(l.qty * pdvUnitPrice(byId[l.id], l.options))}</span></span>
-                  <button className="btn" aria-label="Diminuir" onClick={() => patch(n, { qty: l.qty - 1 })} style={{ width: 40, height: 40, justifyContent: "center" }}>−</button>
-                  <b className="tnum" style={{ minWidth: 20, textAlign: "center" }}>{l.qty}</b>
-                  <button className="btn" aria-label="Aumentar" onClick={() => patch(n, { qty: Math.min(99, l.qty + 1) })} style={{ width: 40, height: 40, justifyContent: "center" }}>+</button>
-                </div>
-                <PdvOptionText options={pdvPicked(byId[l.id], l.options)} style={{ marginBottom: 8 }} />
-                <input className="input" aria-label={`Observação de ${byId[l.id].name}`} maxLength={200} value={l.notes} onChange={(e) => patch(n, { notes: e.target.value })} placeholder="Observação (ex.: sem cebola)" style={{ width: "100%" }} />
-              </div>
-            ))}
+        </section>
+      ))}
+      {!d.items.length && <div style={{ paddingTop: 24 }}><PdvEmpty title="Cardápio vazio">Cadastre os itens na aba Cardápio.</PdvEmpty></div>}
+      {d.items.length > 0 && !sections.length && <div style={{ padding: "60px 0", textAlign: "center", fontSize: 14, color: "var(--fg-3)" }}>Nada encontrado.</div>}
+    </div>
+  );
+  const cartList = (
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: mobile ? "0 16px" : "0 20px", background: "var(--bg-1)" }}>
+      {lines.length === 0 && <div style={{ padding: "48px 20px", textAlign: "center", fontSize: 14, color: "var(--fg-3)" }}>Toque nos itens do cardápio para montar o pedido.</div>}
+      {lines.map((l) => (
+        <div key={l.n} style={{ display: "grid", gap: 8, padding: "12px 0", borderTop: "1px solid var(--line)" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <PdvImg path={l.item.photo_path} name={l.item.name} style={{ width: 44, height: 44, borderRadius: 9 }} />
+            <span style={{ flex: 1, minWidth: 0, lineHeight: 1.3 }}>
+              <span style={{ display: "block", fontSize: 14.5, fontWeight: 600, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{l.item.name}</span>
+              <PdvOptionText options={pdvPicked(l.item, l.options)} />
+              <span className="tnum" style={{ fontSize: 13.5, color: "var(--fg-2)" }}>{_pdvBRL(l.qty * pdvUnitPrice(l.item, l.options))}</span>
+            </span>
+            <PdvStepper name={l.item.name} qty={l.qty} onLess={() => patch(l.n, { qty: l.qty - 1 })} onMore={() => patch(l.n, { qty: Math.min(99, l.qty + 1) })} />
           </div>
+          <input className="input" aria-label={`Observação de ${l.item.name}`} maxLength={200} value={l.notes} onChange={(e) => patch(l.n, { notes: e.target.value })} placeholder="Observação (ex.: sem cebola)" style={{ width: "100%", height: 44, fontSize: 14 }} />
         </div>
+      ))}
+    </div>
+  );
+  const foot = (
+    <div style={{ flex: "none", display: "grid", gap: 12, padding: mobile ? "12px 16px calc(14px + env(safe-area-inset-bottom))" : "14px 20px 20px", background: "var(--bg-1)", borderTop: "1px solid var(--line)" }}>
+      <PdvLine label="Total do pedido" value={_pdvBRL(total)} strong big />
+      <CkBusyButton variant="primary" disabled={!cart.length} onClick={send} style={{ height: 56, justifyContent: "center", fontSize: 17, borderRadius: 12 }}>Enviar para o preparo</CkBusyButton>
+    </div>
+  );
+  const head = (title, sub, onBack, right) => (
+    <header style={{ flex: "none", display: "flex", alignItems: "center", gap: 10, padding: mobile ? "8px 14px 8px 6px" : "12px 20px 12px 12px", background: "var(--bg-1)", borderBottom: "1px solid var(--line)" }}>
+      <PdvIconBtn d="back" label="Voltar" onClick={onBack} />
+      <div style={{ flex: 1, minWidth: 0, lineHeight: 1.25 }}>
+        <h1 style={{ margin: 0, fontSize: 21, fontWeight: 600, letterSpacing: "-0.025em", color: "var(--fg-0)", overflowWrap: "anywhere" }}>{title}</h1>
+        <span className="tnum" style={{ fontSize: 13, color: "var(--fg-3)" }}>{sub}</span>
+      </div>
+      {right}
+    </header>
+  );
+  const nItems = `${count} ${count === 1 ? "item" : "itens"}`;
+  const options = choosing && <PdvOptions key={choosing.id} item={choosing} mobile={mobile} onBack={() => setChoosing(null)} onAdd={(o) => { add(choosing, o); setChoosing(null); }} />;
+
+  if (mobile) return (
+    <PdvFull label={`Pedido · ${tab.label}`}>
+      {review ? <>{head("Conferir pedido", `${tab.label} · ${nItems}`, () => setReview(false))}{cartList}{foot}</> : (
+        <>
+          {head("Novo pedido", tab.label, onClose)}
+          <nav ref={chips} aria-label="Categorias" style={{ flex: "none", position: "relative", display: "flex", gap: 7, padding: "10px 14px", overflowX: "auto", scrollbarWidth: "none", borderBottom: "1px solid var(--line)" }}>
+            {cats.map((c) => <button key={c.name} type="button" className="btn" aria-pressed={!term && cat === c.name} onClick={() => jump(c.name)} style={{ flex: "none", height: 44, padding: "0 16px", borderRadius: 12, fontSize: 14.5, fontWeight: 600, ...(!term && cat === c.name ? { background: "var(--fg-0)", borderColor: "var(--fg-0)", color: "var(--bg-1)" } : { color: "var(--fg-2)" }) }}>{c.name}</button>)}
+          </nav>
+          <PdvSearch value={q} onChange={setQ} height={48} style={{ flex: "none", margin: "12px 14px 0" }} />
+          {menu}
+          {count > 0 && (
+            <div style={{ flex: "none", padding: "10px 14px calc(14px + env(safe-area-inset-bottom))", background: "var(--bg-1)", borderTop: "1px solid var(--line)" }}>
+              <button type="button" className="btn tnum" data-variant="primary" onClick={() => setReview(true)} style={{ width: "100%", height: 56, padding: "0 18px", gap: 10, borderRadius: 14, fontSize: 16 }}>
+                <span style={{ minWidth: 28, height: 28, padding: "0 8px", borderRadius: 9, background: "var(--accent-fg)", color: "var(--accent-bright)", display: "grid", placeItems: "center" }}>{count}</span>
+                <span style={{ flex: 1, textAlign: "left" }}>Conferir pedido</span><span>{_pdvBRL(total)}</span>
+              </button>
+            </div>
+          )}
+        </>
       )}
-    </PdvForm>
+      {options}
+    </PdvFull>
+  );
+  return (
+    <PdvFull label={`Pedido · ${tab.label}`}>
+      {head(tab.label, `Novo pedido · conta em ${_pdvBRL(tab.total)}`, onClose, <PdvSearch value={q} onChange={setQ} style={{ flex: "0 1 420px" }} />)}
+      <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
+        <nav aria-label="Categorias" style={{ flex: "none", width: 216, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4, padding: "14px 10px", borderRight: "1px solid var(--line)" }}>
+          {cats.map((c) => {
+            const on = !term && cat === c.name;
+            return (
+              <button key={c.name} type="button" aria-pressed={on} onClick={() => jump(c.name)} style={{ flex: "none", display: "flex", alignItems: "center", gap: 11, minHeight: 58, padding: "6px 10px 6px 7px", border: 0, borderRadius: 12, fontFamily: "inherit", fontSize: 14, fontWeight: 600, lineHeight: 1.2, textAlign: "left", cursor: "pointer", background: on ? "var(--fg-0)" : "transparent", color: on ? "var(--bg-1)" : "var(--fg-2)" }}>
+                <PdvImg path={c.photo} name={c.name} style={{ width: 46, height: 46, borderRadius: 9 }} /><span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{c.name}</span>
+              </button>
+            );
+          })}
+        </nav>
+        {menu}
+        <aside aria-label="Itens do pedido" style={{ flex: "none", width: "clamp(300px, 27vw, 380px)", display: "flex", flexDirection: "column", background: "var(--bg-1)", borderLeft: "1px solid var(--line)" }}>
+          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", padding: "18px 20px 12px" }}><PdvH2 style={{ fontSize: 18 }}>Pedido</PdvH2><span className="tnum" style={{ fontSize: 14, color: "var(--fg-3)" }}>{nItems}</span></div>
+          {cartList}
+          {foot}
+        </aside>
+      </div>
+      {options}
+    </PdvFull>
   );
 }
 
@@ -792,6 +1083,38 @@ function _pdvBeep() {
     osc.start(); osc.stop(ctx.currentTime + 0.35);
     osc.onended = () => ctx.close();
   } catch { /* navegador sem áudio: segue só o visual */ }
+}
+
+function PdvTicket({ d, o }) {
+  const min = _pdvMin(o.created_at), waiting = o.status !== "ready", late = waiting && min >= PDV_LATE, slow = waiting && !late && min >= PDV_SLOW;
+  const time = min < 100 ? [min, "min"] : [_pdvAgo(o.created_at), ""];
+  return (
+    <article style={{ overflow: "hidden", borderRadius: 16, background: "var(--bg-1)", border: `1.5px solid ${late ? "var(--crit)" : "var(--line)"}` }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", background: late ? "var(--crit)" : slow ? "var(--attn)" : "var(--bg-3)", color: late ? "var(--on-tone)" : slow ? "var(--attn-fg)" : "var(--fg-0)" }}>
+        <div style={{ flex: 1, minWidth: 0, lineHeight: 1.25 }}>
+          <h3 style={{ margin: 0, fontSize: 20, fontWeight: 600, letterSpacing: "-0.025em", overflowWrap: "anywhere" }}>{o.tab?.label}</h3>
+          <span className="tnum" style={{ fontSize: 12.5 }}>Nº {o.number} · {_pdvTime(o.created_at)} · {o.sector} · {o.by_name || PDV_ORIGIN[o.origin]}</span>
+        </div>
+        <span className="tnum" style={{ fontSize: 28, fontWeight: 600, letterSpacing: "-0.04em", lineHeight: 1, whiteSpace: "nowrap" }}>{time[0]}{time[1] && <span style={{ fontSize: 14, fontWeight: 500, letterSpacing: 0 }}> {time[1]}</span>}</span>
+      </div>
+      <div style={{ display: "grid", gap: 10, padding: 14 }}>
+        {o.items.map((i) => (
+          <div key={i.id} style={{ display: "flex", gap: 10, fontSize: 17, lineHeight: 1.3, color: i.cancelled_at ? "var(--fg-3)" : "var(--fg-0)", textDecoration: i.cancelled_at ? "line-through" : undefined }}>
+            <b className="tnum" style={{ flex: "none", minWidth: 28 }}>{i.qty}x</b>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ fontWeight: 500 }}>{i.name}</span>
+              <PdvOptionText options={i.options} style={{ fontSize: 15, color: "var(--fg-2)" }} />
+              {i.notes && <span style={{ display: "table", marginTop: 4, padding: "2px 9px", borderRadius: 7, background: "var(--attn)", color: "var(--attn-fg)", fontSize: 15, fontWeight: 600 }}>{i.notes}</span>}
+            </span>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: "flex", gap: 8, padding: "0 14px 14px" }}>
+        <CkBusyButton variant="primary" style={{ flex: 1, height: 52, justifyContent: "center", fontSize: 16, borderRadius: 12 }} onClick={() => d.run("status", { order: o.id, status: PDV_STATUS[o.status].next })}>{PDV_STATUS[o.status].action}</CkBusyButton>
+        <button type="button" className="btn" aria-label="Imprimir pedido" title="Imprimir pedido" style={{ width: 52, height: 52, padding: 0, justifyContent: "center", borderRadius: 12 }} onClick={() => pdvPrintOrder(o)}><PdvIc d="print" size={19} /></button>
+      </div>
+    </article>
+  );
 }
 
 function PdvKitchen({ d, mobile }) {
@@ -812,42 +1135,25 @@ function PdvKitchen({ d, mobile }) {
   }, [newIds]);
 
   if (!d.cash) return <PdvOpenCash d={d} mobile={mobile} />;
-  const cols = ["new", "preparing", "ready"].map((id) => ({ id, label: PDV_STATUS[id].label, list: orders.filter((o) => o.status === id) }));
+  const cols = [["new", "Novos"], ["preparing", "Em preparo"], ["ready", "Prontos"]].map(([id, label]) => ({ id, label, list: orders.filter((o) => o.status === id) }));
+  const sum = pdvKitchenSum(orders);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {sectors.length > 1 && <CkChips style={{ padding: 0, borderBottom: 0 }} value={current} onChange={pick} tabs={[{ id: "all", label: "Todos os setores" }, ...sectors.map((s) => ({ id: s, label: s }))]} />}
       {mobile && <CkSeg full ariaLabel="Situação" value={col} onChange={setCol} options={cols.map((c) => ({ id: c.id, label: c.label, count: c.list.length }))} />}
-      <div style={{ display: "grid", gridTemplateColumns: mobile ? "minmax(0, 1fr)" : "repeat(3, minmax(0, 1fr))", gap: 14, alignItems: "start" }}>
+      {sum.length > 0 && (
+        <section aria-label="Total a preparar" style={{ display: "flex", flexWrap: mobile ? "nowrap" : "wrap", overflowX: mobile ? "auto" : undefined, alignItems: "center", gap: 8 }}>
+          <span style={{ flex: "none", fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)" }}>Somando tudo</span>
+          {sum.map((s) => <span key={s.name} style={{ flex: "none", display: "inline-flex", alignItems: "center", gap: 7, height: 34, padding: "0 12px", borderRadius: 9, background: "var(--bg-1)", border: "1px solid var(--line)", fontSize: 14, color: "var(--fg-1)", whiteSpace: "nowrap" }}><b className="tnum">{s.qty}x</b>{s.name}</span>)}
+        </section>
+      )}
+      <div style={{ display: "grid", gridTemplateColumns: mobile ? "minmax(0, 1fr)" : "repeat(3, minmax(0, 1fr))", gap: 18, alignItems: "start" }}>
         {cols.filter((c) => !mobile || c.id === col).map((c) => (
-          <section key={c.id} aria-label={c.label} style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
-            {!mobile && <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>{c.label} <span className="tnum" style={{ color: "var(--fg-3)" }}>{c.list.length}</span></h2>}
-            {c.list.length === 0 && <div style={{ padding: "24px 12px", textAlign: "center", fontSize: 13.5, color: "var(--fg-3)", border: "1px dashed var(--line)", borderRadius: 12 }}>Nenhum pedido</div>}
-            {c.list.map((o) => {
-              const min = _pdvMin(o.created_at), late = o.status !== "ready" && min >= 20;
-              return (
-                <article key={o.id} style={{ background: "var(--bg-1)", border: `1px solid ${late ? "var(--crit)" : "var(--line)"}`, borderRadius: 14, padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-                    <strong style={{ flex: 1, minWidth: 0, fontSize: 18, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{o.tab?.label}</strong>
-                    <span className="tnum" style={{ fontSize: 14, fontWeight: 600, color: late ? "var(--crit)" : "var(--fg-2)" }}>{min} min</span>
-                  </div>
-                  <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)" }}>nº {o.number} · {o.sector} · {o.by_name || PDV_ORIGIN[o.origin]}</span>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    {o.items.map((i) => (
-                      <div key={i.id} style={{ fontSize: 16, color: i.cancelled_at ? "var(--fg-3)" : "var(--fg-0)", textDecoration: i.cancelled_at ? "line-through" : undefined }}>
-                        <b className="tnum">{i.qty}x</b> {i.name}
-                        <PdvOptionText options={i.options} style={{ fontSize: 14 }} />
-                        {i.notes && <span style={{ display: "block", fontSize: 14, fontWeight: 600, color: "var(--warn)" }}>{i.notes}</span>}
-                      </div>
-                    ))}
-                  </div>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <CkBusyButton variant="primary" style={{ flex: 1, height: 44, justifyContent: "center" }} onClick={() => d.run("status", { order: o.id, status: PDV_STATUS[o.status].next })}>{PDV_STATUS[o.status].action}</CkBusyButton>
-                    <button className="btn" aria-label="Imprimir pedido" title="Imprimir pedido" style={{ width: 44, height: 44, justifyContent: "center" }} onClick={() => pdvPrintOrder(o)}><I.Print size={15} /></button>
-                  </div>
-                </article>
-              );
-            })}
+          <section key={c.id} aria-label={c.label} style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
+            {!mobile && <div style={{ display: "flex", alignItems: "center", gap: 9 }}><PdvH2 style={{ fontSize: 17 }}>{c.label}</PdvH2><span className="tnum" style={{ minWidth: 26, height: 26, padding: "0 8px", borderRadius: 13, background: "var(--bg-3)", fontSize: 13.5, fontWeight: 600, display: "grid", placeItems: "center" }}>{c.list.length}</span></div>}
+            {c.list.length === 0 && <div style={{ padding: "32px 16px", textAlign: "center", fontSize: 14, color: "var(--fg-3)", border: "1.5px dashed var(--line-strong)", borderRadius: 16 }}>Nenhum pedido</div>}
+            {c.list.map((o) => <PdvTicket key={o.id} d={d} o={o} />)}
           </section>
         ))}
       </div>
@@ -861,6 +1167,7 @@ function PdvKitchen({ d, mobile }) {
 function PdvCash({ d, mobile, onOpen }) {
   const [move, setMove] = useState(null);     // supply | withdrawal
   const [closing, setClosing] = useState(false);
+  const [counted, setCounted] = useState("");
   const [value, setValue] = useState("");
   const [notes, setNotes] = useState("");
   const [history, setHistory] = useState([]);
@@ -869,90 +1176,130 @@ function PdvCash({ d, mobile, onOpen }) {
     if (error) window.showToast?.(`Erro ao carregar os caixas fechados: ${error.message}`, { tone: "crit" });
     else setHistory(data);
   };
-  useEffect(() => { loadHistory(); }, [d.cash?.id]);
+  useEffect(() => { loadHistory(); setCounted(""); }, [d.cash?.id]);
 
   const payments = d.tabs.flatMap((t) => t.payments).filter((p) => !p.voided_at);
-  const byMethod = d.methods.map((m) => ({ ...m, total: payments.filter((p) => p.payment_method_id === m.id).reduce((s, p) => s + Number(p.amount), 0) })).filter((m) => m.total > 0);
-  const cashIn = byMethod.find((m) => m.slug === "dinheiro")?.total || 0;
+  const received = payments.reduce((s, p) => s + Number(p.amount), 0);
+  const byMethod = d.methods.map((m) => { const list = payments.filter((p) => p.payment_method_id === m.id); return { ...m, n: list.length, total: list.reduce((s, p) => s + Number(p.amount), 0) }; }).filter((m) => m.total > 0).sort((a, b) => b.total - a.total);
+  const cash = byMethod.find((m) => m.slug === "dinheiro");
   const moves = d.moves.reduce((s, m) => s + (m.kind === "supply" ? 1 : -1) * Number(m.amount), 0);
-  const expected = Number(d.cash?.opening_amount || 0) + cashIn + moves;
+  const expected = Math.round((Number(d.cash?.opening_amount || 0) + (cash?.total || 0) + moves) * 100) / 100;
   const sum = (list, k) => list.reduce((s, t) => s + t[k], 0);
-  const amount = pdvMoney(value);
-  const start = (fn) => { setValue(""); setNotes(""); fn(); };
-  const h = mobile ? { height: 44 } : undefined;
-  const Kpis = mobile ? CkMKpis : CkKpiRow;
+  const amount = pdvMoney(value), count = pdvMoney(counted), diff = count == null ? null : Math.round((count - expected) * 100) / 100;
+  const startMove = (kind) => { setValue(""); setNotes(""); setMove(kind); };
+  const paidWith = (t) => { const l = [...new Set(t.payments.filter((p) => !p.voided_at).map((p) => d.methodById[p.payment_method_id]?.label || "Outro"))]; return l.length > 1 ? `${l.length} formas` : l[0] || "Sem cobrança"; };
+  const hero = (label, v, big) => <div style={{ flex: big && !mobile ? "1 1 240px" : undefined, minWidth: 0 }}><div style={{ fontSize: big ? 14 : 13.5, color: "#cfe2e9" }}>{label}</div><div className="tnum" style={{ fontSize: big ? 42 : 22, fontWeight: 600, letterSpacing: big ? "-0.045em" : "-0.03em", lineHeight: 1.15 }}>{v}</div></div>;
+  const drawer = (label, note, v) => <div className="tnum" style={{ display: "flex", alignItems: "baseline", gap: 10, padding: "9px 0", borderTop: "1px solid var(--line-soft)", fontSize: 14 }}><span style={{ flex: 1, minWidth: 0, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{label} <span style={{ fontSize: 13, color: "var(--fg-3)" }}>{note}</span></span><span style={{ fontWeight: 500, color: "var(--fg-0)", whiteSpace: "nowrap" }}>{v}</span></div>;
+  const step = (n, on, children) => <li style={{ display: "flex", gap: 12 }}><span className="tnum" style={{ flex: "none", width: 28, height: 28, borderRadius: "50%", background: on ? "var(--attn)" : "var(--bg-3)", color: on ? "var(--attn-fg)" : "var(--fg-0)", display: "grid", placeItems: "center", fontWeight: 700, fontSize: 14 }}>{n}</span><div style={{ flex: 1, minWidth: 0, display: "grid", gap: 8, paddingTop: 3 }}>{children}</div></li>;
+  const strong = { fontSize: 14, fontWeight: 600, color: "var(--fg-0)" };
+  const pad = { ..._pdvCard, padding: "18px 20px" };
 
+  const previous = (
+    <section style={{ ..._pdvCard, overflow: "hidden" }}>
+      <PdvH2 style={{ padding: "18px 20px 12px" }}>Caixas anteriores</PdvH2>
+      {history.length === 0 && <div style={{ padding: "0 20px 20px", fontSize: 14, color: "var(--fg-3)" }}>Nenhum caixa fechado ainda.</div>}
+      {history.map((s) => {
+        const off = Number(s.counted_cash) - Number(s.expected_cash), ok = Math.abs(off) < 0.01;
+        return (
+          <details key={s.id} style={{ borderTop: "1px solid var(--line-soft)", padding: "0 20px" }}>
+            <summary className="tnum" style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 56, cursor: "pointer", fontSize: 14, listStyle: "none" }}>
+              <span style={{ flex: 1, lineHeight: 1.35 }}><b style={{ display: "block", fontWeight: 600, color: "var(--fg-0)" }}>{s.business_date.split("-").reverse().join("/")}</b><span style={{ fontSize: 13, color: "var(--fg-3)" }}>{_pdvTime(s.opened_at)} às {_pdvTime(s.closed_at)}</span></span>
+              <span style={{ textAlign: "right", lineHeight: 1.35 }}><b style={{ display: "block", fontWeight: 600, color: "var(--fg-0)" }}>{_pdvBRL(s.summary?.total)}</b><span style={{ fontSize: 13, fontWeight: 600, color: ok ? "var(--ok)" : off < 0 ? "var(--crit)" : "var(--warn)" }}>{ok ? "Bateu" : `${off < 0 ? "Faltou" : "Sobrou"} ${_pdvBRL(Math.abs(off))}`}</span></span>
+            </summary>
+            <div style={{ display: "grid", gap: 6, padding: "4px 0 14px" }}>
+              <PdvLine label={`Consumo (${s.summary?.tabs || 0} contas)`} value={_pdvBRL(s.summary?.subtotal)} />
+              <PdvLine label="Descontos" value={`− ${_pdvBRL(s.summary?.discount)}`} />
+              <PdvLine label="Taxa de serviço" value={_pdvBRL(s.summary?.service)} />
+              {(s.summary?.methods || []).map((m) => <PdvLine key={m.label} label={m.label} value={_pdvBRL(m.amount)} />)}
+              <PdvLine label="Dinheiro esperado / contado" value={`${_pdvBRL(s.expected_cash)} / ${_pdvBRL(s.counted_cash)}`} />
+            </div>
+          </details>
+        );
+      })}
+    </section>
+  );
+
+  if (!d.cash) return <div style={{ display: "grid", gap: 18 }}><PdvOpenCash d={d} mobile={mobile} />{previous}</div>;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {!d.cash && <PdvOpenCash d={d} mobile={mobile} />}
-      {d.cash && (
-        <>
-          <Kpis style={{ padding: 0 }} items={[
-            { label: "Recebido", value: _pdvBRL(payments.reduce((s, p) => s + Number(p.amount), 0)) },
-            { label: "Em aberto nas mesas", value: _pdvBRL(sum(d.open, "due")) },
-            { label: "Contas fechadas", value: String(d.closed.filter((t) => t.subtotal > 0).length) },
-            { label: "Dinheiro esperado na gaveta", value: _pdvBRL(expected) },
-          ]} />
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            <button className="btn" style={h} onClick={() => start(() => setMove("withdrawal"))}>Sangria</button>
-            <button className="btn" style={h} onClick={() => start(() => setMove("supply"))}>Suprimento</button>
-            <button className="btn" data-variant="primary" style={h} disabled={d.open.length > 0} onClick={() => start(() => setClosing(true))}>Fechar caixa</button>
-            {d.open.length > 0 && <span style={{ alignSelf: "center", fontSize: 13, color: "var(--fg-3)" }}>Contas ainda abertas: {d.open.map((t) => t.label).join(", ")}</span>}
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: mobile ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))", gap: 14, alignItems: "start" }}>
-            <CkCard title="Movimento" sub={`Aberto em ${_pdvDateTime(d.cash.opened_at)}`} bodyStyle={{ gap: 8 }}>
-              <PdvLine label="Abertura" value={_pdvBRL(d.cash.opening_amount)} />
-              {byMethod.map((m) => <PdvLine key={m.id} label={m.label} value={_pdvBRL(m.total)} />)}
-              {d.moves.map((m) => <PdvLine key={m.id} label={`${m.kind === "supply" ? "Suprimento" : "Sangria"} · ${_pdvTime(m.created_at)}${m.notes ? ` · ${m.notes}` : ""}`} value={`${m.kind === "supply" ? "+" : "−"} ${_pdvBRL(m.amount)}`} />)}
-            </CkCard>
-            <CkCard title="Contas fechadas" flush>
-              {d.closed.length === 0 && <div style={{ padding: "8px 20px 20px", fontSize: 13.5, color: "var(--fg-3)" }}>Nenhuma conta fechada neste caixa.</div>}
-              {d.closed.map((t) => (
-                <button key={t.id} type="button" className="sk-row-hover" onClick={() => onOpen(t.id)} style={{ ..._pdvRow, minHeight: 44, alignItems: "center", padding: "8px 20px", border: 0, borderTop: "1px solid var(--line-soft)", background: "transparent", fontFamily: "inherit", cursor: "pointer", color: "var(--fg-0)", textAlign: "left" }}>
-                  <span>{t.label} <span className="tnum" style={{ color: "var(--fg-3)", fontSize: 12.5 }}>{_pdvTime(t.closed_at)}</span></span>
-                  <span className="tnum">{_pdvBRL(t.total)}</span>
-                </button>
-              ))}
-            </CkCard>
-          </div>
-        </>
-      )}
-
-      <CkCard title="Caixas anteriores" flush>
-        {history.length === 0 && <div style={{ padding: "8px 20px 20px", fontSize: 13.5, color: "var(--fg-3)" }}>Nenhum caixa fechado ainda.</div>}
-        {history.map((s) => {
-          const diff = Number(s.counted_cash) - Number(s.expected_cash);
-          return (
-            <details key={s.id} style={{ borderTop: "1px solid var(--line-soft)", padding: "10px 20px" }}>
-              <summary style={{ cursor: "pointer", fontSize: 14, color: "var(--fg-0)", minHeight: 28 }}>
-                <span className="tnum">{s.business_date.split("-").reverse().join("/")} · {_pdvTime(s.opened_at)} às {_pdvTime(s.closed_at)} · <b>{_pdvBRL(s.summary?.total)}</b></span>
-                {Math.abs(diff) >= 0.01 && <CkPill tone={diff < 0 ? "crit" : "warn"} style={{ marginLeft: 8 }}>{diff < 0 ? "Faltou" : "Sobrou"} {_pdvBRL(Math.abs(diff))}</CkPill>}
-              </summary>
-              <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "10px 0 4px", maxWidth: 420 }}>
-                <PdvLine label={`Consumo (${s.summary?.tabs || 0} contas)`} value={_pdvBRL(s.summary?.subtotal)} />
-                <PdvLine label="Descontos" value={`− ${_pdvBRL(s.summary?.discount)}`} />
-                <PdvLine label="Taxa de serviço" value={_pdvBRL(s.summary?.service)} />
-                {(s.summary?.methods || []).map((m) => <PdvLine key={m.label} label={m.label} value={_pdvBRL(m.amount)} />)}
-                <PdvLine label="Dinheiro esperado / contado" value={`${_pdvBRL(s.expected_cash)} / ${_pdvBRL(s.counted_cash)}`} />
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: mobile ? 14 : 18 }}>
+      <div style={{ flex: "999 1 500px", minWidth: 0, maxWidth: "100%", display: "grid", gap: mobile ? 14 : 18 }}>
+        <section style={{ padding: mobile ? 20 : "22px 24px", borderRadius: 18, background: "var(--sea)", color: "#fff", display: mobile ? "grid" : "flex", gridTemplateColumns: "1fr 1fr", flexWrap: "wrap", alignItems: "flex-end", gap: mobile ? 14 : "18px 40px" }}>
+          <div style={{ gridColumn: "1 / -1", flex: "1 1 240px" }}>{hero("Recebido neste caixa", _pdvBRL(received), true)}</div>
+          {hero("Em aberto nas mesas", _pdvBRL(sum(d.open, "due")))}
+          {hero("Contas fechadas", String(d.closed.filter((t) => t.subtotal > 0).length))}
+        </section>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(280px, 100%), 1fr))", gap: mobile ? 14 : 18 }}>
+          <section style={{ ...pad, display: "grid", gap: 14, alignContent: "start" }}>
+            <PdvH2>Formas de pagamento</PdvH2>
+            {byMethod.length === 0 && <span style={{ fontSize: 14, color: "var(--fg-3)" }}>Nenhum pagamento ainda.</span>}
+            {byMethod.map((m) => (
+              <div key={m.id} style={{ display: "grid", gap: 6, fontSize: 14 }}>
+                <div className="tnum" style={{ display: "flex", justifyContent: "space-between", gap: 10, color: "var(--fg-0)" }}><span>{m.label} <span style={{ color: "var(--fg-3)" }}>{Math.round((m.total / received) * 100)}%</span></span><b style={{ fontWeight: 600 }}>{_pdvBRL(m.total)}</b></div>
+                <div aria-hidden="true" style={{ height: 8, borderRadius: 4, background: "var(--bg-3)" }}><div style={{ width: `${(m.total / byMethod[0].total) * 100}%`, height: "100%", borderRadius: 4, background: "var(--accent-bright)" }} /></div>
               </div>
-            </details>
-          );
-        })}
-      </CkCard>
+            ))}
+          </section>
+          <section style={{ ...pad, display: "flex", flexDirection: "column", gap: 12 }}>
+            <div><PdvH2>Dinheiro na gaveta</PdvH2><div className="tnum" style={{ fontSize: 30, fontWeight: 600, letterSpacing: "-0.035em", lineHeight: 1.3, color: "var(--fg-0)" }}>{_pdvBRL(expected)}</div></div>
+            <div style={{ flex: 1 }}>
+              {drawer("Abertura", _pdvDateTime(d.cash.opened_at), _pdvBRL(d.cash.opening_amount))}
+              {drawer("Vendas em dinheiro", cash ? `${cash.n} ${cash.n === 1 ? "pagamento" : "pagamentos"}` : "", `+ ${_pdvBRL(cash?.total)}`)}
+              {d.moves.map((m) => <Fragment key={m.id}>{drawer(m.kind === "supply" ? "Suprimento" : "Sangria", `${_pdvTime(m.created_at)}${m.notes ? ` · ${m.notes}` : ""}`, `${m.kind === "supply" ? "+" : "−"} ${_pdvBRL(m.amount)}`)}</Fragment>)}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <button className="btn" onClick={() => startMove("withdrawal")} style={{ height: 46, justifyContent: "center", fontWeight: 600 }}><PdvIc d="minus" size={15} w={2} /> Sangria</button>
+              <button className="btn" onClick={() => startMove("supply")} style={{ height: 46, justifyContent: "center", fontWeight: 600 }}><PdvIc d="plus" size={15} w={2} /> Suprimento</button>
+            </div>
+          </section>
+        </div>
+        <section style={{ ..._pdvCard, overflow: "hidden" }}>
+          <PdvH2 style={{ padding: "18px 20px 12px" }}>Contas fechadas</PdvH2>
+          {d.closed.length === 0 && <div style={{ padding: "0 20px 20px", fontSize: 14, color: "var(--fg-3)" }}>Nenhuma conta fechada neste caixa.</div>}
+          {d.closed.map((t) => (
+            <button key={t.id} type="button" className="sk-row-hover" onClick={() => onOpen(t.id)} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", minHeight: 54, padding: "6px 20px", border: 0, borderTop: "1px solid var(--line-soft)", background: "transparent", fontFamily: "inherit", fontSize: 14, cursor: "pointer", color: "var(--fg-0)", textAlign: "left" }}>
+              <span style={{ flex: 1, minWidth: 0, lineHeight: 1.35 }}><b style={{ display: "block", fontWeight: 600, overflowWrap: "anywhere" }}>{t.label}</b><span className="tnum" style={{ fontSize: 13, color: "var(--fg-3)" }}>{_pdvTime(t.closed_at)} · {paidWith(t)}</span></span>
+              <b className="tnum" style={{ fontWeight: 600 }}>{_pdvBRL(t.total)}</b><span style={{ display: "grid", color: "var(--fg-3)" }}><PdvIc d="go" size={15} w={2} /></span>
+            </button>
+          ))}
+        </section>
+      </div>
+
+      <div style={{ flex: "1 1 320px", minWidth: 0, maxWidth: "100%", display: "grid", gap: mobile ? 14 : 18 }}>
+        <section style={{ ...pad, display: "grid", gap: 18 }}>
+          <PdvH2>Fechar o caixa</PdvH2>
+          <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 18 }}>
+            {step(1, d.open.length > 0, d.open.length === 0 ? <span style={{ ...strong, color: "var(--ok)" }}>Todas as contas estão fechadas</span> : <>
+              <span style={strong}>{d.open.length === 1 ? "Feche a conta aberta" : `Feche as ${d.open.length} contas abertas`}</span>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{d.open.map((t) => <button key={t.id} type="button" className="btn" onClick={() => onOpen(t.id)} style={{ minHeight: mobile ? 44 : 36, whiteSpace: "normal", textAlign: "left" }}>{t.label}</button>)}</div>
+            </>)}
+            {step(2, d.open.length === 0 && count == null, <>
+              <label style={{ display: "grid", gap: 8 }}><span style={strong}>Conte o dinheiro da gaveta</span>
+                <input className="input tnum" aria-label="Dinheiro contado (R$)" inputMode="decimal" value={counted} onChange={(e) => setCounted(e.target.value)} placeholder="0,00" style={{ width: "100%", height: 50, fontSize: 20, fontWeight: 600 }} /></label>
+              {diff != null && <div className="tnum" style={{ padding: "9px 12px", borderRadius: 10, fontSize: 14, fontWeight: 600, background: `var(--${diff === 0 ? "ok" : diff < 0 ? "crit" : "warn"}-soft)`, color: `var(--${diff === 0 ? "ok" : diff < 0 ? "crit" : "warn"})` }}>{diff === 0 ? "Bateu com o esperado" : `${diff < 0 ? "Falta" : "Sobra"} ${_pdvBRL(Math.abs(diff))}`}</div>}
+            </>)}
+            {step(3, d.open.length === 0 && count != null, <>
+              <span style={strong}>Lance no Faturamento</span>
+              <span style={{ fontSize: 13.5, color: "var(--fg-3)" }}>Vai por marca e forma de pagamento, sem a taxa de serviço. Depois não dá para reabrir.</span>
+              <button type="button" className="btn" data-variant="primary" disabled={d.open.length > 0 || count == null} onClick={() => setClosing(true)} style={{ height: 52, justifyContent: "center", fontSize: 15.5, borderRadius: 12 }}>Fechar caixa</button>
+            </>)}
+          </ol>
+        </section>
+        {previous}
+      </div>
 
       {move && (
         <PdvForm mobile={mobile} title={move === "supply" ? "Suprimento" : "Sangria"} subtitle={move === "supply" ? "Dinheiro colocado na gaveta." : "Dinheiro retirado da gaveta."} label="Registrar"
           disabled={!amount} onClose={() => setMove(null)} onSubmit={() => d.run("cash_move", { kind: move, amount, notes }, "Movimento registrado")}>
-          <FormRow label="Valor (R$)"><input className="input" autoFocus inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0,00" /></FormRow>
-          <FormRow label="Motivo"><input className="input" maxLength={200} value={notes} onChange={(e) => setNotes(e.target.value)} /></FormRow>
+          <FormRow label="Valor (R$)"><input className="input tnum" autoFocus inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0,00" style={{ height: 48, fontSize: 18 }} /></FormRow>
+          <FormRow label="Motivo"><input className="input" maxLength={200} value={notes} onChange={(e) => setNotes(e.target.value)} style={{ height: 44 }} /></FormRow>
         </PdvForm>
       )}
       {closing && (
-        <PdvForm mobile={mobile} title="Fechar caixa" subtitle="Conte o dinheiro da gaveta antes de confirmar. Não dá para reabrir." label="Fechar caixa e lançar no Faturamento" disabled={amount == null}
-          onClose={() => setClosing(false)} onSubmit={async () => { const ok = await d.run("close_cash", { counted: amount }, "Caixa fechado e lançado no Faturamento"); if (ok) loadHistory(); return ok; }}>
-          <PdvLine label="Dinheiro esperado" value={_pdvBRL(expected)} strong />
-          <FormRow label="Dinheiro contado (R$)"><input className="input" autoFocus inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0,00" /></FormRow>
-          {amount != null && Math.abs(amount - expected) >= 0.01 && <PdvLine label={amount < expected ? "Falta" : "Sobra"} value={_pdvBRL(Math.abs(amount - expected))} strong />}
+        <PdvForm mobile={mobile} title="Fechar o caixa?" subtitle="Não dá para reabrir." label="Fechar caixa e lançar no Faturamento" onClose={() => setClosing(false)}
+          onSubmit={async () => { const ok = await d.run("close_cash", { counted: count }, "Caixa fechado e lançado no Faturamento"); if (ok) loadHistory(); return ok; }}>
+          <PdvLine label="Dinheiro esperado" value={_pdvBRL(expected)} />
+          <PdvLine label="Dinheiro contado" value={_pdvBRL(count)} strong />
+          {diff !== 0 && <PdvLine label={diff < 0 ? "Falta" : "Sobra"} value={_pdvBRL(Math.abs(diff))} strong />}
           <div style={{ fontSize: 13.5, color: "var(--fg-2)" }}>
             Vai para o Faturamento de {d.cash.business_date.split("-").reverse().join("/")}, por marca e forma de pagamento: {_pdvBRL(sum(d.closed, "subtotal") - sum(d.closed, "discount"))}. A taxa de serviço ({_pdvBRL(sum(d.closed, "service"))}) não entra. Não lance essas vendas de novo à mão.
           </div>
@@ -980,8 +1327,11 @@ async function _pdvShrink(file) {
 // Item novo entra no fim: não muda a ordem nem a foto das categorias.
 const _pdvNextSort = (d) => Math.max(-1, ...d.items.map((i) => i.sort_order)) + 1;
 
-function PdvItemForm({ d, item, category = "", mobile, onClose }) {
-  const [f, setF] = useState({ name: "", category, description: "", sector: "Cozinha", sort_order: _pdvNextSort(d), ...item, operation_id: item?.operation_id || d.ops[0]?.id || "", price: item ? _pdvInput(item.price) : "",
+// Item novo nasce na marca do PDV.
+const _pdvDefaultOp = (d) => (d.opById[d.settings.operation_id] || d.ops[0])?.id || "";
+
+function PdvItemForm({ d, item, category = "", mobile, onClose, onDelete }) {
+  const [f, setF] = useState({ name: "", category, description: "", sector: "Cozinha", featured: false, sort_order: _pdvNextSort(d), ...item, operation_id: item?.operation_id || _pdvDefaultOp(d), price: item ? _pdvInput(item.price) : "",
     options: (item?.options || []).map((g) => ({ ...g, min: String(g.min), max: String(g.max), options: g.options.map((o) => ({ ...o, price: _pdvInput(o.price) })) })) });
   const options = pdvParseOptions(f.options);
   const [file, setFile] = useState(null);
@@ -991,7 +1341,7 @@ function PdvItemForm({ d, item, category = "", mobile, onClose }) {
   const submit = async () => {
     const row = {
       name: f.name.trim(), category: f.category.trim(), description: f.description?.trim() || null, sector: f.sector.trim(),
-      operation_id: f.operation_id, sort_order: parseInt(f.sort_order, 10) || 0, price, options,
+      operation_id: f.operation_id, sort_order: parseInt(f.sort_order, 10) || 0, price, options, featured: f.featured,
     };
     if (file) {
       try {
@@ -1019,8 +1369,13 @@ function PdvItemForm({ d, item, category = "", mobile, onClose }) {
         <FormRow label="Foto" hint={file ? file.name : f.photo_path ? "Já tem foto. Escolha outra para trocar." : null}><input type="file" accept="image/*" onChange={(e) => setFile(e.target.files[0] || null)} style={{ fontSize: 13, maxWidth: "100%" }} /></FormRow>
         <FormRow label="Ordem" hint="Menor aparece primeiro."><input className="input" type="number" value={f.sort_order} onChange={set("sort_order")} /></FormRow>
       </div>
+      <label style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 44, fontSize: 14, color: "var(--fg-0)", cursor: "pointer" }}>
+        <input type="checkbox" checked={f.featured} onChange={(e) => setF({ ...f, featured: e.target.checked })} style={{ width: 20, height: 20 }} />
+        <span>Mostrar em destaque no celular do cliente<span style={{ display: "block", fontSize: 12.5, color: "var(--fg-3)" }}>Aparece em "Para começar", no topo do cardápio.</span></span>
+      </label>
       <PdvOptionsEditor groups={f.options} mobile={mobile} onChange={(options) => setF({ ...f, options })} />
       {!options && <div role="alert" style={{ fontSize: 13.5, color: "var(--crit)" }}>Complementos: confira nomes, preços e se o mínimo não passa do máximo.</div>}
+      {item && <button type="button" className="btn" data-variant="danger" onClick={onDelete} style={{ height: 44, alignSelf: "flex-start" }}>Excluir item</button>}
     </PdvForm>
   );
 }
@@ -1073,7 +1428,7 @@ function PdvLists({ d }) {
 
 // Cadastro rápido: uma lista colada do Excel ou do WhatsApp.
 function PdvPasteForm({ d, category = "", mobile, onClose }) {
-  const [f, setF] = useState({ text: "", category, sector: "Cozinha", operation_id: d.ops[0]?.id || "" });
+  const [f, setF] = useState({ text: "", category, sector: "Cozinha", operation_id: _pdvDefaultOp(d) });
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const { items, errors } = pdvParseList(f.text);
   return (
@@ -1100,52 +1455,82 @@ function PdvMenu({ d, mobile }) {
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("all");
   const term = q.trim().toLowerCase(); // a busca olha o cardápio inteiro
-  const open = d.items.some((i) => i.category === cat) ? cat : "all"; // a categoria some quando perde o último item
+  const cats = pdvCategories(d.items);
+  const open = cats.some((c) => c.name === cat) ? cat : "all"; // a categoria some quando perde o último item
   const pick = (c) => { setCat(c); setQ(""); };
-  const tiles = !term && open === "all" && d.items.length > 0;
-  const chips = !term && open !== "all" && <PdvCategoryTabs items={d.items} value={open} onPick={pick} style={{ padding: mobile ? "0 0 12px" : "0 16px 12px" }} />;
-  const list = d.items.filter((i) => (term ? `${i.name} ${i.category}`.toLowerCase().includes(term) : i.category === open));
+  const list = d.items.filter((i) => (term ? `${i.name} ${i.category}`.toLowerCase().includes(term) : open === "all" || i.category === open));
   const toggle = (i) => d.save(dbPdvSave(d.tid, "pdv_items", { id: i.id, available: !i.available }), i.available ? `${i.name} marcado como esgotado` : `${i.name} disponível`);
-  const thumb = (i) => i.photo_path
-    ? <img src={_pdvPhoto(i.photo_path)} alt="" loading="lazy" style={{ width: 40, height: 40, borderRadius: 8, objectFit: "cover", display: "block" }} />
-    : <span style={{ width: 40, height: 40, borderRadius: 8, background: "var(--bg-3)", display: "block" }} />;
+  const brand = (i) => d.opById[i.operation_id]?.name || "—";
   const buttons = (
-    <span style={{ display: "inline-flex", flexWrap: "wrap", gap: 8 }}>
-      <button className="btn" style={mobile ? { height: 44 } : undefined} onClick={() => setEdit("paste")}>Colar lista</button>
-      <button className="btn" data-variant="primary" style={mobile ? { height: 44 } : undefined} onClick={() => setEdit("new")}><I.Plus size={14} style={{ color: "inherit" }} /> Novo item</button>
-    </span>
+    <div style={{ display: "flex", gap: 8 }}>
+      <button className="btn" style={{ height: 44, flex: mobile ? 1 : undefined, justifyContent: "center" }} onClick={() => setEdit("paste")}>Colar lista</button>
+      <button className="btn" data-variant="primary" style={{ height: 44, flex: mobile ? 1 : undefined, justifyContent: "center" }} onClick={() => setEdit("new")}><PdvIc d="plus" size={15} w={2} /> Novo item</button>
+    </div>
   );
-  const empty = q ? "Nada encontrado." : "Nenhum item cadastrado. Comece por Novo item ou Colar lista.";
+  const empty = list.length === 0 && <div style={{ padding: "32px 16px", textAlign: "center", fontSize: 14, color: "var(--fg-3)" }}>{term ? "Nada encontrado." : "Nenhum item cadastrado. Comece por Novo item ou Colar lista."}</div>;
+  const tabs = [{ name: "all", label: "Todos", count: d.items.length }, ...cats.map((c) => ({ ...c, label: c.name }))];
+  const isOn = (c) => !term && open === c.name;
 
   return (
     <div>
       {mobile ? (
-        <>
-          <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 12 }}>{buttons}<div style={{ display: "flex" }}><CkSearch value={q} onChange={setQ} placeholder="Buscar item" width="100%" /></div></div>
-          {chips}
-          {tiles ? <PdvCategories items={d.items} mobile onPick={pick} /> : <CkMList style={{ margin: 0 }} empty={empty} rows={list.map((i) => ({
-            key: i.id, title: i.name, sub: `${i.category} · ${d.opById[i.operation_id]?.name || "—"} · ${i.sector}`, value: _pdvPriceText(i), valueSub: i.available ? null : <CkPill tone="crit">Esgotado</CkPill>,
-            actions: [{ label: "Editar", onClick: () => setEdit(i) }, { label: i.available ? "Esgotar" : "Repor", onClick: () => toggle(i) }, { label: "Excluir", onClick: () => setDel(i) }],
-          }))} />}
-        </>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {buttons}
+          <PdvSearch value={q} onChange={setQ} height={48} />
+          <nav aria-label="Categorias" style={{ display: "flex", gap: 7, margin: "0 -14px", padding: "0 14px", overflowX: "auto", scrollbarWidth: "none" }}>
+            {tabs.map((c) => <button key={c.name} type="button" className="btn" aria-pressed={isOn(c)} onClick={() => pick(c.name)} style={{ flex: "none", height: 44, padding: "0 15px", borderRadius: 12, fontSize: 14.5, fontWeight: 600, ...(isOn(c) ? { background: "var(--fg-0)", borderColor: "var(--fg-0)", color: "var(--bg-1)" } : { color: "var(--fg-2)" }) }}>{c.label}</button>)}
+          </nav>
+          <section style={{ ..._pdvCard, overflow: "hidden" }}>
+            {empty}
+            {list.map((i, n) => (
+              <div key={i.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderTop: n ? "1px solid var(--line-soft)" : 0 }}>
+                <button type="button" aria-label={`Editar ${i.name}`} onClick={() => setEdit(i)} style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 12, padding: 0, border: 0, background: "transparent", fontFamily: "inherit", fontSize: 14.5, textAlign: "left", cursor: "pointer", color: "var(--fg-0)" }}>
+                  <PdvImg path={i.photo_path} name={i.name} style={{ width: 64, height: 64, borderRadius: 12, opacity: i.available ? 1 : 0.5 }} />
+                  <span style={{ flex: 1, minWidth: 0, lineHeight: 1.35 }}>
+                    <span style={{ display: "block", fontWeight: 600, overflowWrap: "anywhere" }}>{i.name}</span>
+                    <span className="tnum" style={{ display: "block", fontSize: 14, color: i.available ? "var(--fg-1)" : "var(--crit)" }}>{i.available ? _pdvPriceText(i) : "Esgotado"}</span>
+                    <span style={{ fontSize: 13, color: "var(--fg-3)" }}>{i.sector}</span>
+                  </span>
+                </button>
+                <PdvSwitch on={i.available} label={`${i.name} disponível`} onToggle={() => toggle(i)} />
+              </div>
+            ))}
+          </section>
+        </div>
       ) : (
-        <CkTableCard style={{ padding: 0 }} title="Cardápio" sub="Preços do salão. Vale para o caixa, o garçom e o QR code." right={<><CkSearch value={q} onChange={setQ} placeholder="Buscar item" />{buttons}</>}
-          cols="40px minmax(180px, 2fr) minmax(110px, 1fr) minmax(110px, 1fr) 100px 100px 270px" minWidth={960} empty={empty}
-          head={tiles ? null : [{ label: "" }, { label: "Item" }, { label: "Categoria" }, { label: "Marca" }, { label: "Setor" }, { label: "Preço", align: "right" }, { label: "", align: "right" }]}
-          rows={list.map((i) => ({ key: i.id, cells: [
-            thumb(i), <CkCell2 main={i.name} sub={[_pdvOptCount(i), i.description].filter(Boolean).join(" · ")} />, i.category, <CkDotName color={d.opById[i.operation_id]?.color} name={d.opById[i.operation_id]?.name || "—"} />, i.sector,
-            <span className="tnum">{_pdvPriceText(i)}</span>,
-            <span style={{ display: "inline-flex", gap: 6 }}>
-              <CkBusyButton size="sm" onClick={() => toggle(i)} style={i.available ? undefined : { color: "var(--crit)" }}>{i.available ? "Disponível" : "Esgotado"}</CkBusyButton>
-              <button className="btn" data-size="sm" onClick={() => setEdit(i)}>Editar</button>
-              <button className="btn" data-size="sm" onClick={() => setDel(i)}>Excluir</button>
-            </span>,
-          ] }))}>
-          {tiles ? <div style={{ padding: "4px 16px 16px" }}><PdvCategories items={d.items} onPick={pick} /></div> : chips}
-        </CkTableCard>
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 20 }}>
+          <nav aria-label="Categorias" style={{ flex: "0 0 220px", display: "grid", gap: 2, position: "sticky", top: 0 }}>
+            {tabs.map((c) => (
+              <button key={c.name} type="button" aria-pressed={isOn(c)} onClick={() => pick(c.name)} style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", minHeight: 44, padding: "0 12px", border: 0, borderRadius: 10, fontFamily: "inherit", fontSize: 14.5, fontWeight: isOn(c) ? 600 : 500, textAlign: "left", cursor: "pointer", background: isOn(c) ? "var(--accent-soft)" : "transparent", color: isOn(c) ? "var(--accent-bright)" : "var(--fg-2)" }}>
+                <span style={{ flex: 1, minWidth: 0 }}>{c.label}</span><span className="tnum" style={{ fontSize: 13 }}>{c.count}</span>
+              </button>
+            ))}
+          </nav>
+          <section style={{ ..._pdvCard, flex: 1, overflow: "hidden" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, padding: "14px 18px" }}>
+              <div style={{ flex: "1 1 220px" }}><PdvH2 style={{ fontSize: 18 }}>Itens do salão</PdvH2><span style={{ fontSize: 13, color: "var(--fg-3)" }}>O mesmo preço no caixa, no garçom e no QR code</span></div>
+              <PdvSearch value={q} onChange={setQ} style={{ flex: "0 1 260px" }} />
+              {buttons}
+            </div>
+            {empty}
+            {list.map((i) => (
+              <div key={i.id} style={{ display: "flex", alignItems: "center", gap: 16, padding: "10px 18px", borderTop: "1px solid var(--line-soft)" }}>
+                <PdvImg path={i.photo_path} name={i.name} style={{ width: 76, height: 57, borderRadius: 10, opacity: i.available ? 1 : 0.5 }} />
+                <div style={{ flex: 1, minWidth: 0, lineHeight: 1.4 }}>
+                  <div style={{ fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>{i.name}{i.featured && <CkPill tone="accent" style={{ marginLeft: 8 }}>Destaque</CkPill>}</div>
+                  {i.description && <div style={{ fontSize: 13, color: "var(--fg-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{i.description}</div>}
+                  <div style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{[brand(i), i.sector, _pdvOptCount(i)].filter(Boolean).join(" · ")}</div>
+                </div>
+                <span className="tnum" style={{ flex: "none", width: 130, textAlign: "right", fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>{_pdvPriceText(i)}</span>
+                <span style={{ flex: "none", width: 142, display: "flex", justifyContent: "flex-end" }}><PdvSwitch on={i.available} label={`${i.name} disponível`} text={i.available ? "Disponível" : "Esgotado"} tone={i.available ? undefined : "var(--crit)"} onToggle={() => toggle(i)} /></span>
+                <button className="btn" onClick={() => setEdit(i)} style={{ flex: "none", height: 40 }}>Editar</button>
+              </div>
+            ))}
+          </section>
+        </div>
       )}
       {edit === "paste" ? <PdvPasteForm d={d} category={open === "all" ? "" : open} mobile={mobile} onClose={() => setEdit(null)} />
-        : edit && <PdvItemForm d={d} item={edit === "new" ? null : edit} category={open === "all" ? "" : open} mobile={mobile} onClose={() => setEdit(null)} />}
+        : edit && <PdvItemForm d={d} item={edit === "new" ? null : edit} category={open === "all" ? "" : open} mobile={mobile} onClose={() => setEdit(null)} onDelete={() => { setDel(edit); setEdit(null); }} />}
       {del && (
         <PdvForm mobile={mobile} title={`Excluir ${del.name}?`} label="Excluir" danger onClose={() => setDel(null)}
           onSubmit={() => d.save(dbPdvSave(d.tid, "pdv_items", { id: del.id, archived_at: new Date().toISOString() }), "Item excluído")}>
@@ -1157,7 +1542,7 @@ function PdvMenu({ d, mobile }) {
 }
 
 // =====================================================================
-// Configurar: mesas/QR, garçons e ajustes
+// Configurar: marca, mesas/QR, garçons e ajustes
 // =====================================================================
 async function _pdvCopy(text) {
   try { await navigator.clipboard.writeText(text); window.showToast?.("Link copiado", { tone: "ok" }); }
@@ -1168,93 +1553,230 @@ function PdvQr({ text, size = 200 }) {
   return <div style={{ width: size, padding: 12, background: "#fff", borderRadius: 12 }} dangerouslySetInnerHTML={{ __html: pdvQrSvg(text) }} />;
 }
 
+// Marca como o cliente vê: logo enviado (JPEG com o fundo preto do topo), letreiro do manual ou só o nome.
+function PdvBrandMark({ name, slug, logo, dark, width = 150 }) {
+  const art = PDV_LOGOS[slug];
+  if (logo && dark) return <img src={_pdvPhoto(logo)} alt={name} style={{ display: "block", maxWidth: width, maxHeight: 48, objectFit: "contain" }} />;
+  if (art && !logo) return (
+    <svg role="img" aria-label={name} viewBox={`0 0 ${art.w} ${art.h}`} style={{ display: "block", width, flex: "none" }}>{art.paths.map(([fill, p]) => <path key={p} d={p} fill={fill || "currentColor"} />)}</svg>
+  );
+  return <span style={{ fontSize: 21, fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.15, overflowWrap: "anywhere" }}>{name}</span>;
+}
+
+const _pdvBrand = (d) => ({ name: d.settings.title, slug: d.opById[d.settings.operation_id]?.slug, logo: d.settings.logo_path });
+const pdvQrText = (d) => `Leia o QR Code para ver o cardápio com fotos${d.settings.qr_ordering ? " e pedir" : ""}`;
+
+const PdvChoice = ({ on, color, label, onClick }) => (
+  <button type="button" aria-pressed={on} onClick={onClick} style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 48, minWidth: 0, padding: "6px 12px", borderRadius: 12, fontFamily: "inherit", fontSize: 14.5, fontWeight: 600, textAlign: "left", cursor: "pointer", border: `1.5px solid ${on ? "var(--accent-bright)" : "var(--line)"}`, background: on ? "var(--accent-soft)" : "var(--bg-1)", color: "var(--fg-0)" }}>
+    <span aria-hidden="true" style={{ flex: "none", width: 20, height: 20, borderRadius: 6, background: color, boxShadow: "inset 0 0 0 1px rgba(0,0,0,.14)" }} />
+    <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{label}</span>
+    {on && <span style={{ display: "grid", color: "var(--accent-bright)" }}><PdvIc d="check" size={16} w={2.6} /></span>}
+  </button>
+);
+
+// O logo fica sempre sobre o topo preto: achata em JPEG com esse fundo (o bucket só aceita JPEG).
+async function _pdvLogoJpeg(file) {
+  const img = await createImageBitmap(file);
+  const k = Math.min(1, 800 / Math.max(img.width, img.height));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+  const g = c.getContext("2d");
+  g.fillStyle = PDV_BLACK; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(img, 0, 0, c.width, c.height);
+  return new Promise((ok, fail) => c.toBlob((b) => (b ? ok(b) : fail(new Error("imagem inválida"))), "image/jpeg", 0.92));
+}
+
+function PdvBrandCard({ d, style }) {
+  const s = d.settings, input = useRef(null);
+  const [b, setB] = useState({ operation_id: s.operation_id, button_color: s.button_color, logo_path: s.logo_path });
+  const op = d.opById[b.operation_id];
+  const name = op?.name || s.title, bg = b.button_color === "brand" && op?.color ? op.color : PDV_BLACK;
+  const dirty = ["operation_id", "button_color", "logo_path"].some((k) => b[k] !== s[k]);
+  const [sending, setSending] = useState(false);
+  const send = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file || sending) return;
+    setSending(true);
+    try {
+      const { data, error } = await dbPdvUploadPhoto(d.tid, await _pdvLogoJpeg(file));
+      if (error) throw error;
+      setB((x) => ({ ...x, logo_path: data }));
+    } catch (err) { window.showToast?.(`Não foi possível enviar o logo: ${err.message}`, { tone: "crit" }); }
+    finally { setSending(false); }
+  };
+  const two = { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 };
+  const strong = { fontSize: 14, fontWeight: 600, color: "var(--fg-0)" };
+  return (
+    <section style={{ ..._pdvCard, ...style, display: "grid", gap: 16 }}>
+      <div><PdvH2>Marca do PDV</PdvH2><span style={{ fontSize: 13, color: "var(--fg-3)" }}>É o que o cliente vê no cardápio, no QR code e na conta impressa. As vendas continuam indo para a marca de cada item.</span></div>
+      <div role="group" aria-label="Marca" style={two}>
+        {d.ops.map((o) => <PdvChoice key={o.id} on={o.id === b.operation_id} color={o.color} label={o.name} onClick={() => o.id !== b.operation_id && setB({ operation_id: o.id, button_color: "black", logo_path: null })} />)}
+      </div>
+      {op && (
+        <div style={{ display: "grid", gap: 8 }}>
+          <span style={strong}>Cor dos botões</span>
+          <div role="group" aria-label="Cor dos botões" style={two}>
+            <PdvChoice on={b.button_color === "black"} color={PDV_BLACK} label="Preto" onClick={() => setB({ ...b, button_color: "black" })} />
+            <PdvChoice on={b.button_color === "brand"} color={op.color} label="Cor da marca" onClick={() => setB({ ...b, button_color: "brand" })} />
+          </div>
+        </div>
+      )}
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <span style={{ flex: 1, minWidth: 130, lineHeight: 1.35 }}><span style={{ ...strong, display: "block" }}>Logo</span><span style={{ fontSize: 13, color: "var(--fg-3)" }}>{b.logo_path ? "Imagem enviada" : PDV_LOGOS[op?.slug] ? "Do manual da marca" : "Sem logo, aparece só o nome"}</span></span>
+        {b.logo_path && <button type="button" className="btn" style={{ height: 44 }} onClick={() => setB({ ...b, logo_path: null })}>Remover</button>}
+        <button type="button" className="btn" disabled={sending} aria-busy={sending} style={{ height: 44 }} onClick={() => input.current.click()}><PdvIc d="upload" size={16} w={2} /> {sending ? "Carregando…" : b.logo_path || PDV_LOGOS[op?.slug] ? "Trocar logo" : "Enviar logo"}</button>
+        <input ref={input} type="file" aria-label="Arquivo do logo" accept="image/png,image/jpeg,image/webp" hidden onChange={send} />
+      </div>
+      <div style={{ display: "grid", gap: 8 }}>
+        <span style={{ fontSize: 13, color: "var(--fg-3)" }}>Como fica no celular do cliente</span>
+        <div aria-hidden="true" style={{ overflow: "hidden", borderRadius: 14, border: "1px solid var(--line)", background: "#fff" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 14, minHeight: 60, padding: "10px 16px", background: PDV_BLACK, color: "#fff" }}><PdvBrandMark name={name} slug={op?.slug} logo={b.logo_path} dark width={124} /><span style={{ flex: 1, fontSize: 15, fontWeight: 600, whiteSpace: "nowrap" }}>{d.tables[0]?.label || "Mesa 1"}</span><PdvIc d="call" w={2} /></div>
+          <div style={{ padding: "12px 14px" }}><div style={{ display: "grid", placeItems: "center", height: 42, borderRadius: 11, background: bg, color: pdvInk(bg), fontSize: 14.5, fontWeight: 600 }}>Conferir pedido</div></div>
+        </div>
+      </div>
+      <CkBusyButton variant="primary" disabled={!dirty || sending || !op} style={{ height: 46, justifySelf: "start" }} onClick={() => d.save(dbPdvSaveSettings(d.tid, { ...b, title: name.slice(0, 60) }), "Marca salva")}>Salvar marca</CkBusyButton>
+    </section>
+  );
+}
+
 function PdvSetup({ d, mobile }) {
   const [dialog, setDialog] = useState(null); // { tables } | { table } | { waiter } | { waiterQr }
   const [f, setF] = useState({});
   const s = d.settings;
-  const [cfg, setCfg] = useState({ title: s.title, service_pct: String(Number(s.service_pct)).replace(".", ","), qr_ordering: s.qr_ordering });
+  const [cfg, setCfg] = useState({ service_pct: String(Number(s.service_pct)).replace(".", ","), qr_ordering: s.qr_ordering });
+  const [sel, setSel] = useState(null);
+  const table = d.tables.find((t) => t.id === sel) || d.tables[0];
   const pct = pdvMoney(cfg.service_pct);
   const close = () => setDialog(null);
   const open = (dlg, init = {}) => { setF(init); setDialog(dlg); };
-  const h = mobile ? { height: 44 } : undefined;
+  const h = { height: mobile ? 48 : 44, justifyContent: "center" };
   const local = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+  const card = { ..._pdvCard, padding: mobile ? 16 : 20 };
+  const field = { height: 46, fontSize: 15 };
+  const dark = s.qr_dark;
 
   const addTables = () => {
     const n = parseInt(f.count, 10), from = parseInt(f.from, 10);
     const rows = Array.from({ length: n }, (_, i) => ({ label: `${f.prefix.trim()} ${from + i}`, sort_order: from + i }));
     return d.save(dbPdvSave(d.tid, "pdv_tables", rows), n === 1 ? "Mesa cadastrada" : "Mesas cadastradas");
   };
-  const listRow = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "8px 0", borderTop: "1px solid var(--line-soft)", fontSize: 14, color: "var(--fg-0)" };
+  const newTables = () => open({ tables: true }, { prefix: "Mesa", from: String(Math.max(0, ...d.tables.map((t) => t.sort_order)) + 1), count: "1" });
+  const [savingBg, setSavingBg] = useState(false);
+  const setDark = async (v) => { if (savingBg || v === dark) return; setSavingBg(true); await d.save(dbPdvSaveSettings(d.tid, { qr_dark: v })); setSavingBg(false); };
 
-  return (
-    <div style={{ display: "grid", gridTemplateColumns: mobile ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))", gap: 14, alignItems: "start" }}>
-      <CkCard title="Mesas e QR codes" sub="Cada mesa tem seu QR code fixo.">
-        {local && <div style={{ marginBottom: 10, fontSize: 13, color: "var(--warn)" }}>Você está no endereço de testes (localhost). Imprima os QR codes pelo endereço oficial do sistema, senão eles não abrem no celular do cliente.</div>}
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
-          <button className="btn" data-variant="primary" style={h} onClick={() => open({ tables: true }, { prefix: "Mesa", from: String(Math.max(0, ...d.tables.map((t) => t.sort_order)) + 1), count: "1" })}><I.Plus size={14} style={{ color: "inherit" }} /> Adicionar mesas</button>
-          <CkBusyButton style={h} disabled={!d.tables.length} onClick={() => pdvQrPdf(d, d.tables)}><I.Print size={14} /> Baixar todos os QR codes (PDF)</CkBusyButton>
-        </div>
-        {d.tables.length === 0 && <span style={{ fontSize: 13.5, color: "var(--fg-3)" }}>Nenhuma mesa cadastrada.</span>}
-        {d.tables.map((t) => (
-          <div key={t.id} style={listRow}>
-            <span style={{ flex: 1, minWidth: 90 }}>{t.label}</span>
-            <button className="btn" data-size="sm" style={h} onClick={() => open({ table: t }, { label: t.label })}>QR code e nome</button>
+  const tables = (
+    <section style={{ ...card, display: "grid", gap: 16 }}>
+      <PdvH2>Mesas e QR codes</PdvH2>
+      {local && <div style={{ fontSize: 13, color: "var(--warn)" }}>Você está no endereço de testes (localhost). Baixe os QR codes pelo endereço oficial do sistema, senão eles não abrem no celular do cliente.</div>}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: mobile ? 16 : 24, justifyContent: mobile ? "center" : undefined }}>
+        <div style={{ flex: "1 1 260px", minWidth: 0, display: "grid", alignContent: "start", gap: 14 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(56px, 1fr))", gap: 8 }}>
+            {d.tables.map((t) => { const on = t.id === table?.id, { word, num } = _pdvShort(t.label); return (
+              <button key={t.id} type="button" className="tnum" aria-label={t.label} aria-pressed={on} onClick={() => setSel(t.id)} style={{ height: 54, minWidth: 0, padding: 2, borderRadius: 12, fontFamily: "inherit", fontWeight: 600, cursor: "pointer", overflow: "hidden", border: `1px solid ${on ? "var(--fg-0)" : "var(--line)"}`, background: on ? "var(--fg-0)" : "var(--bg-1)", color: on ? "var(--bg-1)" : "var(--fg-2)", fontSize: num ? 18 : 12, lineHeight: 1.1 }}>
+                {word && <span style={{ display: "block", fontSize: 11 }}>{word}</span>}{num}
+              </button>); })}
+            <button type="button" className="btn" aria-label="Adicionar mesas" title="Adicionar mesas" onClick={newTables} style={{ height: 54, padding: 0, justifyContent: "center", borderRadius: 12, borderStyle: "dashed", borderColor: "var(--line-strong)" }}><PdvIc d="plus" w={2} /></button>
           </div>
-        ))}
-      </CkCard>
-
-      <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
-        <CkCard title="Garçons" sub="Entram pelo celular com o link da unidade e o PIN. Não precisam de conta no sistema.">
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
-            <button className="btn" data-variant="primary" style={h} onClick={() => open({ waiter: {} }, { name: "", pin: "" })}><I.Plus size={14} style={{ color: "inherit" }} /> Novo garçom</button>
-            <button className="btn" style={h} onClick={() => open({ waiterQr: true })}>Link do garçom</button>
-          </div>
-          {d.waiters.length === 0 && <span style={{ fontSize: 13.5, color: "var(--fg-3)" }}>Nenhum garçom cadastrado.</span>}
-          {d.waiters.map((w) => (
-            <div key={w.id} style={listRow}>
-              <span style={{ flex: 1, minWidth: 90 }}>{w.name}</span>
-              {!w.active && <CkPill>Inativo</CkPill>}
-              <button className="btn" data-size="sm" style={h} onClick={() => open({ waiter: w }, { name: w.name, pin: "" })}>Editar</button>
-              <CkBusyButton size="sm" style={h} onClick={async () => { await d.run("waiter_save", { id: w.id, name: w.name, active: !w.active }); await d.reloadCatalog(); }}>{w.active ? "Desativar" : "Ativar"}</CkBusyButton>
-            </div>
-          ))}
-        </CkCard>
-
-        <CkCard title="Impressão automática" sub="Cada pedido novo sai na impressora térmica assim que chega." bodyStyle={{ gap: 10, fontSize: 13.5, lineHeight: 1.5, color: "var(--fg-1)" }}>
-          {PDV_AUTO_PRINT && <span style={{ color: "var(--ok)", fontWeight: 600 }}>Ligada nesta janela.</span>}
-          {mobile ? <span>Configure no computador Windows ligado à impressora: abra o PDV nele e entre em Configurar.</span> : (
+          {d.tables.length > 0 && (
             <>
-              <ol style={{ margin: 0, paddingLeft: 18 }}>
-                <li>No computador ligado à impressora, baixe o arquivo e salve na área de trabalho.</li>
-                <li>Abra o arquivo, escolha a impressora térmica e salve.</li>
-                <li>Entre com seu login. Pode fechar a janela: o programa continua imprimindo, com a baleia perto do relógio.</li>
-              </ol>
-              <CkBusyButton style={{ alignSelf: "flex-start" }} onClick={pdvDownloadPrintBat}><I.Print size={14} /> Baixar para Windows</CkBusyButton>
-              <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Use em um computador só, senão cada pedido sai duas vezes.</span>
+              <div style={{ display: "grid", gap: 8 }}>
+                <span style={{ fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>Fundo da placa{savingBg && <span style={{ fontWeight: 400, color: "var(--fg-3)" }}> · Carregando…</span>}</span>
+                <div role="group" aria-label="Fundo da placa" style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
+                  <PdvChoice on={!dark} color="#fff" label="Branco" onClick={() => setDark(false)} />
+                  <PdvChoice on={dark} color={PDV_BLACK} label="Preto" onClick={() => setDark(true)} />
+                </div>
+                {dark && <span style={{ fontSize: 13, lineHeight: 1.4, color: "var(--warn)" }}>Alguns celulares antigos não leem QR code branco no preto. Imprima um e teste antes de fazer todos.</span>}
+              </div>
+              <CkBusyButton style={{ ...h, fontWeight: 600 }} onClick={() => pdvQrPdf(d, d.tables)}><PdvIc d="download" size={16} w={2} /> Baixar todos em PDF</CkBusyButton>
             </>
           )}
-        </CkCard>
-
-        <CkCard title="Ajustes" bodyStyle={{ gap: 14 }}>
-          <FormRow label="Nome no cardápio e na conta"><input className="input" maxLength={60} value={cfg.title} onChange={(e) => setCfg({ ...cfg, title: e.target.value })} /></FormRow>
-          <FormRow label="Taxa de serviço das mesas (%)" hint="Vale para as próximas mesas abertas."><input className="input" inputMode="decimal" value={cfg.service_pct} onChange={(e) => setCfg({ ...cfg, service_pct: e.target.value })} /></FormRow>
-          <label style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 44, fontSize: 14, color: "var(--fg-0)", cursor: "pointer" }}>
-            <input type="checkbox" checked={cfg.qr_ordering} onChange={(e) => setCfg({ ...cfg, qr_ordering: e.target.checked })} style={{ width: 20, height: 20 }} />
-            Cliente faz pedido pelo QR code (vai direto para o preparo)
-          </label>
-          <CkBusyButton variant="primary" style={{ alignSelf: "flex-start", ...h }} disabled={!cfg.title.trim() || pct == null || pct > 30}
-            onClick={() => d.save(dbPdvSaveSettings(d.tid, { title: cfg.title.trim(), service_pct: pct, qr_ordering: cfg.qr_ordering }), "Ajustes salvos")}>Salvar ajustes</CkBusyButton>
-          <PendingFeature variant="block" label="Nota fiscal (NFC-e), maquininha e Pix integrados" hint="Por enquanto o PDV só registra a forma de pagamento. A nota continua no emissor atual." />
-        </CkCard>
+        </div>
+        {table ? (
+          <div style={{ display: "grid", justifyItems: "center", alignContent: "start", gap: 10 }}>
+            <div style={{ width: 224, padding: "20px 28px", borderRadius: 18, display: "grid", justifyItems: "center", gap: 10, textAlign: "center", border: `1px solid ${dark ? PDV_BLACK : "var(--line)"}`, background: dark ? PDV_BLACK : "#fff", color: dark ? "#fff" : PDV_BLACK }}>
+              <PdvBrandMark {..._pdvBrand(d)} dark={dark} width={160} />
+              <div style={{ fontSize: 18, fontWeight: 600, lineHeight: 1.2 }}>{table.label}</div>
+              <div style={{ width: 168 }} dangerouslySetInnerHTML={{ __html: pdvQrSvg(pdvTableLink(table), dark) }} />
+              <div style={{ fontSize: 13, lineHeight: 1.35 }}>{pdvQrText(d)}</div>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8 }}>
+              <CkBusyButton style={h} onClick={() => pdvQrPdf(d, [table])}>Baixar PDF</CkBusyButton>
+              <CkBusyButton style={h} onClick={() => _pdvCopy(pdvTableLink(table))}>Copiar link</CkBusyButton>
+              <button type="button" className="btn" style={h} onClick={() => open({ table }, { label: table.label })}>Editar</button>
+            </div>
+          </div>
+        ) : <span style={{ fontSize: 14, color: "var(--fg-3)" }}>Nenhuma mesa cadastrada.</span>}
       </div>
+    </section>
+  );
+  const waiters = (
+    <section style={{ ...card, display: "grid", gap: 12 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <div style={{ flex: "1 1 170px" }}><PdvH2>Garçons</PdvH2><span style={{ fontSize: 13, color: "var(--fg-3)" }}>Entram pelo celular com o link e o PIN</span></div>
+        <button className="btn" style={h} onClick={() => open({ waiterQr: true })}><PdvIc d="link" size={15} w={2} /> Link do garçom</button>
+        <button className="btn" style={{ ...h, fontWeight: 600 }} onClick={() => open({ waiter: {} }, { name: "", pin: "" })}><PdvIc d="plus" size={15} w={2} /> Novo garçom</button>
+      </div>
+      <div>
+        {d.waiters.length === 0 && <span style={{ fontSize: 14, color: "var(--fg-3)" }}>Nenhum garçom cadastrado.</span>}
+        {d.waiters.map((w) => (
+          <div key={w.id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, minHeight: 60, padding: "8px 0", borderTop: "1px solid var(--line-soft)", fontSize: 14 }}>
+            <span aria-hidden="true" style={{ flex: "none", width: 40, height: 40, borderRadius: "50%", background: "var(--accent-soft)", color: "var(--accent-bright)", display: "grid", placeItems: "center", fontSize: 13, fontWeight: 600, opacity: w.active ? 1 : 0.5 }}>{w.name.slice(0, 2).toUpperCase()}</span>
+            <span style={{ flex: 1, minWidth: 90, lineHeight: 1.35 }}><b style={{ display: "block", fontWeight: 600, color: "var(--fg-0)" }}>{w.name}</b><span style={{ fontSize: 13, color: "var(--fg-3)" }}>{w.active ? "Ativo" : "Não entra no celular"}</span></span>
+            <button className="btn" style={h} onClick={() => open({ waiter: w }, { name: w.name, pin: "" })}>Editar</button>
+            <CkBusyButton style={h} onClick={async () => { await d.run("waiter_save", { id: w.id, name: w.name, active: !w.active }); await d.reloadCatalog(); }}>{w.active ? "Desativar" : "Ativar"}</CkBusyButton>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+  const printing = (
+    <section style={{ ...card, display: "grid", gap: 12, fontSize: 14, lineHeight: 1.5, color: "var(--fg-2)" }}>
+      <PdvH2>Impressão automática</PdvH2>
+      {PDV_AUTO_PRINT && <span style={{ color: "var(--ok)", fontWeight: 600 }}>Ligada nesta janela.</span>}
+      {mobile ? <span>Configure no computador Windows ligado à impressora: abra o PDV nele e entre em Configurar.</span> : (
+        <>
+          <ol style={{ margin: 0, paddingLeft: 20, display: "grid", gap: 6 }}>
+            <li>No computador ligado à impressora, baixe o arquivo e salve na área de trabalho.</li>
+            <li>Abra o arquivo, escolha a impressora térmica e salve.</li>
+            <li>Entre com seu login. Pode fechar a janela: o programa continua imprimindo, com a baleia perto do relógio.</li>
+          </ol>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
+            <CkBusyButton style={{ ...h, fontWeight: 600 }} onClick={pdvDownloadPrintBat}><PdvIc d="download" size={16} w={2} /> Baixar para Windows</CkBusyButton>
+            <span style={{ flex: "1 1 180px", fontSize: 13, color: "var(--fg-3)" }}>Use em um computador só, senão cada pedido sai duas vezes.</span>
+          </div>
+        </>
+      )}
+    </section>
+  );
+  const settings = (
+    <section style={{ ...card, display: "grid", gap: 18 }}>
+      <PdvH2>Ajustes</PdvH2>
+      <FormRow label="Taxa de serviço das mesas (%)" hint="Vale para as próximas mesas abertas."><input className="input tnum" inputMode="decimal" value={cfg.service_pct} onChange={(e) => setCfg({ ...cfg, service_pct: e.target.value })} style={{ ...field, width: 110 }} /></FormRow>
+      <label style={{ display: "flex", alignItems: "center", gap: 12, minHeight: 44, cursor: "pointer" }}>
+        <span style={{ flex: 1, lineHeight: 1.35 }}><span style={{ display: "block", fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>Pedido pelo QR code</span><span style={{ fontSize: 13, color: "var(--fg-3)" }}>O cliente pede e vai direto para o preparo.</span></span>
+        <input type="checkbox" checked={cfg.qr_ordering} onChange={(e) => setCfg({ ...cfg, qr_ordering: e.target.checked })} style={{ width: 24, height: 24, accentColor: "var(--accent-bright)" }} />
+      </label>
+      <CkBusyButton variant="primary" style={{ ...h, justifySelf: "start" }} disabled={pct == null || pct > 30}
+        onClick={() => d.save(dbPdvSaveSettings(d.tid, { service_pct: pct, qr_ordering: cfg.qr_ordering }), "Ajustes salvos")}>Salvar ajustes</CkBusyButton>
+      <PendingFeature variant="block" label="Nota fiscal (NFC-e), maquininha e Pix integrados" hint="Por enquanto o PDV só registra a forma de pagamento. A nota continua no emissor atual." />
+    </section>
+  );
+  const brand = <PdvBrandCard key={[s.operation_id, s.button_color, s.logo_path].join()} d={d} style={card} />;
+  const col = { display: "grid", gap: 18, minWidth: 0 };
+
+  return (
+    <div>
+      {mobile ? <div style={{ display: "grid", gap: 14 }}>{brand}{tables}{waiters}{printing}{settings}</div>
+        : <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(420px, 100%), 1fr))", gap: 18, alignItems: "start" }}><div style={col}>{tables}{printing}{settings}</div><div style={col}>{brand}{waiters}</div></div>}
 
       {dialog?.tables && (
         <PdvForm mobile={mobile} title="Adicionar mesas" label="Adicionar" onClose={close} onSubmit={addTables}
           disabled={!f.prefix.trim() || !(parseInt(f.from, 10) >= 0) || !(parseInt(f.count, 10) >= 1 && parseInt(f.count, 10) <= 100)}>
-          <FormRow label="Nome" hint="Ex.: Mesa, Varanda, Balcão."><input className="input" maxLength={20} value={f.prefix} onChange={(e) => setF({ ...f, prefix: e.target.value })} /></FormRow>
+          <FormRow label="Nome" hint="Ex.: Mesa, Varanda, Balcão."><input className="input" maxLength={20} value={f.prefix} onChange={(e) => setF({ ...f, prefix: e.target.value })} style={field} /></FormRow>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-            <FormRow label="Quantas"><input className="input" type="number" min={1} max={100} value={f.count} onChange={(e) => setF({ ...f, count: e.target.value })} /></FormRow>
-            <FormRow label="A partir do número"><input className="input" type="number" min={0} value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></FormRow>
+            <FormRow label="Quantas"><input className="input" type="number" min={1} max={100} value={f.count} onChange={(e) => setF({ ...f, count: e.target.value })} style={field} /></FormRow>
+            <FormRow label="A partir do número"><input className="input" type="number" min={0} value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} style={field} /></FormRow>
           </div>
         </PdvForm>
       )}
@@ -1264,14 +1786,12 @@ function PdvSetup({ d, mobile }) {
         return (
           <PdvForm mobile={mobile} title={t.label} label="Salvar nome" disabled={!f.label.trim() || f.label.trim() === t.label} onClose={close}
             onSubmit={() => d.save(dbPdvSave(d.tid, "pdv_tables", { id: t.id, label: f.label.trim() }), "Mesa salva")}>
-            <div style={{ display: "flex", justifyContent: "center" }}><PdvQr text={pdvTableLink(t)} /></div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
-              <CkBusyButton style={h} onClick={() => pdvQrPdf(d, [t])}><I.Print size={14} /> Baixar PDF</CkBusyButton>
-              <CkBusyButton style={h} onClick={() => _pdvCopy(pdvTableLink(t))}>Copiar link</CkBusyButton>
+            <FormRow label="Nome da mesa"><input className="input" maxLength={30} value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} style={field} /></FormRow>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               <CkBusyButton style={h} title="O QR code impresso deixa de funcionar" onClick={() => d.save(dbPdvSave(d.tid, "pdv_tables", { id: t.id, token: crypto.randomUUID() }), "QR code novo gerado. Imprima de novo: o antigo parou de funcionar.")}>Gerar outro QR</CkBusyButton>
-              <CkBusyButton style={h} onClick={async () => { if (await d.save(dbPdvSave(d.tid, "pdv_tables", { id: t.id, active: false }), "Mesa excluída")) close(); }}>Excluir mesa</CkBusyButton>
+              <CkBusyButton style={h} variant="danger" onClick={async () => { if (await d.save(dbPdvSave(d.tid, "pdv_tables", { id: t.id, active: false }), "Mesa excluída")) close(); }}>Excluir mesa</CkBusyButton>
             </div>
-            <FormRow label="Nome da mesa"><input className="input" maxLength={30} value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} /></FormRow>
+            <span style={{ fontSize: 13, color: "var(--fg-3)" }}>Gerar outro QR faz a placa já impressa parar de funcionar.</span>
           </PdvForm>
         );
       })()}
@@ -1279,9 +1799,9 @@ function PdvSetup({ d, mobile }) {
         <PdvForm mobile={mobile} title={dialog.waiter.id ? "Editar garçom" : "Novo garçom"} label="Salvar" onClose={close}
           disabled={f.name.trim().length < 2 || !(f.pin.length === 4 || (dialog.waiter.id && !f.pin))}
           onSubmit={async () => { const ok = await d.run("waiter_save", { id: dialog.waiter.id, name: f.name, pin: f.pin || null }, "Garçom salvo"); if (ok) await d.reloadCatalog(); return ok; }}>
-          <FormRow label="Nome"><input className="input" autoFocus maxLength={60} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></FormRow>
+          <FormRow label="Nome"><input className="input" autoFocus maxLength={60} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} style={field} /></FormRow>
           <FormRow label="PIN de 4 números" hint={dialog.waiter.id ? "Deixe vazio para manter. Um PIN novo desconecta o celular do garçom." : "Cada garçom usa o seu."}>
-            <input className="input" inputMode="numeric" autoComplete="off" value={f.pin} onChange={(e) => setF({ ...f, pin: e.target.value.replace(/\D/g, "").slice(0, 4) })} />
+            <input className="input" inputMode="numeric" autoComplete="off" value={f.pin} onChange={(e) => setF({ ...f, pin: e.target.value.replace(/\D/g, "").slice(0, 4) })} style={field} />
           </FormRow>
         </PdvForm>
       )}
@@ -1314,35 +1834,49 @@ const pdvTabsOf = (d) => [
 function Pdv() {
   const d = usePdvData();
   const [tab, setTab] = useState("floor");
-  const [sel, setSel] = useState(null);
+  const [sel, setSel] = useState(null); // { id, pay }
 
   if (d.loading) return <PageLoading label="Carregando o PDV…" />;
   if (!d.ready) return <div style={{ padding: 32 }}><PendingFeature variant="block" label="PDV" hint="Disponível só nas unidades com o PDV ligado e com o banco de dados online." /></div>;
-  const current = d.tabs.find((t) => t.id === sel);
+  const current = d.tabs.find((t) => t.id === sel?.id);
   const panel = current && (tab === "floor" ? current.status === "open" : tab === "cash");
+  const open = (id, pay) => setSel({ id, pay: !!pay });
 
+  // Ocupa a altura da página: cada lado rola sozinho e o total da conta fica sempre à vista.
   return (
-    <div style={{ paddingBottom: 32 }}>
-      <CkPageHead eyebrow={d.stale ? "Sem conexão: os dados podem estar desatualizados" : d.cash ? `Caixa aberto às ${_pdvTime(d.cash.opened_at)}` : "Caixa fechado"} title="PDV" actions={PDV_AUTO_PRINT && <CkPill tone="ok">Impressão automática ligada: deixe esta janela no PDV</CkPill>} />
-      <CkTabs tabs={pdvTabsOf(d)} value={tab} onChange={(t) => { setTab(t); setSel(null); }} />
-      <div style={{ padding: "20px 32px 0" }}>
-        {(tab === "floor" || tab === "cash") && (
-          <div style={{ display: "grid", gridTemplateColumns: panel ? "minmax(0, 1fr) 400px" : "minmax(0, 1fr)", gap: 20, alignItems: "start" }}>
-            {tab === "floor" ? <PdvFloor d={d} selected={sel} onOpen={setSel} /> : <PdvCash d={d} onOpen={setSel} />}
-            {panel && (
-              <CkCard title={current.label} sub={`Aberta há ${_pdvAgo(current.opened_at)}${current.opened_by_name ? ` por ${current.opened_by_name}` : ""}`}
-                right={<button className="btn" data-variant="ghost" data-size="sm" aria-label="Fechar painel" onClick={() => setSel(null)}><I.X size={15} /></button>}>
-                <PdvTab key={current.id} d={d} tab={current} onClose={() => setSel(null)} />
-              </CkCard>
-            )}
-          </div>
-        )}
-        {tab === "kitchen" && <PdvKitchen d={d} />}
-        {tab === "menu" && <PdvMenu d={d} />}
-        {tab === "setup" && <PdvSetup d={d} />}
+    <div style={{ height: "100%", minHeight: 0, display: "flex", flexDirection: "column" }}>
+      <header style={{ flex: "none", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 24px", padding: "14px 28px 0", borderBottom: "1px solid var(--line)" }}>
+        <h1 style={{ margin: 0, paddingBottom: 10, fontSize: 26, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.1, color: "var(--fg-0)" }}>PDV</h1>
+        <nav aria-label="Seções do PDV" style={{ display: "flex", flexWrap: "wrap", gap: 4, alignSelf: "flex-end" }}>
+          {pdvTabsOf(d).map((t) => {
+            const on = t.id === tab, crit = t.tone === "crit";
+            return (
+              <button key={t.id} type="button" aria-current={on ? "page" : undefined} onClick={() => { setTab(t.id); setSel(null); }} style={{ display: "inline-flex", alignItems: "center", gap: 7, height: 44, padding: "0 14px", marginBottom: -1, border: 0, borderBottom: `3px solid ${on ? "var(--accent-bright)" : "transparent"}`, background: "transparent", fontFamily: "inherit", fontSize: 14.5, fontWeight: on ? 600 : 500, color: on ? "var(--fg-0)" : "var(--fg-2)", cursor: "pointer" }}>
+                {t.label}
+                {t.count != null && <span className="tnum" style={{ minWidth: 22, height: 22, padding: "0 6px", borderRadius: 11, fontSize: 12, fontWeight: 600, display: "inline-grid", placeItems: "center", background: crit ? "var(--crit)" : on ? "var(--accent-soft)" : "var(--bg-3)", color: crit ? "var(--on-tone)" : on ? "var(--accent-bright)" : "var(--fg-2)" }}>{t.count}</span>}
+              </button>
+            );
+          })}
+        </nav>
+        <span style={{ flex: 1 }} />
+        <span className="tnum" role="status" style={{ display: "inline-flex", alignItems: "center", gap: 7, paddingBottom: 8, fontSize: 13, color: d.stale ? "var(--crit)" : "var(--fg-2)" }}>
+          <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", background: d.stale ? "var(--crit)" : d.cash ? "var(--ok)" : "var(--fg-4)" }} />
+          {d.stale ? "Sem conexão: os dados podem estar desatualizados" : d.cash ? `Caixa aberto às ${_pdvTime(d.cash.opened_at)}` : "Caixa fechado"}
+        </span>
+        {PDV_AUTO_PRINT && <CkPill tone="ok" style={{ marginBottom: 8 }}>Impressão automática ligada: deixe esta janela no PDV</CkPill>}
+      </header>
+      <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
+        <div key={tab} style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: "20px 28px 32px" }}>
+          {tab === "floor" && <PdvFloor d={d} selected={panel ? current.id : null} onOpen={open} />}
+          {tab === "cash" && <PdvCash d={d} onOpen={open} />}
+          {tab === "kitchen" && <PdvKitchen d={d} />}
+          {tab === "menu" && <PdvMenu d={d} />}
+          {tab === "setup" && <PdvSetup d={d} />}
+        </div>
+        {panel && <PdvTab key={`${current.id}-${sel.pay}`} d={d} tab={current} startPay={sel.pay} onClose={() => setSel(null)} />}
       </div>
     </div>
   );
 }
 
-Object.assign(window, { Pdv, usePdvData, pdvTabsOf, PdvFloor, PdvTab, PdvKitchen, PdvCash, PdvMenu, PdvSetup, _pdvAgo });
+Object.assign(window, { Pdv, usePdvData, pdvTabsOf, PdvFloor, PdvTab, PdvKitchen, PdvCash, PdvMenu, PdvSetup });

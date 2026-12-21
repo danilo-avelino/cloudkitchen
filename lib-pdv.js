@@ -114,3 +114,19 @@ export function pdvCategories(items) {
 export function pdvToPrint(orders, printed) {
   return orders.filter((o) => (o.status === "new" || o.status === "preparing") && !printed.has(o.id) && o.items.some((i) => !i.cancelled_at));
 }
+
+// Cozinha: quanto fazer de cada item somando os pedidos ainda não prontos (maior primeiro).
+export function pdvKitchenSum(orders) {
+  const by = new Map();
+  for (const o of orders) {
+    if (o.status !== "new" && o.status !== "preparing") continue;
+    for (const i of o.items) if (!i.cancelled_at) by.set(i.name, (by.get(i.name) || 0) + i.qty);
+  }
+  return [...by].map(([name, qty]) => ({ name, qty })).sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name));
+}
+
+// Texto preto ou branco sobre uma cor #rrggbb (contraste WCAG). Cópia em public/pdv-celular.js.
+export function pdvInk(hex) {
+  const [r, g, b] = [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? "#1d1d1b" : "#ffffff";
+}
