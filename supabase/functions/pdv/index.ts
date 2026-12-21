@@ -99,13 +99,21 @@ async function requireWaiter(b: Body) {
   return { tenant: w.data.tenant as string, by: w.data.name as string };
 }
 
+// Prioridade na fila da cozinha é só do caixa. Se já havia vaga, o pedido começou e não há o que adiantar.
+async function addOrder(b: Body, tenant: string, by: string, origin: "waiter" | "cashier") {
+  const key = uuid(b.key, "Pedido inválido");
+  const out = await rpc("pdv_add_order", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_origin: origin, p_by: by, p_key: key, p_items: items(b.items) });
+  if (origin === "cashier" && b.priority === true) await rpc("pdv_order_priority", { p_tenant: tenant, p_order: null, p_key: key, p_on: true });
+  return out;
+}
+
 // Ações do salão, iguais para garçom e caixa. undefined = não é daqui.
 function service(action: string, b: Body, tenant: string, by: string, origin: "waiter" | "cashier") {
   switch (action) {
     case "open_tab":
       return rpc("pdv_open_tab", { p_tenant: tenant, p_table: b.table ? uuid(b.table, "Mesa inválida") : null, p_label: text(b.label), p_by: by });
     case "order":
-      return rpc("pdv_add_order", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_origin: origin, p_by: by, p_key: uuid(b.key, "Pedido inválido"), p_items: items(b.items) });
+      return addOrder(b, tenant, by, origin);
     case "status":
       return rpc("pdv_order_status", { p_tenant: tenant, p_order: uuid(b.order, "Pedido inválido"), p_status: text(b.status) });
     case "request_bill":
@@ -117,6 +125,11 @@ function service(action: string, b: Body, tenant: string, by: string, origin: "w
   }
 }
 
+// Pessoas na conta (ticket médio). O banco recusa fechar conta com consumo sem isso.
+async function setPeople(tenant: string, tab: string, people: unknown) {
+  if (people != null) await rpc("pdv_set_people", { p_tenant: tenant, p_tab: tab, p_people: Number.isInteger(people) ? people : null });
+}
+
 async function cashier(action: string, b: Body, tenant: string, actor: string) {
   switch (action) {
     case "open_cash":
@@ -125,13 +138,20 @@ async function cashier(action: string, b: Body, tenant: string, actor: string) {
       return rpc("pdv_cash_move", { p_tenant: tenant, p_actor: actor, p_kind: b.kind === "supply" ? "supply" : "withdrawal", p_amount: num(b.amount), p_notes: text(b.notes) });
     case "close_cash":
       return rpc("pdv_close_cash", { p_tenant: tenant, p_actor: actor, p_counted: num(b.counted) });
+    case "priority":
+      return rpc("pdv_order_priority", { p_tenant: tenant, p_order: uuid(b.order, "Pedido inválido"), p_key: null, p_on: b.on === true });
+    case "kds_slots":
+      return rpc("pdv_kds_slots", { p_tenant: tenant, p_slots: Number.isInteger(b.slots) ? b.slots : null });
     case "cancel_item":
       return rpc("pdv_cancel_item", { p_tenant: tenant, p_actor: actor, p_line: uuid(b.line, "Item inválido"), p_reason: text(b.reason) });
     case "set_bill":
       await requireAdmin(tenant, actor);
       return rpc("pdv_set_bill", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_service_pct: num(b.servicePct), p_discount: num(b.discount) });
-    case "pay":
-      return rpc("pdv_pay", { p_tenant: tenant, p_actor: actor, p_tab: uuid(b.tab, "Conta inválida"), p_method: uuid(b.method, "Escolha a forma de pagamento"), p_amount: num(b.amount), p_key: uuid(b.key, "Pagamento inválido") });
+    case "pay": {
+      const tab = uuid(b.tab, "Conta inválida");
+      await setPeople(tenant, tab, b.people);
+      return rpc("pdv_pay", { p_tenant: tenant, p_actor: actor, p_tab: tab, p_method: uuid(b.method, "Escolha a forma de pagamento"), p_amount: num(b.amount), p_key: uuid(b.key, "Pagamento inválido") });
+    }
     case "void_payment":
       return rpc("pdv_void_payment", { p_tenant: tenant, p_actor: actor, p_payment: uuid(b.payment, "Pagamento inválido") });
     case "close_tab": {
@@ -139,6 +159,7 @@ async function cashier(action: string, b: Body, tenant: string, actor: string) {
       const { count } = await admin.from("pdv_payments").select("id", { count: "exact", head: true })
         .eq("tenant_id", tenant).eq("tab_id", tab).is("voided_at", null);
       if (!count) await requireAdmin(tenant, actor);
+      await setPeople(tenant, tab, b.people);
       return rpc("pdv_close_tab", { p_tenant: tenant, p_tab: tab });
     }
     case "reopen_tab":

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk } from "./lib-pdv.js";
+import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -93,6 +93,22 @@ test("cozinha: soma por item, sem prontos nem cancelados", () => {
   const o = (status, ...items) => ({ status, items: items.map(([name, qty, cancelled_at]) => ({ name, qty, cancelled_at })) });
   assert.deepEqual(pdvKitchenSum([o("new", ["Temaki", 1], ["Poke", 2]), o("preparing", ["Temaki", 2], ["Ceviche", 1, "x"]), o("ready", ["Poke", 5])]), [{ name: "Temaki", qty: 3 }, { name: "Poke", qty: 2 }]);
   assert.deepEqual(pdvKitchenSum([]), []);
+});
+
+test("fila: prioridade primeiro, depois chegada", () => {
+  const o = (number, created_at, priority_at = null, status = "new") => ({ number, created_at, priority_at, status });
+  const list = [o(3, "10:03"), o(1, "10:01"), o(4, "10:04", "10:10"), o(2, "10:02"), o(5, "10:05", "10:12"), o(9, "10:00", null, "preparing")];
+  assert.deepEqual(pdvQueue(list).map((x) => x.number), [5, 4, 1, 2, 3]);
+  assert.equal(list[0].number, 3); // não altera a lista original
+});
+
+test("ticket médio por pessoa", () => {
+  const a = { subtotal: 200, discount: 0, people: 4 }, b = { subtotal: 150, discount: 0, people: 2 };
+  assert.deepEqual(pdvTicket([a]), { people: 4, avg: 50 });
+  assert.deepEqual(pdvTicket([b]), { people: 2, avg: 75 });
+  assert.deepEqual(pdvTicket([a, b, { subtotal: 0, discount: 0, people: null }, { subtotal: 90, discount: 0, people: null }]), { people: 6, avg: 58.33 });
+  assert.deepEqual(pdvTicket([{ subtotal: 110, discount: 10, people: 3 }]), { people: 3, avg: 33.33 });
+  assert.deepEqual(pdvTicket([]), { people: 0, avg: null });
 });
 
 test("cor do texto sobre a cor da marca", () => {

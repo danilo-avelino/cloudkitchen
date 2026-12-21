@@ -115,6 +115,11 @@ export function pdvToPrint(orders, printed) {
   return orders.filter((o) => (o.status === "new" || o.status === "preparing") && !printed.has(o.id) && o.items.some((i) => !i.cancelled_at));
 }
 
+// Fila da cozinha: a prioridade mais recente vem primeiro, depois a ordem de chegada (mesma regra de app.pdv_kds_fill).
+export function pdvQueue(orders) {
+  return orders.filter((o) => o.status === "new").sort((a, b) => (b.priority_at || "").localeCompare(a.priority_at || "") || a.created_at.localeCompare(b.created_at) || a.number - b.number);
+}
+
 // Cozinha: quanto fazer de cada item somando os pedidos ainda não prontos (maior primeiro).
 export function pdvKitchenSum(orders) {
   const by = new Map();
@@ -123,6 +128,13 @@ export function pdvKitchenSum(orders) {
     for (const i of o.items) if (!i.cancelled_at) by.set(i.name, (by.get(i.name) || 0) + i.qty);
   }
   return [...by].map(([name, qty]) => ({ name, qty })).sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name));
+}
+
+// Ticket médio por pessoa: consumo menos desconto ÷ pessoas, só das contas com consumo e pessoas informadas.
+export function pdvTicket(tabs) {
+  const list = tabs.filter((t) => t.subtotal > 0 && t.people > 0);
+  const people = list.reduce((s, t) => s + t.people, 0), value = list.reduce((s, t) => s + cents(t.subtotal) - cents(t.discount), 0);
+  return { people, avg: people ? Math.round(value / people) / 100 : null };
 }
 
 // Texto preto ou branco sobre uma cor #rrggbb (contraste WCAG). Cópia em public/pdv-celular.js.
