@@ -569,3 +569,12 @@ input, select, textarea { font-family: inherit; }
 @media (prefers-reduced-motion: reduce) { .pdv-table { transition: none; } .pdv-pulse { animation: none; } }
 /* Tela baixa (notebook): os avisos valem mais que os totais, que continuam no Caixa. */
 @media (max-height: 820px) { .pdv-tall { display: none; } }
+
+/* PDV · tela da cozinha: produção ocupa tudo; fila e prontos ao lado (embaixo com o tablet em pé). */
+.pdv-kds { flex: 1; min-height: 0; display: flex; gap: 16px; }
+.pdv-kds-side { flex: none; width: clamp(230px, 20vw, 380px); overflow-y: auto; display: grid; gap: 20px; align-content: start; }
+@media (orientation: portrait) {
+  .pdv-kds { flex-direction: column; }
+  .pdv-kds-side { width: auto; height: 27%; grid-template-columns: 1fr 1fr; }
+}
+@media (max-height: 640px) { .pdv-kds-sum { display: none !important; } }
