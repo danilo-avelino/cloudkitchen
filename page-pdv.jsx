@@ -161,21 +161,25 @@ function usePdvAutoPrint(tid, live) {
   }, [tid, live]);
 }
 
-function pdvDownloadPrintBat() {
-  const url = `${window.location.origin}${window.location.pathname}?impressao=1#/pdv`;
+function _pdvDownload(blob, name) {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([printBat.replace("__URL__", url).replace(/\r?\n/g, "\r\n")], { type: "application/octet-stream" }));
-  a.download = "PDV - Impressao automatica.bat";
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
+function pdvDownloadPrintBat() {
+  const url = `${window.location.origin}${window.location.pathname}?impressao=1#/pdv`;
+  _pdvDownload(new Blob([printBat.replace("__URL__", url).replace(/\r?\n/g, "\r\n")], { type: "application/octet-stream" }), "PDV - Impressao automatica.bat");
+}
+
 // =====================================================================
-// Impressão (iframe oculto: cupom de 80 mm ou folha A4)
+// Impressão (iframe oculto: cupom de 80 mm)
 // =====================================================================
 const _pdvEsc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-function pdvPrint(body, css = "") {
+function pdvPrint(body) {
   // Mesma medida e fonte do romaneio de Requisições (.print-area em styles.css).
   const receipt = `@page{size:80mm auto;margin:0}body{width:80mm;padding:3mm 4mm;font:bold 11pt/1.32 "Courier New",Courier,monospace}h1{font-size:18px;text-align:center;margin:0 0 4px}
     .c{text-align:center}.r{display:flex;justify-content:space-between;gap:8px}.b{font-weight:700}.big{font-size:17px}hr{border:0;border-top:1px dashed #000;margin:6px 0}.n{padding-left:12px;font-weight:700}`;
@@ -190,7 +194,7 @@ function pdvPrint(body, css = "") {
     w.focus();
     w.print();
   }; });
-  frame.srcdoc = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;color:#000}${css || receipt}</style></head><body>${body}</body></html>`;
+  frame.srcdoc = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;color:#000}${receipt}</style></head><body>${body}</body></html>`;
   document.body.appendChild(frame);
   return printed;
 }
@@ -218,11 +222,47 @@ function pdvQrSvg(text) {
   return qr.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
 }
 
-function pdvPrintQrs(d, tables) {
-  pdvPrint(`<div class="g">${tables.map((t) => `<div class="q"><b>${_pdvEsc(t.label)}</b>${pdvQrSvg(pdvTableLink(t))}<span>Aponte a câmera para ver o cardápio${d.settings.qr_ordering ? " e pedir" : ""}</span><i>${_pdvEsc(d.settings.title)}</i></div>`).join("")}</div>`,
-    `@page{size:A4;margin:10mm}body{font:13px/1.3 Arial,sans-serif}.g{display:grid;grid-template-columns:1fr 1fr;gap:8mm}
-     .q{border:1px dashed #999;border-radius:4mm;padding:7mm;text-align:center;break-inside:avoid;display:flex;flex-direction:column;align-items:center;gap:3mm}
-     .q b{font-size:24px}.q svg{width:52mm;height:52mm}.q i{font-style:normal;color:#555}`);
+// QR codes em arquivo PDF (A4, 6 por folha). Não usa window.print: na janela de impressão
+// automática tudo iria para a térmica.
+function pdvQrPdf(d, tables) {
+  const mm = 72 / 25.4, W = 210 * mm, H = 297 * mm, cw = 91 * mm, ch = 87 * mm;
+  const ctx = document.createElement("canvas").getContext("2d");
+  // Helvetica do PDF só tem os caracteres do Windows-1252.
+  const latin = (t) => String(t ?? "").normalize("NFC").replace(/[\u2013\u2014]/g, "-").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[^\x20-\x7e\xa0-\xff]/gu, "?");
+  const text = (raw, x, y, size, bold) => {
+    const t = latin(raw);
+    ctx.font = `${bold ? "bold " : ""}100px Helvetica, Arial, sans-serif`;
+    const w = ctx.measureText(t).width / 100, fit = Math.min(size, (cw - 10 * mm) / (w || 1));
+    return `BT /${bold ? "F2" : "F1"} ${fit.toFixed(2)} Tf ${(x - (w * fit) / 2).toFixed(2)} ${y.toFixed(2)} Td (${t.replace(/[\\()]/g, "\\$&")}) Tj ET\n`;
+  };
+  const pages = [];
+  tables.forEach((t, n) => {
+    const k = n % 6, x = 10 * mm + (k % 2) * (cw + 8 * mm), top = H - 10 * mm - Math.floor(k / 2) * (ch + 8 * mm), cx = x + cw / 2;
+    const qr = qrcode(0, "M");
+    qr.addData(pdvTableLink(t));
+    qr.make();
+    const count = qr.getModuleCount(), m = (52 * mm) / count, qx = cx - 26 * mm, qy = top - 18 * mm;
+    let out = `0.6 G 0.5 w [3 3] 0 d ${x.toFixed(2)} ${(top - ch).toFixed(2)} ${cw.toFixed(2)} ${ch.toFixed(2)} re S\n0 g\n`;
+    for (let r = 0; r < count; r++) for (let c = 0; c < count; c++) {
+      if (qr.isDark(r, c)) out += `${(qx + c * m).toFixed(3)} ${(qy - (r + 1) * m).toFixed(3)} ${(m + 0.02).toFixed(3)} ${(m + 0.02).toFixed(3)} re\n`;
+    }
+    out += "f\n" + text(t.label, cx, top - 13 * mm, 24, true)
+      + text(`Aponte a câmera para ver o cardápio${d.settings.qr_ordering ? " e pedir" : ""}`, cx, top - 76 * mm, 10)
+      + text(d.settings.title, cx, top - 82 * mm, 10);
+    if (k === 0) pages.push("");
+    pages[pages.length - 1] += out;
+  });
+  const font = (name) => `<</Type/Font/Subtype/Type1/BaseFont/${name}/Encoding/WinAnsiEncoding>>`;
+  const objs = ["<</Type/Catalog/Pages 2 0 R>>", `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, i) => `${5 + i * 2} 0 R`).join(" ")}]>>`, font("Helvetica"), font("Helvetica-Bold")];
+  pages.forEach((c, i) => objs.push(
+    `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${W.toFixed(2)} ${H.toFixed(2)}]/Resources<</Font<</F1 3 0 R/F2 4 0 R>>>>/Contents ${6 + i * 2} 0 R>>`,
+    `<</Length ${c.length}>>\nstream\n${c}\nendstream`));
+  let pdf = "%PDF-1.4\n";
+  const at = objs.map((o, i) => { const pos = pdf.length; pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; return pos; });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((a) => `${String(a).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`;
+  const name = tables.length === 1 ? `QR code - ${tables[0].label.replace(/[\\/:*?"<>|]/g, "-")}.pdf` : "QR codes das mesas.pdf";
+  _pdvDownload(new Blob([Uint8Array.from(pdf, (c) => c.charCodeAt(0))], { type: "application/pdf" }), name);
 }
 
 // =====================================================================
@@ -952,7 +992,7 @@ function PdvSetup({ d, mobile }) {
         {local && <div style={{ marginBottom: 10, fontSize: 13, color: "var(--warn)" }}>Você está no endereço de testes (localhost). Imprima os QR codes pelo endereço oficial do sistema, senão eles não abrem no celular do cliente.</div>}
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
           <button className="btn" data-variant="primary" style={h} onClick={() => open({ tables: true }, { prefix: "Mesa", from: String(Math.max(0, ...d.tables.map((t) => t.sort_order)) + 1), count: "1" })}><I.Plus size={14} style={{ color: "inherit" }} /> Adicionar mesas</button>
-          <button className="btn" style={h} disabled={!d.tables.length} onClick={() => pdvPrintQrs(d, d.tables)}><I.Print size={14} /> Imprimir todos os QR codes</button>
+          <CkBusyButton style={h} disabled={!d.tables.length} onClick={() => pdvQrPdf(d, d.tables)}><I.Print size={14} /> Baixar todos os QR codes (PDF)</CkBusyButton>
         </div>
         {d.tables.length === 0 && <span style={{ fontSize: 13.5, color: "var(--fg-3)" }}>Nenhuma mesa cadastrada.</span>}
         {d.tables.map((t) => (
@@ -1026,7 +1066,7 @@ function PdvSetup({ d, mobile }) {
             onSubmit={() => d.save(dbPdvSave(d.tid, "pdv_tables", { id: t.id, label: f.label.trim() }), "Mesa salva")}>
             <div style={{ display: "flex", justifyContent: "center" }}><PdvQr text={pdvTableLink(t)} /></div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
-              <button className="btn" style={h} onClick={() => pdvPrintQrs(d, [t])}><I.Print size={14} /> Imprimir</button>
+              <CkBusyButton style={h} onClick={() => pdvQrPdf(d, [t])}><I.Print size={14} /> Baixar PDF</CkBusyButton>
               <CkBusyButton style={h} onClick={() => _pdvCopy(pdvTableLink(t))}>Copiar link</CkBusyButton>
               <CkBusyButton style={h} title="O QR code impresso deixa de funcionar" onClick={() => d.save(dbPdvSave(d.tid, "pdv_tables", { id: t.id, token: crypto.randomUUID() }), "QR code novo gerado. Imprima de novo: o antigo parou de funcionar.")}>Gerar outro QR</CkBusyButton>
               <CkBusyButton style={h} onClick={async () => { if (await d.save(dbPdvSave(d.tid, "pdv_tables", { id: t.id, active: false }), "Mesa excluída")) close(); }}>Excluir mesa</CkBusyButton>
