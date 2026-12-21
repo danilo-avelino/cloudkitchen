@@ -65,7 +65,7 @@
       h("div", { class: "row" }, h("span", { class: "muted num" }, "Pedido nº " + o.number + " · " + time(o.created_at) + (o.by ? " · " + o.by : "")), h("span", { class: "tag " + o.status }, STATUS[o.status])),
       o.items.map(function (i) {
         return h("div", { class: "row" + (i.cancelled ? " gone" : "") },
-          h("span", {}, h("b", { class: "num" }, i.qty + "x "), i.name, i.notes ? h("span", { class: "muted" }, " · " + i.notes) : null),
+          h("span", {}, h("b", { class: "num" }, i.qty + "x "), i.name, optionText(i.options), i.notes ? h("span", { class: "opt" }, i.notes) : null),
           h("span", { class: "num" }, brl(i.total)));
       }), extra);
   }
@@ -81,34 +81,105 @@
       tab.paid > 0 && line("Falta pagar", brl(tab.total - tab.paid), true));
   }
 
-  // Carrinho: { id: { qty, notes } }. A chave do pedido só muda quando o carrinho muda,
+  // ---- Complementos: mesmas regras de lib-pdv.js (aqui não há bundle). O banco confere de novo.
+  function pickQty(picks, id) { var p = picks.find(function (x) { return x.id === id; }); return p ? p.qty : 0; }
+  function groupQty(g, picks) { return g.options.reduce(function (s, o) { return s + pickQty(picks, o.id); }, 0); }
+  function pick(g, picks, id, delta) {
+    if (delta > 0 && g.max === 1) return picks.filter(function (p) { return !g.options.some(function (o) { return o.id === p.id; }); }).concat({ id: id, qty: 1 });
+    if (delta > 0 && groupQty(g, picks) >= g.max) return picks;
+    var n = pickQty(picks, id) + delta, rest = picks.filter(function (p) { return p.id !== id; });
+    return n > 0 ? rest.concat({ id: id, qty: n }) : rest;
+  }
+  function picked(item, picks) {
+    return (item.options || []).flatMap(function (g) {
+      return g.options.filter(function (o) { return pickQty(picks, o.id); }).map(function (o) { return { group: g.name, name: o.name, price: o.price, qty: pickQty(picks, o.id) }; });
+    });
+  }
+  function unitPrice(item, picks) { return Math.round(picked(item, picks).reduce(function (s, o) { return s + o.price * o.qty; }, Number(item.price)) * 100) / 100; }
+  function optionLines(options) {
+    var groups = new Map();
+    (options || []).forEach(function (o) { groups.set(o.group, (groups.get(o.group) || []).concat((o.qty > 1 ? o.qty + "x " : "") + o.name)); });
+    return Array.from(groups).map(function (g) { return g[0].replace(/[\s:.?!]+$/, "") + ": " + g[1].join(", "); });
+  }
+  function optionText(options) { return optionLines(options).map(function (t) { return h("span", { class: "opt" }, t); }); }
+  function soldOut(i) { return !i.available || (i.options || []).some(function (g) { return g.min > 0 && !g.options.some(function (o) { return o.available; }); }); }
+  function priceText(i) {
+    var price = Number(i.price), from = false;
+    (i.options || []).forEach(function (g) {
+      var ps = g.options.filter(function (o) { return o.available; }).map(function (o) { return Number(o.price); });
+      if (!g.min || !ps.length) return;
+      var lo = Math.min.apply(null, ps), hi = Math.max.apply(null, ps);
+      price += lo * g.min; from = from || (hi > 0 && (g.max > g.min || lo !== hi));
+    });
+    return (from ? "a partir de " : "") + brl(price);
+  }
+
+  // Carrinho: { chave: { id, qty, notes, options } }; a chave é o item + complementos. A chave do pedido só muda quando o carrinho muda,
   // então reenviar depois de uma queda de sinal não duplica.
   function Cart() {
     var self = { lines: {}, key: crypto.randomUUID(), onchange: function () {} };
-    self.set = function (id, qty) {
-      if (qty <= 0) delete self.lines[id]; else self.lines[id] = { qty: Math.min(99, qty), notes: self.lines[id] ? self.lines[id].notes : "" };
+    self.set = function (key, qty, id, options) {
+      if (qty <= 0) delete self.lines[key]; else self.lines[key] = Object.assign({ id: id || key, notes: "", options: options || [] }, self.lines[key], { qty: Math.min(99, qty) });
       self.key = crypto.randomUUID(); self.onchange();
     };
     self.note = function (id, text) { if (self.lines[id]) { self.lines[id].notes = text; self.key = crypto.randomUUID(); } };
     self.clear = function () { self.lines = {}; self.key = crypto.randomUUID(); self.onchange(); };
-    self.items = function () { return Object.keys(self.lines).map(function (id) { return { id: id, qty: self.lines[id].qty, notes: self.lines[id].notes }; }); };
+    self.items = function () { return Object.keys(self.lines).map(function (k) { return self.lines[k]; }); };
+    self.qtyOf = function (id) { return self.items().reduce(function (s, l) { return s + (l.id === id ? l.qty : 0); }, 0); };
     self.count = function () { return self.items().reduce(function (s, l) { return s + l.qty; }, 0); };
-    self.total = function (menu) { return menu.reduce(function (s, i) { return s + (self.lines[i.id] ? self.lines[i.id].qty * i.price : 0); }, 0); };
+    self.total = function (menu) { return self.items().reduce(function (s, l) { var i = menu.find(function (x) { return x.id === l.id; }); return s + (i ? l.qty * unitPrice(i, l.options) : 0); }, 0); };
     return self;
   }
 
-  function qty(cart, item, redraw) {
+  function qty(cart, item, redraw, key) {
+    key = key || item.id;
     var box = h("div", { class: "qty" });
     function draw() {
-      var n = cart.lines[item.id] ? cart.lines[item.id].qty : 0;
+      var n = cart.lines[key] ? cart.lines[key].qty : 0;
       box.replaceChildren.apply(box, [
-        n > 0 && h("button", { type: "button", "aria-label": "Tirar um " + item.name, onclick: function () { cart.set(item.id, n - 1); draw(); if (redraw) redraw(); } }, "−"),
+        n > 0 && h("button", { type: "button", "aria-label": "Tirar um " + item.name, onclick: function () { cart.set(key, n - 1); draw(); if (redraw) redraw(); } }, "−"),
         n > 0 && h("b", {}, String(n)),
-        h("button", { type: "button", "aria-label": "Adicionar " + item.name, onclick: function () { cart.set(item.id, n + 1); draw(); if (redraw) redraw(); } }, "+"),
+        h("button", { type: "button", "aria-label": "Adicionar " + item.name, onclick: function () { cart.set(key, n + 1); draw(); if (redraw) redraw(); } }, "+"),
       ].filter(Boolean));
     }
     draw();
     return box;
+  }
+
+  // Escolha dos complementos; cada combinação vira uma linha do carrinho.
+  function optionsSheet(item, cart, done) {
+    var picks = [];
+    function rule(g) { return g.min === g.max ? "Escolha " + g.min : g.min ? (g.max >= 50 ? "Escolha pelo menos " + g.min : "Escolha de " + g.min + " a " + g.max) : g.max >= 50 ? "Opcional" : "Opcional, até " + g.max; }
+    sheet(item.name, function (close) {
+      var body = h("div");
+      function option(g, o, full) {
+        var q = pickQty(picks, o.id);
+        function change(delta) { return function () { picks = pick(g, picks, o.id, delta); draw(); }; }
+        return h("div", { class: "pick" + (q ? " on" : "") },
+          h("button", { type: "button", disabled: !o.available || (full && !q), "aria-pressed": String(q > 0), onclick: change(g.max === 1 && q && !g.min ? -1 : 1) },
+            o.photo && h("img", { src: BASE + "/storage/v1/object/public/pdv-menu/" + o.photo, alt: "", loading: "lazy" }),
+            h("span", {}, o.name, (!o.available || o.price > 0) && h("small", { class: "num" }, o.available ? "+ " + brl(o.price) : "Esgotado")),
+            q > 0 && h("b", { class: "num" }, g.max === 1 ? "✓" : q + "x")),
+          q > 0 && g.max > 1 && h("button", { type: "button", class: "less", "aria-label": "Tirar um " + o.name, onclick: change(-1) }, "−"));
+      }
+      function draw() {
+        var missing = item.options.filter(function (g) { return groupQty(g, picks) < g.min; });
+        var groups = item.options.map(function (g) {
+          var n = groupQty(g, picks);
+          return h("section", {},
+            h("h2", {}, g.name, h("span", { class: "rule" + (n < g.min ? " need" : "") }, rule(g) + (g.max > 1 && n ? " · " + n + (n === 1 ? " escolhido" : " escolhidos") : ""))),
+            g.options.map(function (o) { return option(g, o, g.max > 1 && n >= g.max); }));
+        });
+        var add = h("button", { type: "button", class: "primary full num", disabled: missing.length > 0, onclick: function () {
+          var key = item.id + "|" + picks.map(function (p) { return p.id + ":" + p.qty; }).sort().join(",");
+          cart.set(key, (cart.lines[key] ? cart.lines[key].qty : 0) + 1, item.id, picks);
+          close(); done();
+        } }, missing.length ? "Falta escolher: " + missing[0].name : "Adicionar " + brl(unitPrice(item, picks)));
+        body.replaceChildren.apply(body, [item.description ? h("p", { class: "muted" }, item.description) : ""].concat(groups, h("div", { class: "foot" }, add)));
+      }
+      draw();
+      return [body];
+    });
   }
 
   // Cardápio em blocos de categoria (e busca, para o garçom). cart null = só leitura.
@@ -118,10 +189,10 @@
     menu.forEach(function (i) { if (cats.indexOf(i.category) < 0) cats.push(i.category); });
     function norm(s) { return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
     if (cats.indexOf(nav.cat) < 0) nav.cat = null;
-    function pick(c) { nav.cat = c; term = ""; if (search) search.value = ""; draw(); scrollTo(0, 0); }
+    function open(c) { nav.cat = c; term = ""; if (search) search.value = ""; draw(); scrollTo(0, 0); }
     function tile(c) {
       var items = menu.filter(function (i) { return i.category === c; }), first = items.find(function (i) { return i.photo; });
-      return h("button", { type: "button", onclick: function () { pick(c); } },
+      return h("button", { type: "button", onclick: function () { open(c); } },
         first ? h("img", { src: BASE + "/storage/v1/object/public/pdv-menu/" + first.photo, alt: "", loading: "lazy" }) : h("i"),
         h("b", {}, c), h("span", {}, items.length + (items.length === 1 ? " item" : " itens")));
     }
@@ -132,10 +203,11 @@
         var items = menu.filter(function (i) { return i.category === c && norm(i.name).indexOf(norm(term)) >= 0; });
         if (!items.length) return [];
         return [h("h2", {}, c)].concat(items.map(function (i) {
-          return h("div", { class: "item" + (i.available ? "" : " off") },
-            i.photo && opts.photos && h("img", { src: BASE + "/storage/v1/object/public/pdv-menu/" + i.photo, alt: "", loading: "lazy" }),
-            h("div", {}, h("b", {}, i.name), i.description && h("p", { class: "desc" }, i.description), h("p", { class: "num" }, i.available ? brl(i.price) : "Esgotado")),
-            i.available && cart && qty(cart, i));
+          var off = soldOut(i), more = i.options && i.options.length, n = cart && more ? cart.qtyOf(i.id) : 0;
+          return h("div", { class: "item" + (off ? " off" : "") },
+            i.photo && h("img", { src: BASE + "/storage/v1/object/public/pdv-menu/" + i.photo, alt: "", loading: "lazy" }),
+            h("div", {}, h("b", {}, i.name), i.description && h("p", { class: "desc" }, i.description), h("p", { class: "num" }, off ? "Esgotado" : priceText(i))),
+            !off && cart && (more ? h("button", { type: "button", class: "small", onclick: function () { optionsSheet(i, cart, draw); } }, n ? "Escolher (" + n + ")" : "Escolher") : qty(cart, i)));
         }));
       }));
       if (!list.children.length) list.append(h("p", { class: "muted", style: "padding:24px 0;text-align:center" }, menu.length ? "Nada encontrado." : "O cardápio ainda está vazio."));
@@ -144,7 +216,7 @@
     function drawChips() {
       chips.hidden = !!term || !nav.cat;
       chips.replaceChildren.apply(chips, [null].concat(cats).map(function (c) {
-        return h("button", { type: "button", "aria-pressed": String(c === nav.cat), onclick: function () { pick(c); } }, c || "← Categorias");
+        return h("button", { type: "button", "aria-pressed": String(c === nav.cat), onclick: function () { open(c); } }, c || "← Categorias");
       }));
       requestAnimationFrame(function () { var on = chips.querySelector("[aria-pressed=true]"); if (on) chips.scrollLeft = on.offsetLeft - (chips.clientWidth - on.offsetWidth) / 2; });
     }
@@ -160,12 +232,13 @@
     sheet("Conferir pedido", function (close) {
       var body = h("div"), foot = h("div", { class: "stack", style: "margin-top:16px" });
       function draw() {
-        var lines = menu.filter(function (i) { return cart.lines[i.id]; });
+        var lines = Object.keys(cart.lines).map(function (k) { return { key: k, line: cart.lines[k], item: menu.find(function (i) { return i.id === cart.lines[k].id; }) }; }).filter(function (l) { return l.item; });
         if (!lines.length) { close(); return; }
-        body.replaceChildren.apply(body, lines.map(function (i) {
+        body.replaceChildren.apply(body, lines.map(function (l) {
+          var i = l.item;
           return h("div", { class: "item", style: "flex-wrap:wrap" },
-            h("div", {}, h("b", {}, i.name), h("p", { class: "num muted" }, brl(i.price * cart.lines[i.id].qty))), qty(cart, i, draw),
-            h("input", { maxlength: 200, placeholder: "Observação (ex.: sem cebola)", "aria-label": "Observação de " + i.name, value: cart.lines[i.id].notes, oninput: function () { cart.note(i.id, this.value); } }));
+            h("div", {}, h("b", {}, i.name), optionText(picked(i, l.line.options)), h("p", { class: "num muted" }, brl(unitPrice(i, l.line.options) * l.line.qty))), qty(cart, i, draw, l.key),
+            h("input", { maxlength: 200, placeholder: "Observação (ex.: sem cebola)", "aria-label": "Observação de " + i.name, value: l.line.notes, oninput: function () { cart.note(l.key, this.value); } }));
         }));
         foot.replaceChildren(h("div", { class: "row num" }, h("b", {}, "Total do pedido"), h("b", {}, brl(cart.total(menu)))), note ? h("p", { class: "muted" }, note) : "",
           button("Enviar pedido", "primary full", function () {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories } from "./lib-pdv.js";
+import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -51,4 +51,40 @@ test("categorias: ordem do cardápio, contagem e foto do primeiro item com foto"
     { name: "Bebidas", photo: "c", count: 2 },
   ]);
   assert.deepEqual(pdvCategories([]), []);
+});
+
+const opt = (id, price, available = true) => ({ id, name: id.toUpperCase(), price, available });
+const bento = { price: 5, available: true, options: [
+  { id: "g1", name: "Proteína?", min: 1, max: 1, options: [opt("a", 10.1), opt("b", 20)] },
+  { id: "g2", name: "Extras", min: 0, max: 3, options: [opt("x", 1), opt("y", 0.2)] },
+] };
+
+test("complementos: máximo 1 troca, acima do máximo não soma, preço em centavos", () => {
+  const [g1, g2] = bento.options;
+  let p = pdvPick(g1, [], "a", 1);
+  p = pdvPick(g1, p, "b", 1);
+  assert.deepEqual(p, [{ id: "b", qty: 1 }]);
+  p = pdvPick(g1, p, "a", 1);
+  for (let n = 0; n < 5; n++) p = pdvPick(g2, p, "x", 1);
+  assert.equal(p.find((o) => o.id === "x").qty, 3);
+  p = pdvPick(g2, pdvPick(g2, p, "x", -1), "y", 1);
+  assert.equal(pdvUnitPrice(bento, p), 17.3);
+  assert.deepEqual(pdvOptionLines(pdvPicked(bento, p)), ["Proteína: A", "Extras: 2x X, Y"]);
+  assert.equal(pdvPicksKey(p), pdvPicksKey([...p].reverse()));
+  assert.deepEqual(pdvMissing(bento, []).map((g) => g.id), ["g1"]);
+  assert.deepEqual(pdvMissing(bento, p), []);
+});
+
+test("complementos: a partir de, esgotado e item sem complementos", () => {
+  assert.deepEqual(pdvFrom(bento), { price: 15.1, from: true });
+  assert.deepEqual(pdvFrom({ price: 8 }), { price: 8, from: false });
+  assert.equal(pdvSoldOut(bento), false);
+  assert.equal(pdvSoldOut({ available: true, options: [{ min: 1, options: [opt("a", 1, false)] }] }), true);
+  assert.equal(pdvSoldOut({ available: false }), true);
+});
+
+test("complementos: formulário", () => {
+  const g = (o) => ({ id: "g", name: " Molho ", min: "", max: "2", options: [{ id: "a", name: " Shoyu ", price: "1,50", available: true }, { id: "b", name: "Teriaki", price: "", available: true }], ...o });
+  assert.deepEqual(pdvParseOptions([g()]), [{ id: "g", name: "Molho", min: 0, max: 2, options: [{ id: "a", name: "Shoyu", price: 1.5, available: true }, { id: "b", name: "Teriaki", price: 0, available: true }] }]);
+  for (const bad of [{ name: " " }, { min: "3" }, { max: "0" }, { max: "x" }, { options: [] }, { options: [{ id: "a", name: "A", price: "abc" }] }]) assert.equal(pdvParseOptions([g(bad)]), null);
 });

@@ -41,6 +41,63 @@ export function pdvParseList(text) {
   return { items, errors };
 }
 
+// ---- Complementos ----
+// item.options = [{ id, name, min, max, options: [{ id, name, price, available, photo? }] }]
+// picks = [{ id, qty }] com o id da opção. O banco confere tudo de novo (app.pdv_pick).
+// public/pdv-celular.js tem uma cópia destas regras: ele roda fora do bundle.
+export const pdvPickQty = (picks, id) => picks.find((p) => p.id === id)?.qty || 0;
+export const pdvGroupQty = (group, picks) => group.options.reduce((s, o) => s + pdvPickQty(picks, o.id), 0);
+export const pdvMissing = (item, picks) => (item.options || []).filter((g) => pdvGroupQty(g, picks) < g.min);
+export const pdvPicksKey = (picks) => picks.map((p) => `${p.id}:${p.qty}`).sort().join(",");
+
+// Soma ou tira uma opção. Com máximo 1, escolher outra troca.
+export function pdvPick(group, picks, id, delta) {
+  if (delta > 0 && group.max === 1) return [...picks.filter((p) => !group.options.some((o) => o.id === p.id)), { id, qty: 1 }];
+  if (delta > 0 && pdvGroupQty(group, picks) >= group.max) return picks;
+  const qty = pdvPickQty(picks, id) + delta, rest = picks.filter((p) => p.id !== id);
+  return qty > 0 ? [...rest, { id, qty }] : rest;
+}
+
+// Escolhas com nome e preço, na ordem do cadastro (mesmo formato de pdv_order_items.options).
+export const pdvPicked = (item, picks) => (item.options || []).flatMap((g) => g.options
+  .filter((o) => pdvPickQty(picks, o.id)).map((o) => ({ group: g.name, name: o.name, price: o.price, qty: pdvPickQty(picks, o.id) })));
+
+export const pdvUnitPrice = (item, picks) => pdvPicked(item, picks).reduce((s, o) => s + cents(o.price) * o.qty, cents(item.price)) / 100;
+
+// Uma linha por grupo: "Extras: 2x Shoyu, Wasabi".
+export function pdvOptionLines(options) {
+  const groups = new Map();
+  for (const o of options || []) groups.set(o.group, [...(groups.get(o.group) || []), o.qty > 1 ? `${o.qty}x ${o.name}` : o.name]);
+  return [...groups].map(([g, names]) => `${g.replace(/[\s:.?!]+$/, "")}: ${names.join(", ")}`);
+}
+
+// Menor preço possível do item e se ele varia com as escolhas obrigatórias.
+export function pdvFrom(item) {
+  let price = cents(item.price), from = false;
+  for (const g of item.options || []) {
+    const prices = g.options.filter((o) => o.available).map((o) => cents(o.price));
+    if (!g.min || !prices.length) continue;
+    price += Math.min(...prices) * g.min;
+    from = from || (Math.max(...prices) > 0 && (g.max > g.min || Math.min(...prices) !== Math.max(...prices)));
+  }
+  return { price: price / 100, from };
+}
+
+export const pdvSoldOut = (item) => !item.available || (item.options || []).some((g) => g.min > 0 && !g.options.some((o) => o.available));
+
+// Formulário (números como texto) → item.options; null se algo estiver inválido.
+export function pdvParseOptions(groups) {
+  const out = [];
+  for (const g of groups) {
+    const min = Number(g.min || 0), max = Number(g.max);
+    const options = g.options.map((o) => ({ ...o, name: o.name.trim(), price: String(o.price).trim() ? pdvMoney(o.price) : 0 }));
+    if (!g.name.trim() || !Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < 1 || max > 100 || min > max) return null;
+    if (!options.length || options.some((o) => !o.name || o.price == null)) return null;
+    out.push({ ...g, name: g.name.trim(), min, max, options });
+  }
+  return out;
+}
+
 // Categorias na ordem do cardápio (itens já ordenados). A foto é a do primeiro item que tiver uma.
 export function pdvCategories(items) {
   const byName = new Map();

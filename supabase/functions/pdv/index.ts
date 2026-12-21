@@ -41,7 +41,11 @@ function items(v: unknown) {
   if (!Array.isArray(v) || v.length < 1 || v.length > 60) throw new HttpError(400, "Escolha pelo menos um item.");
   return v.map((i) => {
     if (!Number.isInteger(i?.qty)) throw new HttpError(400, "Quantidade inválida.");
-    return { id: uuid(i?.id, "Item inválido"), qty: i.qty, notes: text(i.notes) };
+    // Regras e preço dos complementos são conferidos no banco (app.pdv_pick).
+    const picks = Array.isArray(i.options) ? i.options : [];
+    if (picks.length > 100) throw new HttpError(400, "Complementos demais.");
+    const options = picks.map((o: Body) => ({ id: String(o?.id ?? "").slice(0, 40), qty: Number.isInteger(o?.qty) ? o.qty : 0 }));
+    return { id: uuid(i?.id, "Item inválido"), qty: i.qty, notes: text(i.notes), options };
   });
 }
 
