@@ -1,0 +1,193 @@
+// pdv · PDV de mesas (caixa, garçom e cliente).
+//
+// POST { action, ... }   (verify_jwt = false: a autenticação é feita aqui)
+//   Cliente (public/mesa.html) — t = código do QR da mesa:
+//     table.state { t, menu? } · table.order { t, key, items } · table.call { t } · table.bill { t }
+//   Garçom (public/garcom.html) — link da unidade + PIN; depois `session`:
+//     waiter.names { link } · waiter.login { link, waiter, pin } → { session }
+//     waiter.state { session, menu? } · waiter.<ação de atendimento>
+//   Caixa (JWT do usuário com o módulo 'pdv' na unidade `tenant`):
+//     staff.<ação de atendimento> e staff.<ação de caixa>
+//
+// As regras ficam no banco (funções pdv_*, só service_role). Erro P0001 = mensagem para o usuário.
+
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const admin = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "content-type": "application/json" } });
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+type Body = Record<string, unknown>;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function uuid(v: unknown, what: string) {
+  if (!UUID_RE.test(String(v ?? ""))) throw new HttpError(400, `${what}.`);
+  return String(v);
+}
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 1e9 ? v : null);
+const text = (v: unknown) => (v == null ? null : String(v).slice(0, 200));
+
+function items(v: unknown) {
+  if (!Array.isArray(v) || v.length < 1 || v.length > 60) throw new HttpError(400, "Escolha pelo menos um item.");
+  return v.map((i) => {
+    if (!Number.isInteger(i?.qty)) throw new HttpError(400, "Quantidade inválida.");
+    return { id: uuid(i?.id, "Item inválido"), qty: i.qty, notes: text(i.notes) };
+  });
+}
+
+async function sha256(s: string) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function rpc(name: string, args: Body) {
+  const { data, error } = await admin.rpc(name, args);
+  if (error) {
+    if (error.code === "P0001") throw new HttpError(409, error.message);
+    console.error(name, error);
+    throw new HttpError(500, "Erro interno. Tente de novo.");
+  }
+  return data ?? { ok: true };
+}
+
+// Usuário do app com o módulo na unidade: a RLS de pdv_settings decide.
+async function requireStaff(req: Request, b: Body) {
+  const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!token) throw new HttpError(401, "Faça login.");
+  const { data: { user } } = await admin.auth.getUser(token);
+  if (!user) throw new HttpError(401, "Sessão expirada. Entre de novo.");
+  const tenant = uuid(b.tenant, "Unidade inválida");
+  const asUser = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_ANON_KEY")!, {
+    auth: { persistSession: false }, global: { headers: { Authorization: `Bearer ${token}` } },
+  });
+  const { data } = await asUser.from("pdv_settings").select("tenant_id").eq("tenant_id", tenant).maybeSingle();
+  if (!data) throw new HttpError(403, "Sem acesso ao PDV desta unidade.");
+  return { tenant, actor: user.id, by: String(user.user_metadata?.full_name || user.user_metadata?.name || "Caixa").slice(0, 60) };
+}
+
+async function requireWaiter(b: Body) {
+  const session = String(b.session ?? "");
+  const w = /^[0-9a-f]{64}$/.test(session)
+    ? await admin.rpc("pdv_waiter_session", { p_token_hash: await sha256(session) })
+    : { data: null, error: null };
+  if (w.error) { console.error("pdv_waiter_session", w.error); throw new HttpError(500, "Erro interno. Tente de novo."); }
+  if (!w.data) throw new HttpError(401, "Sessão encerrada. Entre com seu PIN de novo.");
+  return { tenant: w.data.tenant as string, by: w.data.name as string };
+}
+
+// Ações do salão, iguais para garçom e caixa. undefined = não é daqui.
+function service(action: string, b: Body, tenant: string, by: string, origin: "waiter" | "cashier") {
+  switch (action) {
+    case "open_tab":
+      return rpc("pdv_open_tab", { p_tenant: tenant, p_table: b.table ? uuid(b.table, "Mesa inválida") : null, p_label: text(b.label), p_by: by });
+    case "order":
+      return rpc("pdv_add_order", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_origin: origin, p_by: by, p_key: uuid(b.key, "Pedido inválido"), p_items: items(b.items) });
+    case "status":
+      return rpc("pdv_order_status", { p_tenant: tenant, p_order: uuid(b.order, "Pedido inválido"), p_status: text(b.status) });
+    case "request_bill":
+      return rpc("pdv_request_bill", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida") });
+    case "clear_call":
+      return rpc("pdv_clear_call", { p_tenant: tenant, p_table: uuid(b.table, "Mesa inválida") });
+    case "move_tab":
+      return rpc("pdv_move_tab", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_table: uuid(b.table, "Mesa inválida") });
+  }
+}
+
+function cashier(action: string, b: Body, tenant: string, actor: string) {
+  switch (action) {
+    case "open_cash":
+      return rpc("pdv_open_cash", { p_tenant: tenant, p_actor: actor, p_amount: num(b.amount) });
+    case "cash_move":
+      return rpc("pdv_cash_move", { p_tenant: tenant, p_actor: actor, p_kind: b.kind === "supply" ? "supply" : "withdrawal", p_amount: num(b.amount), p_notes: text(b.notes) });
+    case "close_cash":
+      return rpc("pdv_close_cash", { p_tenant: tenant, p_actor: actor, p_counted: num(b.counted) });
+    case "cancel_item":
+      return rpc("pdv_cancel_item", { p_tenant: tenant, p_actor: actor, p_line: uuid(b.line, "Item inválido"), p_reason: text(b.reason) });
+    case "set_bill":
+      return rpc("pdv_set_bill", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_service_pct: num(b.servicePct), p_discount: num(b.discount) });
+    case "pay":
+      return rpc("pdv_pay", { p_tenant: tenant, p_actor: actor, p_tab: uuid(b.tab, "Conta inválida"), p_method: uuid(b.method, "Escolha a forma de pagamento"), p_amount: num(b.amount), p_key: uuid(b.key, "Pagamento inválido") });
+    case "void_payment":
+      return rpc("pdv_void_payment", { p_tenant: tenant, p_actor: actor, p_payment: uuid(b.payment, "Pagamento inválido") });
+    case "close_tab":
+      return rpc("pdv_close_tab", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida") });
+    case "reopen_tab":
+      return rpc("pdv_reopen_tab", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida") });
+    case "waiter_save":
+      return rpc("pdv_waiter_save", { p_tenant: tenant, p_id: b.id ? uuid(b.id, "Garçom inválido") : null, p_name: text(b.name), p_pin: b.pin ? String(b.pin) : null, p_active: typeof b.active === "boolean" ? b.active : null });
+  }
+}
+
+async function tableAction(action: string, b: Body) {
+  const t = uuid(b.t, "QR code inválido");
+  switch (action) {
+    case "state": {
+      const { data, error } = await admin.rpc("pdv_table_state", { p_token: t, p_menu: b.menu === true });
+      if (error) { console.error("pdv_table_state", error); throw new HttpError(500, "Erro interno. Tente de novo."); }
+      if (!data) throw new HttpError(404, "Este QR code não vale mais. Chame o garçom.");
+      return data;
+    }
+    case "order": return rpc("pdv_table_order", { p_token: t, p_key: uuid(b.key, "Pedido inválido"), p_items: items(b.items) });
+    case "call":  return rpc("pdv_table_call", { p_token: t });
+    case "bill":  return rpc("pdv_table_bill", { p_token: t });
+  }
+}
+
+async function waiterAction(action: string, b: Body) {
+  if (action === "names") {
+    const { data, error } = await admin.rpc("pdv_waiter_names", { p_link: uuid(b.link, "Link inválido") });
+    if (error) { console.error("pdv_waiter_names", error); throw new HttpError(500, "Erro interno. Tente de novo."); }
+    if (!data) throw new HttpError(404, "Este link não vale mais. Peça o novo no caixa.");
+    return data;
+  }
+  if (action === "login") {
+    const session = Array.from(crypto.getRandomValues(new Uint8Array(32)), (x) => x.toString(16).padStart(2, "0")).join("");
+    const out = await rpc("pdv_waiter_login", {
+      p_link: uuid(b.link, "Link inválido"), p_waiter: uuid(b.waiter, "Escolha seu nome"), p_pin: String(b.pin ?? ""), p_token_hash: await sha256(session),
+    });
+    if (out === "locked") throw new HttpError(429, "Muitas tentativas. Aguarde 15 minutos ou peça um PIN novo no caixa.");
+    if (out !== "ok") throw new HttpError(403, "PIN incorreto.");
+    return { session };
+  }
+  const w = await requireWaiter(b);
+  if (action === "state") {
+    return { ...(await rpc("pdv_waiter_state", { p_tenant: w.tenant, p_menu: b.menu === true })), name: w.by };
+  }
+  return service(action, b, w.tenant, w.by, "waiter");
+}
+
+async function handle(req: Request, b: Body) {
+  const [who, action = ""] = String(b.action ?? "").split(".");
+  let out;
+  if (who === "table") out = await tableAction(action, b);
+  else if (who === "waiter") out = await waiterAction(action, b);
+  else if (who === "staff") {
+    const s = await requireStaff(req, b);
+    out = await (service(action, b, s.tenant, s.by, "cashier") ?? cashier(action, b, s.tenant, s.actor));
+  }
+  if (out === undefined) throw new HttpError(400, "Ação desconhecida.");
+  return out;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  if (req.method !== "POST") return json({ error: "Use POST." }, 405);
+  try {
+    const body = await req.json().catch(() => ({}));
+    return json(await handle(req, body && typeof body === "object" ? body : {}));
+  } catch (e) {
+    if (e instanceof HttpError) return json({ error: e.message }, e.status);
+    console.error(e);
+    return json({ error: "Erro interno. Tente de novo." }, 500);
+  }
+});

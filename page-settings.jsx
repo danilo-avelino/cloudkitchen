@@ -663,6 +663,7 @@ const USER_MODULES = [
   { id: "supply",     label: "Cadeia de suprimentos" },
   { id: "distribution", label: "Central de Distribuição" },
   { id: "recipes",   label: "Fichas técnicas"  },
+  { id: "pdv",       label: "PDV"              },
   { id: "revenue",   label: "Faturamento"      },
   { id: "crm",       label: "CRM"              },
   { id: "loyalty",   label: "Cartão Fidelidade" },
@@ -887,7 +888,8 @@ function UserModal({ initial, onClose, onSave }) {
             gridTemplateColumns: "repeat(3, 1fr)",
             gap: 6,
           }}>
-            {USER_MODULES.filter((m) => m.id !== "loyalty" || window.loyaltyEnabled?.(window.getStoredSession?.()?.tenantId)).map((m) => {
+            {USER_MODULES.filter((m) => m.id !== "loyalty" || window.loyaltyEnabled?.(window.getStoredSession?.()?.tenantId))
+              .filter((m) => m.id !== "pdv" || window.pdvEnabled?.(window.getStoredSession?.()?.tenantId)).map((m) => {
               const on = modules.includes(m.id);
               return (
                 <button

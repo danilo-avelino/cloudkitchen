@@ -24,6 +24,7 @@ const PAGE_SLUGS = {
   cardapio:  "cardapio",
   crm:       "crm",
   loyalty:   "cartao-fidelidade",
+  pdv:       "pdv",
   staff:     "escala",
   requests:  "requisicoes",
   purchases: "compras",
@@ -259,6 +260,7 @@ function AppShell({ t, setTweak, scope, setScope, page, setPage, opMenuOpen, set
           {page === "cardapio"  && <Cardapio scope={scope} />}
           {page === "crm"       && <CRM scope={scope} />}
           {page === "loyalty"   && <Fidelidade />}
+          {page === "pdv"       && <Pdv />}
           {page === "staff"     && <Escala />}
           {page === "requests"  && <Requests scope={scope} />}
           {page === "purchases" && <Purchases />}

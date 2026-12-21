@@ -3795,6 +3795,107 @@ async function dbLoyaltyDeleteCustomer(id) {
 }
 
 // =====================================================================
+// PDV de mesas (módulo 'pdv'). Leitura e cadastros pela RLS; caixa, comandas,
+// pedidos, pagamentos e PIN de garçom só pela edge fn `pdv`.
+// =====================================================================
+// Cadastros: ajustes, cardápio, mesas, garçons e formas de pagamento.
+async function dbPdvCatalog(tenantId) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const q = (table, cols) => _client.from(table).select(cols).eq("tenant_id", tenantId);
+  const [settings, items, tables, waiters, methods, ops] = await Promise.all([
+    q("pdv_settings", "tenant_id, title, service_pct, qr_ordering, waiter_link").maybeSingle(),
+    q("pdv_items", "id, operation_id, category, name, description, price, sector, photo_path, sort_order, available").is("archived_at", null).order("sort_order").order("name"),
+    q("pdv_tables", "id, label, sort_order, token, call_at").eq("active", true).order("sort_order").order("label"),
+    q("pdv_waiters", "id, name, active").order("name"),
+    q("payment_methods", "id, slug, label").eq("is_active", true).order("sort_order"),
+    q("operations", "id, name, color").eq("is_active", true).order("sort_order"),
+  ]);
+  const error = [settings, items, tables, waiters, methods, ops].find((r) => r.error)?.error;
+  if (error) return { data: null, error };
+  return { data: { settings: settings.data, items: items.data, tables: tables.data, waiters: waiters.data, methods: methods.data, ops: ops.data }, error: null };
+}
+
+// Movimento do caixa aberto (chamado a cada poucos segundos) + chamados das mesas.
+async function dbPdvLive(tenantId) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  try {
+    const must = ({ data, error }) => { if (error) throw error; return data; };
+    // Pagina com .range() — PostgREST corta em 1000.
+    const all = async (build) => {
+      const PAGE = 1000, out = [];
+      for (let off = 0; ; off += PAGE) {
+        const rows = must(await build().range(off, off + PAGE - 1));
+        out.push(...rows);
+        if (rows.length < PAGE) return out;
+      }
+    };
+    const [cash, calls] = await Promise.all([
+      _client.from("pdv_cash_sessions").select("id, business_date, opening_amount, opened_at").eq("tenant_id", tenantId).is("closed_at", null).maybeSingle().then(must),
+      _client.from("pdv_tables").select("id, call_at").eq("tenant_id", tenantId).not("call_at", "is", null).then(must),
+    ]);
+    if (!cash) return { data: { cash: null, tabs: [], orders: [], moves: [], calls }, error: null };
+    const [tabs, orders, moves] = await Promise.all([
+      all(() => _client.from("pdv_tabs")
+        .select("id, table_id, label, status, service_pct, discount, bill_requested_at, opened_by_name, opened_at, closed_at, payments:pdv_payments(id, payment_method_id, amount, created_at, voided_at)")
+        .eq("session_id", cash.id).order("opened_at").order("id")),
+      all(() => _client.from("pdv_orders")
+        .select("id, tab_id, number, sector, origin, by_name, status, created_at, items:pdv_order_items(id, operation_id, name, price, qty, line_total, notes, cancelled_at, cancel_reason)")
+        .eq("session_id", cash.id).order("created_at").order("id")),
+      _client.from("pdv_cash_movements").select("id, kind, amount, notes, created_at").eq("session_id", cash.id).order("created_at").then(must),
+    ]);
+    return { data: { cash, tabs, orders, moves, calls }, error: null };
+  } catch (e) {
+    return { data: null, error: e };
+  }
+}
+
+async function dbPdvClosedSessions(tenantId) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  return _client.from("pdv_cash_sessions").select("id, business_date, opened_at, closed_at, expected_cash, counted_cash, summary")
+    .eq("tenant_id", tenantId).not("closed_at", "is", null).order("opened_at", { ascending: false }).limit(60);
+}
+
+async function dbPdvCall(tenantId, action, payload) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  try {
+    const { data: { session } } = await _client.auth.getSession();
+    if (!session) return { data: null, error: new Error("Não autenticado") };
+    const res = await fetch(window.SK_CONFIG?.supabaseUrl + "/functions/v1/pdv", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + session.access_token },
+      body: JSON.stringify({ ...payload, action: "staff." + action, tenant: tenantId }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { data: null, error: new Error(json?.error || `[${res.status}] ${res.statusText}`) };
+    return { data: json, error: null };
+  } catch (e) {
+    return { data: null, error: e };
+  }
+}
+
+// table = pdv_items | pdv_tables. rows com id → update (um); sem id → insert (um ou vários).
+async function dbPdvSave(tenantId, table, rows) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  if (!Array.isArray(rows)) {
+    const { id, ...patch } = rows;
+    return _client.from(table).update(patch).eq("tenant_id", tenantId).eq("id", id);
+  }
+  return _client.from(table).insert(rows.map((r) => ({ ...r, tenant_id: tenantId })));
+}
+
+async function dbPdvSaveSettings(tenantId, patch) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  return _client.from("pdv_settings").update(patch).eq("tenant_id", tenantId);
+}
+
+async function dbPdvUploadPhoto(tenantId, blob) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const path = `${tenantId}/${crypto.randomUUID()}.jpg`;
+  const { error } = await _client.storage.from("pdv-menu").upload(path, blob, { contentType: "image/jpeg", cacheControl: "31536000" });
+  return { data: error ? null : path, error };
+}
+
+// =====================================================================
 // Escala · colaboradores, exceções do dia e cobertura mínima (módulo 'staff')
 // A escala é derivada da regra no cliente (lib-escala.js); aqui só CRUD.
 // =====================================================================
@@ -5134,6 +5235,7 @@ Object.assign(window, {
   dbCrmGetOrCreateDefaultPipeline, dbCrmListDeals, dbCrmInsertDeal, dbCrmUpdateDeal, dbCrmDeleteDeal,
   dbCrmWhatsappStatus,
   dbLoyaltyLoad, dbLoyaltyCall, dbLoyaltySetTagActive, dbLoyaltyDeleteCustomer,
+  dbPdvCatalog, dbPdvLive, dbPdvClosedSessions, dbPdvCall, dbPdvSave, dbPdvSaveSettings, dbPdvUploadPhoto,
   dbStaffList, dbStaffInsert, dbStaffUpdate, dbStaffDelete,
   dbStaffListDays, dbStaffSetDay,
   dbStaffListSectors, dbStaffInsertSector, dbStaffUpdateSector, dbStaffDeleteSector,

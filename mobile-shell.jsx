@@ -6,7 +6,7 @@
 // permite lançar mobile PÁGINA POR PÁGINA sem quebrar o resto.
 
 // id → componente mobile dedicado (lidos lazy do window no render).
-const MOBILE_PAGE_IDS = ["dashboard", "stock", "purchases", "requests", "revenue", "cmv", "production", "finance", "recipes", "settings", "dre", "delivery", "cardapio", "crm", "loyalty", "staff", "supply", "distribution", "boletos"];
+const MOBILE_PAGE_IDS = ["dashboard", "stock", "purchases", "requests", "revenue", "cmv", "production", "finance", "recipes", "settings", "dre", "delivery", "cardapio", "crm", "loyalty", "pdv", "staff", "supply", "distribution", "boletos"];
 
 // Config de navegação (espelha shell.jsx · label + ícone por módulo).
 const MNAV = [
@@ -16,6 +16,7 @@ const MNAV = [
   { id: "supply",       label: "Cadeia de suprimentos", short: "Cadeia", icon: "Truck" },
   { id: "distribution", label: "Central",          icon: "Truck" },
   { id: "recipes",      label: "Fichas técnicas",  icon: "Recipe" },
+  { id: "pdv",          label: "PDV",              icon: "Command" },
   { id: "revenue",      label: "Faturamento",      icon: "Revenue" },
   { id: "delivery",     label: "Logística",        icon: "Clock" },
   { id: "cardapio",     label: "Análise de Cardápio", icon: "Recipe" },
@@ -33,12 +34,12 @@ const MNAV = [
 const MNAV_BY_ID = Object.fromEntries(MNAV.map((n) => [n.id, n]));
 
 // Ordem de prioridade pra escolher os 4 atalhos da bottom nav.
-const MNAV_PRIORITY = ["dashboard", "requests", "stock", "purchases", "production", "revenue", "cmv", "finance", "boletos", "dre", "recipes", "delivery", "supply", "distribution", "cardapio", "crm", "loyalty", "staff", "settings"];
+const MNAV_PRIORITY = ["dashboard", "requests", "stock", "purchases", "production", "pdv", "revenue", "cmv", "finance", "boletos", "dre", "recipes", "delivery", "supply", "distribution", "cardapio", "crm", "loyalty", "staff", "settings"];
 
 const M_TITLE = {
   dashboard: "Dashboard", stock: "Estoque", production: "Produção", supply: "Cadeia de suprimentos",
   distribution: "Central", recipes: "Fichas técnicas", revenue: "Faturamento",
-  delivery: "Logística", cardapio: "Cardápio", crm: "CRM", loyalty: "Cartão Fidelidade", staff: "Escala", requests: "Requisições",
+  delivery: "Logística", cardapio: "Cardápio", crm: "CRM", loyalty: "Cartão Fidelidade", pdv: "PDV", staff: "Escala", requests: "Requisições",
   purchases: "Compras", cmv: "CMV & margem", finance: "Financeiro", boletos: "Boletos", dre: "DRE",
   settings: "Configurações", saas: "Gestão SaaS",
 };
@@ -274,14 +275,14 @@ function DesktopPageRender({ page, Comp, scope, setPage, user, onLogout }) {
 // Nome do componente mobile dedicado por página.
 function mobileCompName(page) {
   return { dashboard: "MobileDashboard", stock: "MobileStock", purchases: "MobilePurchases", requests: "MobileRequestsBoard", revenue: "MobileRevenue", cmv: "MobileCMV", production: "MobileProduction", finance: "MobileFinance", recipes: "MobileRecipes", settings: "MobileSettings",
-    dre: "MobileDre", delivery: "MobileDelivery", cardapio: "MobileCardapio", crm: "MobileCRM", loyalty: "MobileFidelidade", staff: "MobileEscala", boletos: "MobileBoletos", supply: "MobileSupply", distribution: "MobileDistribution" }[page] || null;
+    dre: "MobileDre", delivery: "MobileDelivery", cardapio: "MobileCardapio", crm: "MobileCRM", loyalty: "MobileFidelidade", pdv: "MobilePdv", staff: "MobileEscala", boletos: "MobileBoletos", supply: "MobileSupply", distribution: "MobileDistribution" }[page] || null;
 }
 // Nome do componente desktop por página (globais).
 function desktopCompName(page) {
   return {
     dashboard: "Dashboard", stock: "Stock", production: "Production", supply: "Suprimentos",
     distribution: "CentralDistribuicao", recipes: "Recipes", revenue: "Revenue",
-    delivery: "DeliveryTimes", cardapio: "Cardapio", crm: "CRM", loyalty: "Fidelidade", staff: "Escala", requests: "Requests",
+    delivery: "DeliveryTimes", cardapio: "Cardapio", crm: "CRM", loyalty: "Fidelidade", pdv: "Pdv", staff: "Escala", requests: "Requests",
     purchases: "Purchases", cmv: "CMV", finance: "Finance", boletos: "Boletos", dre: "Dre",
     settings: "Settings", saas: "SuperAdmin",
   }[page] || null;

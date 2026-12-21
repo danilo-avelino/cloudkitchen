@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="robots" content="noindex" />
+<meta name="referrer" content="no-referrer" />
+<meta name="theme-color" content="#f6f6f3" />
+<title>Cardápio</title>
+<!-- Página pública do cliente, aberta pelo QR code da mesa (?m=código). Cardápio, pedido,
+     conta, chamar garçom e pedir a conta. Regras no banco (pdv_table_*). -->
+<link rel="stylesheet" href="pdv-celular.css" />
+</head>
+<body>
+<main id="app"><p class="muted">Carregando…</p></main>
+<div id="bar" class="bar" hidden></div>
+<script src="pdv-celular.js"></script>
+<script>
+(function () {
+  var P = window.PDV, h = P.h, app = document.getElementById("app"), bar = document.getElementById("bar");
+  var token = new URLSearchParams(location.search).get("m");
+  var cart = P.Cart(), menu = [], state = null, view = "menu", last = "", offline = false;
+
+  function load(withMenu) {
+    return P.call("table.state", { t: token, menu: withMenu }).then(function (s) {
+      if (s.menu) menu = s.menu;
+      delete s.menu;
+      var changed = JSON.stringify(s) !== last || withMenu || offline;
+      last = JSON.stringify(s); state = s; offline = false;
+      if (changed) render();
+    });
+  }
+
+  function canOrder() { return state.ordering && state.tab && !state.tab.bill_requested_at && !(state.tab.paid > 0); }
+  function go(v) { view = v; render(); scrollTo(0, 0); }
+  function callWaiter() { return P.call("table.call", { t: token }).then(function () { P.toast("Garçom avisado. Ele já vem."); return load(false); }); }
+
+  function notice() {
+    if (offline) return h("div", { class: "notice off", role: "status" }, "Sem conexão. Confira a internet do celular.");
+    if (state.tab && state.tab.bill_requested_at) return h("div", { class: "notice", role: "status" }, "Conta pedida. O garçom já está a caminho.");
+    if (state.ordering && !state.tab) return h("div", { class: "notice" }, "Para pedir pelo celular, o garçom precisa abrir a mesa.");
+    return null;
+  }
+
+  function drawBar() {
+    var n = cart.count(), buttons = [];
+    if (view === "menu") {
+      if (n > 0 && canOrder()) {
+        buttons.push(h("button", { type: "button", class: "primary num", onclick: function () {
+          P.reviewOrder(menu, cart, "O pedido vai direto para a cozinha.", function (c) {
+            return P.call("table.order", { t: token, key: c.key, items: c.items() }).catch(function (e) { load(true).catch(function () {}); throw e; });
+          }, function () { view = "tab"; load(false).then(render).catch(function () {}); });
+        } }, "Conferir pedido (" + n + ") · " + P.brl(cart.total(menu))));
+      } else {
+        buttons.push(state.called ? h("button", { type: "button", disabled: true }, "Garçom avisado") : P.button("Chamar garçom", "", callWaiter));
+        if (state.tab) buttons.push(h("button", { type: "button", class: "primary num", onclick: function () { go("tab"); } }, "Minha conta · " + P.brl(state.tab.total)));
+      }
+    } else {
+      buttons.push(h("button", { type: "button", onclick: function () { go("menu"); } }, "Ver cardápio"));
+      if (!state.tab.bill_requested_at && state.tab.subtotal > 0) buttons.push(P.button("Pedir a conta", "primary", function () {
+        return P.call("table.bill", { t: token }).then(function () { P.toast("Conta pedida. O garçom já vem."); return load(false); });
+      }));
+    }
+    bar.replaceChildren(h("div", {}, buttons)); bar.hidden = false;
+  }
+  cart.onchange = drawBar;
+
+  function render() {
+    if (view === "tab" && !state.tab) view = "menu"; // a conta foi fechada
+    if (!canOrder()) cart.lines = {};
+    var y = scrollY;
+    document.title = state.title + " · " + state.table;
+    var top = [h("div", { class: "head" }, h("div", {}, h("h1", {}, state.title), h("p", { class: "muted" }, state.table))), notice()];
+    if (view === "menu") app.replaceChildren.apply(app, top.concat(P.menuView(menu, canOrder() ? cart : null, { photos: true })).filter(Boolean));
+    else app.replaceChildren.apply(app, top.concat(h("h2", {}, "Conta da mesa"), h("div", { class: "stack" },
+      P.totals(state.tab), state.tab.orders.map(function (o) { return P.orderCard(o); }),
+      !state.tab.orders.length && h("p", { class: "muted" }, "Nenhum pedido ainda."))).filter(Boolean));
+    drawBar(); scrollTo(0, y);
+  }
+
+  function fail(e) {
+    bar.hidden = true;
+    app.replaceChildren(h("h1", {}, "Não deu certo"), h("p", { class: "muted", style: "margin:8px 0 16px" }, e.message),
+      e.status === 404 || e.status === 400 ? "" : P.button("Tentar de novo", "primary full", function () { return load(true).catch(fail); }));
+  }
+
+  if (!token) return fail({ status: 400, message: "Aponte a câmera para o QR code da mesa." });
+  load(true).catch(fail);
+  setInterval(function () {
+    // Com a janela de conferência aberta não mexe na tela.
+    if (document.hidden || !state || document.querySelector("dialog[open]")) return;
+    load(false).catch(function (e) { if (e.status) { if (e.status === 404) { state = null; fail(e); } } else if (!offline) { offline = true; render(); } });
+  }, 8000);
+})();
+</script>
+</body>
+</html>

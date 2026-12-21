@@ -1,0 +1,47 @@
+// Cálculos puros do PDV. Sem React/DOM — testável via `node --test`.
+// Os totais espelham app.pdv_tab_totals (o banco é quem decide); aqui servem para a tela.
+
+const cents = (v) => Math.round((Number(v) || 0) * 100);
+
+// tab = { service_pct, discount }, lines = [{ line_total, cancelled_at }], payments = [{ amount, voided_at }]
+export function pdvTotals(tab, lines, payments = []) {
+  const subtotal = lines.reduce((s, l) => s + (l.cancelled_at ? 0 : cents(l.line_total)), 0);
+  const discount = Math.min(cents(tab.discount), subtotal);
+  const service = Math.round(((subtotal - discount) * cents(tab.service_pct)) / 10000);
+  const total = subtotal - discount + service;
+  const paid = payments.reduce((s, p) => s + (p.voided_at ? 0 : cents(p.amount)), 0);
+  return { subtotal: subtotal / 100, discount: discount / 100, service: service / 100, total: total / 100, paid: paid / 100, due: (total - paid) / 100 };
+}
+
+// Parte de cada pessoa. Arredonda para cima: a última paga o que sobrar.
+export function pdvSplit(due, people) {
+  return people > 1 ? Math.min(due, Math.ceil(cents(due) / people) / 100) : due;
+}
+
+// "1.234,56", "8,5", "R$ 10" → número; vazio ou inválido → null. Ponto só com 3 casas é milhar.
+export function pdvMoney(raw) {
+  let s = String(raw ?? "").replace(/R\$|\s/g, "");
+  if (!/^\d[\d.,]*$/.test(s)) return null;
+  if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, "");
+  const n = Number(s);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+
+// Lista colada, um item por linha: "Nome; preço" ou "Nome; preço; descrição" (tab também separa).
+export function pdvParseList(text) {
+  const items = [], errors = [];
+  String(text || "").split(/\r?\n/).forEach((line, i) => {
+    if (!line.trim()) return;
+    const [name, price, ...desc] = line.split(/[;\t]/).map((x) => x.trim());
+    const value = pdvMoney(price);
+    if (!name || name.length > 120 || value == null) errors.push(i + 1);
+    else items.push({ name, price: value, description: desc.join("; ").slice(0, 400) || null });
+  });
+  return { items, errors };
+}
+
+// Pedidos que ainda precisam sair na impressora (mais antigo primeiro).
+export function pdvToPrint(orders, printed) {
+  return orders.filter((o) => (o.status === "new" || o.status === "preparing") && !printed.has(o.id) && o.items.some((i) => !i.cancelled_at));
+}

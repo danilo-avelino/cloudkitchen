@@ -76,6 +76,7 @@ async function bootstrap() {
   await import("../page-cardapio.jsx");
   await import("../page-crm.jsx");
   await import("../page-fidelidade.jsx");
+  await import("../page-pdv.jsx");
   await import("../page-escala.jsx");
   await import("../page-boletos.jsx");
   await import("../page-bonus-nippon.jsx");
@@ -96,6 +97,7 @@ async function bootstrap() {
   await import("../page-mobile-cardapio.jsx");
   await import("../page-mobile-crm.jsx");
   await import("../page-mobile-fidelidade.jsx");
+  await import("../page-mobile-pdv.jsx");
   await import("../page-mobile-escala.jsx");
   await import("../page-mobile-boletos.jsx");
   await import("../page-mobile-supply.jsx");
