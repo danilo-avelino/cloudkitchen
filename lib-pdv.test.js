@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue } from "./lib-pdv.js";
+import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -100,6 +100,13 @@ test("fila: prioridade primeiro, depois chegada", () => {
   const list = [o(3, "10:03"), o(1, "10:01"), o(4, "10:04", "10:10"), o(2, "10:02"), o(5, "10:05", "10:12"), o(9, "10:00", null, "preparing")];
   assert.deepEqual(pdvQueue(list).map((x) => x.number), [5, 4, 1, 2, 3]);
   assert.equal(list[0].number, 3); // não altera a lista original
+});
+
+test("lugar na cozinha conta os que estão em produção", () => {
+  const o = (id, status, created_at, x = {}) => ({ id, number: 0, sector: "Cozinha", status, created_at, ...x });
+  const list = [o("d", "new", "10:04"), o("a", "preparing", "10:01", { started_at: "10:01" }), o("b", "preparing", "10:02", { started_at: "10:03" }), o("c", "preparing", "10:03", { started_at: "10:02" }), o("e", "new", "10:05"), o("r", "ready", "10:00"), o("x", "new", "10:06", { sector: "Bar" })];
+  assert.deepEqual(pdvPlaces(list), { a: 1, c: 2, b: 3, d: 4, e: 5, x: 1 });
+  assert.equal(pdvPlaces([...list, o("p", "new", "10:09", { priority_at: "10:10" })]).p, 4);
 });
 
 test("ticket médio por pessoa", () => {

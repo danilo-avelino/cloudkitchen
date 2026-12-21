@@ -1,5 +1,5 @@
 @echo off
-rem Impressao automatica do PDV: fica na bandeja do Windows e imprime cada pedido novo.
+rem PDV para Windows: abre o PDV em tela cheia, fica na bandeja e imprime cada pedido novo.
 rem Gerado em PDV > Configurar (o app preenche o endereco em $url e o icone em $icoData). Aqui em cima, so ASCII.
 set "PDV_BAT=%~f0"
 set "PDV_ARG=%~1"
@@ -8,10 +8,10 @@ exit /b
 #INICIO
 # Duas janelas do Chrome no mesmo perfil (login compartilhado):
 #   oculta  -> $url com ?impressao=1, imprime sozinha; o titulo dela diz se esta funcionando
-#   visivel -> $url normal, abre e fecha a vontade; fechar nao para a impressao
+#   visivel -> $url com ?pdv=1, em tela cheia, abre junto com o programa; fechar nao para a impressao
 $url = '__URL__'
 $icoData = '__ICO__'
-$appName = 'PDV - Impressão automática'
+$appName = 'PDV'
 $id = 'CloudKitchenPDV'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
@@ -29,6 +29,9 @@ public static class PdvWin {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  public struct Rect { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
+  public static int[] Size(IntPtr h) { Rect r; GetWindowRect(h, out r); return new int[] { r.R - r.L, r.B - r.T }; }
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   public static string Title(IntPtr h) { var s = new StringBuilder(300); GetWindowText(h, s, 300); return s.ToString(); }
   // Janelas principais (com titulo e sem dona) de um processo do Chrome.
@@ -58,7 +61,7 @@ $leaf = Split-Path $exe -Leaf
 $dir = Join-Path $env:LOCALAPPDATA ($id + '\' + $leaf.Replace('.exe', ''))
 $cfg = Join-Path $dir 'impressora.txt'
 $copy = Join-Path $dir 'pdv-impressao.bat'
-$link = Join-Path ([Environment]::GetFolderPath('Startup')) 'PDV - Impressao automatica.lnk'
+$link = Join-Path ([Environment]::GetFolderPath('Startup')) 'PDV Cloud Kitchen.lnk'
 $fromWindows = $env:PDV_ARG -eq '/bandeja'
 
 # Um programa só: abrir de novo mostra a janela; um arquivo mais novo substitui o que está aberto.
@@ -87,10 +90,15 @@ function New-Link($path, $arguments) {
 function Set-AutoStart($on) {
   if ($on) { New-Link $link '/bandeja' } elseif (Test-Path $link) { Remove-Item $link }
 }
-if (Test-Path $link) { Set-AutoStart $true }
+# Atalhos com o nome antigo: troca pelos novos, mantendo a escolha de abrir com o Windows.
+$oldName = 'PDV - Impressao automatica.lnk'
+$oldStart = Join-Path ([Environment]::GetFolderPath('Startup')) $oldName
+$oldDesktop = Join-Path ([Environment]::GetFolderPath('Desktop')) $oldName
+if ((Test-Path $link) -or (Test-Path $oldStart)) { Set-AutoStart $true }
+foreach ($o in $oldStart, $oldDesktop) { if (Test-Path $o) { Remove-Item $o } }
 if ($env:PDV_BAT -ne $copy) { # arquivo recém-baixado: instala
   Copy-Item -LiteralPath $env:PDV_BAT -Destination $copy -Force
-  New-Link (Join-Path ([Environment]::GetFolderPath('Desktop')) 'PDV - Impressao automatica.lnk') ''
+  New-Link (Join-Path ([Environment]::GetFolderPath('Desktop')) 'PDV Cloud Kitchen.lnk') ''
 }
 
 # ---- Chrome ----
@@ -126,11 +134,25 @@ function Start-PrintWindow {
     Start-Sleep -Milliseconds 50
   }
 }
+function Get-PdvWindow { @(Get-Windows | Where-Object { $_ -ne $script:printWnd -and [PdvWin]::IsWindowVisible($_) }) | Select-Object -First 1 }
 function Open-Pdv {
-  $h = @(Get-Windows | Where-Object { $_ -ne $script:printWnd -and [PdvWin]::IsWindowVisible($_) }) | Select-Object -First 1
-  if (-not $h) { Start-Chrome $url 'Normal'; return }
+  $h = Get-PdvWindow
+  $new = -not $h
+  if ($new) {
+    Start-Chrome $url.Replace('#', '?pdv=1#') 'Normal'
+    for ($i = 0; $i -lt 150 -and -not $h; $i++) { Start-Sleep -Milliseconds 100; $h = Get-PdvWindow }
+    if (-not $h) { return }
+  }
+  # A janela nasce minimizada, como a da impressão.
   if ([PdvWin]::IsIconic($h)) { [void][PdvWin]::ShowWindow($h, 9) }
   [void][PdvWin]::SetForegroundWindow($h)
+  # Tela cheia: aperta F11 na janela nova até ela cobrir o monitor.
+  for ($i = 0; $new -and $i -lt 5; $i++) {
+    Start-Sleep -Milliseconds 1000
+    $b = [Windows.Forms.Screen]::FromHandle($h).Bounds; $s = [PdvWin]::Size($h)
+    if ($s[0] -eq $b.Width -and $s[1] -eq $b.Height) { return }
+    [void][PdvWin]::PostMessage($h, 0x100, [IntPtr]0x7A, [IntPtr]0x570001); [void][PdvWin]::PostMessage($h, 0x101, [IntPtr]0x7A, [IntPtr]::Zero)
+  }
 }
 
 # ---- Configuração: impressora e abertura com o Windows ----
@@ -193,6 +215,8 @@ $timer.Add_Tick({
   try {
     if ($evQuit.WaitOne(0)) { [Windows.Forms.Application]::Exit(); return }
     if ($evOpen.WaitOne(0)) { Open-Pdv }
+    # Botão Minimizar do PDV (em tela cheia não há moldura): a página pede pelo título.
+    foreach ($h in Get-Windows) { if ([PdvWin]::Title($h) -like '*PDV-MINIMIZAR*' -and -not [PdvWin]::IsIconic($h)) { [void][PdvWin]::ShowWindow($h, 6) } }
     $now = Get-Date
     $alive = [PdvWin]::IsWindow($script:printWnd)
     # O Chrome pode mostrar a janela de novo ao terminar de abrir.
@@ -222,7 +246,7 @@ try {
   Stop-Chrome # sobra de uma execução anterior imprimiria em dobro
   Start-PrintWindow
   $script:relaunched = Get-Date
-  if (-not $fromWindows) { Open-Pdv }
+  Open-Pdv
   $timer.Start()
   [Windows.Forms.Application]::Run()
 } finally {

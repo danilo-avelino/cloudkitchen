@@ -558,3 +558,14 @@ input, select, textarea { font-family: inherit; }
   .rv-grid-2 { grid-template-columns: minmax(0, 1fr) !important; }
 }
 .sk-row-hover:hover { background: var(--bg-hover); }
+
+/* PDV · mesas do salão: a luz acende devagar e quem chama pulsa. */
+.pdv-table { transition: background 500ms ease, box-shadow 500ms ease, transform 140ms ease; }
+.pdv-table:hover { transform: translateY(-3px); }
+.pdv-table:active { transform: scale(0.97); }
+.pdv-table:focus-visible { outline: 3px solid #fff; outline-offset: 6px; }
+@keyframes pdvPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+.pdv-pulse { animation: pdvPulse 1.1s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .pdv-table { transition: none; } .pdv-pulse { animation: none; } }
+/* Tela baixa (notebook): os avisos valem mais que os totais, que continuam no Caixa. */
+@media (max-height: 820px) { .pdv-tall { display: none; } }

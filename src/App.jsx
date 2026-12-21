@@ -42,6 +42,8 @@ SLUG_TO_PAGE["transformados"] = "production";
 const MOBILE_SLUG = "mobile";
 // Rota standalone (tela cheia, sem shell): TV do Bônus CMV · Nippon. Exige o módulo CMV.
 const BONUS_SLUG = "bonus-nippon";
+// Programa do Windows: abre sempre no PDV, que ocupa a tela inteira; os outros módulos ficam a um toque.
+const PDV_APP = new URLSearchParams(window.location.search).get("pdv") === "1";
 const _hashSlug = () => window.location.hash.replace(/^#\/?/, "").split(/[/?#]/)[0].trim();
 const pageFromHash = () => { try { return SLUG_TO_PAGE[_hashSlug()] || null; } catch { return null; } };
 
@@ -269,6 +271,24 @@ function AppShell({ t, setTweak, scope, setScope, page, setPage, opMenuOpen, set
     return next;
   });
 
+  const pdvApp = PDV_APP && getAllowedModules(user).includes("pdv");
+  const [pdvMenu, setPdvMenu] = useState(false);
+  useEffect(() => { setPdvMenu(false); }, [page]);
+  if (pdvApp && page === "pdv") return (
+    <div data-screen-label="page-pdv" style={{ height: "100vh", overflow: "hidden", background: "var(--bg-0)" }}>
+      <Pdv onMenu={() => setPdvMenu(true)} />
+      {pdvMenu && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 190, display: "flex", background: "rgba(22,24,27,0.5)" }}>
+          <div role="dialog" aria-modal="true" aria-label="Outros módulos" style={{ display: "flex", background: "var(--bg-0)" }}>
+            <Sidebar scope={scope} setScope={setScope} page={page} setPage={(p) => { setPdvMenu(false); setPage(p); }} opMenuOpen={opMenuOpen} setOpMenuOpen={setOpMenuOpen} user={user} />
+          </div>
+          <button type="button" className="btn" onClick={() => setPdvMenu(false)} style={{ margin: 14, height: 46, alignSelf: "flex-start" }}><I.X size={15} /> Voltar ao PDV</button>
+        </div>
+      )}
+      <Toasts toasts={toasts} />
+    </div>
+  );
+
   return (
     <div data-screen-label={`page-${page}`} style={{ display: "flex", height: "100vh", overflow: "hidden", background: "var(--bg-0)" }}>
       {!sidebarCollapsed && (
@@ -276,6 +296,13 @@ function AppShell({ t, setTweak, scope, setScope, page, setPage, opMenuOpen, set
       )}
 
       <main style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0 }}>
+        {pdvApp && (
+          <div style={{ flex: "none", display: "flex", alignItems: "center", gap: 10, padding: "8px 24px", background: "#1c1411" }}>
+            <button type="button" onClick={() => setPage("pdv")} style={{ display: "inline-flex", alignItems: "center", gap: 9, height: 46, padding: "0 20px", border: 0, borderRadius: 13, background: "#ffdb70", color: "#1d1d1b", fontFamily: "inherit", fontSize: 15.5, fontWeight: 700, cursor: "pointer" }}><I.Chevron size={16} style={{ color: "inherit", transform: "rotate(90deg)" }} /> Voltar ao PDV</button>
+            <span style={{ flex: 1 }} />
+            <CkBusyButton onClick={pdvMinimize} style={{ height: 46, border: 0, background: "transparent", color: "#cdb9aa", fontSize: 14.5 }}>Minimizar</CkBusyButton>
+          </div>
+        )}
         <Topbar page={page} scope={scope} theme={t.theme} setTheme={setTheme}
                 user={user} onLogout={onLogout} onSwitchTenant={onSwitchTenant}
                 sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
