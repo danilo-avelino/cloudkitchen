@@ -259,10 +259,10 @@ function pdvQrSvg(text, inverted) {
   return inverted ? svg.replace(/fill="(white|black)"/g, (_, c) => `fill="${c === "white" ? PDV_BLACK : "white"}"`) : svg;
 }
 
-// QR codes em arquivo PDF (A4, 6 por folha). Não usa window.print: na janela de impressão
+// QR codes em arquivo PDF: A4 com 12 placas de 62 x 71,5 mm (QR de 5 cm), encostadas para cortar uma vez só. Não usa window.print: na janela de impressão
 // automática tudo iria para a térmica.
 async function pdvQrPdf(d, tables) {
-  const mm = 72 / 25.4, W = 210 * mm, H = 297 * mm, cw = 91 * mm, ch = 87 * mm;
+  const mm = 72 / 25.4, W = 210 * mm, H = 297 * mm, cw = 62 * mm, ch = 71.5 * mm, side = 50 * mm;
   const { name, slug, logo } = _pdvBrand(d), dark = d.settings.qr_dark, art = !logo && PDV_LOGOS[slug];
   // Logo enviado: JPEG com fundo preto, então só entra na placa preta (na branca sai o nome).
   let jpg = null;
@@ -279,38 +279,45 @@ async function pdvQrPdf(d, tables) {
   const ink = dark ? "1 g\n" : `${rgb(PDV_BLACK)} rg\n`;
   // Helvetica do PDF só tem os caracteres do Windows-1252.
   const latin = (t) => String(t ?? "").normalize("NFC").replace(/[\u2013\u2014]/g, "-").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[^\x20-\x7e\xa0-\xff]/gu, "?");
-  const text = (raw, x, y, size, bold) => {
+  // align: 0 = x é a esquerda, 0.5 = o centro, 1 = a direita.
+  const text = (raw, x, y, size, bold, align, max) => {
     const t = latin(raw);
     ctx.font = `${bold ? "bold " : ""}100px Helvetica, Arial, sans-serif`;
-    const w = ctx.measureText(t).width / 100, fit = Math.min(size, (cw - 10 * mm) / (w || 1));
-    return `BT /${bold ? "F2" : "F1"} ${fit.toFixed(2)} Tf ${(x - (w * fit) / 2).toFixed(2)} ${y.toFixed(2)} Td (${t.replace(/[\\()]/g, "\\$&")}) Tj ET\n`;
+    const w = ctx.measureText(t).width / 100, fit = Math.min(size, max / (w || 1));
+    return `BT /${bold ? "F2" : "F1"} ${fit.toFixed(2)} Tf ${(x - w * fit * align).toFixed(2)} ${y.toFixed(2)} Td (${t.replace(/[\\()]/g, "\\$&")}) Tj ET\n`;
   };
-  const mark = (cx, top) => {
+  // Marca à esquerda, na linha do nome da mesa (faixa de 3,2 a 8,2 mm do topo).
+  const mark = (x, top) => {
     if (art) {
-      const k = (46 * mm) / art.w; // o vetor usa y para baixo; o PDF, para cima
-      return `q ${k.toFixed(4)} 0 0 ${(-k).toFixed(4)} ${(cx - 23 * mm).toFixed(2)} ${(top - 7 * mm).toFixed(2)} cm\n`
+      const k = (26 * mm) / art.w; // o vetor usa y para baixo; o PDF, para cima
+      return `q ${k.toFixed(4)} 0 0 ${(-k).toFixed(4)} ${x.toFixed(2)} ${(top - 5.7 * mm + (art.h * k) / 2).toFixed(2)} cm\n`
         + art.paths.map(([fill, p]) => (fill ? `${rgb(fill)} rg\n` : ink) + p.replace(/([MLC])([^MLCZ]*)/g, (_, op, n) => `${n.trim()} ${{ M: "m", L: "l", C: "c" }[op]}\n`).replace(/Z/g, "h\n") + "f\n").join("") + "Q\n";
     }
     if (jpg) {
-      const k = Math.min((56 * mm) / jpg.w, (12 * mm) / jpg.h), w = jpg.w * k, h = jpg.h * k;
-      return `q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${(cx - w / 2).toFixed(2)} ${(top - 11.5 * mm - h / 2).toFixed(2)} cm /Logo Do Q\n`;
+      const k = Math.min((27 * mm) / jpg.w, (6.5 * mm) / jpg.h), w = jpg.w * k, h = jpg.h * k;
+      return `q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${x.toFixed(2)} ${(top - 5.7 * mm - h / 2).toFixed(2)} cm /Logo Do Q\n`;
     }
-    return text(name, cx, top - 13 * mm, 20, true);
+    return text(name, x, top - 7.3 * mm, 13, true, 0, 27 * mm);
   };
+  // Frase em duas linhas parecidas.
+  const words = pdvQrText(d).split(" "), wide = (a) => Math.abs(a.join(" ").length - words.join(" ").length / 2);
+  let cut = 1;
+  for (let i = 2; i < words.length; i++) if (wide(words.slice(0, i)) < wide(words.slice(0, cut))) cut = i;
+  const lines = [words.slice(0, cut).join(" "), words.slice(cut).join(" ")];
   const pages = [];
   tables.forEach((t, n) => {
-    const k = n % 6, x = 10 * mm + (k % 2) * (cw + 8 * mm), top = H - 10 * mm - Math.floor(k / 2) * (ch + 8 * mm), cx = x + cw / 2;
+    const k = n % 12, x = (W - 3 * cw) / 2 + (k % 3) * cw, top = H - (H - 4 * ch) / 2 - Math.floor(k / 3) * ch, cx = x + cw / 2;
     const qr = qrcode(0, "M");
     qr.addData(pdvTableLink(t));
     qr.make();
-    const count = qr.getModuleCount(), m = (48 * mm) / count, qx = cx - 24 * mm, qy = top - 27 * mm;
+    const count = qr.getModuleCount(), m = side / count, qx = cx - side / 2, qy = top - 11.2 * mm;
     const box = `${x.toFixed(2)} ${(top - ch).toFixed(2)} ${cw.toFixed(2)} ${ch.toFixed(2)} re`;
-    let out = dark ? `${rgb(PDV_BLACK)} rg ${box} f\n` : `0.6 G 0.5 w [3 3] 0 d ${box} S\n`;
+    let out = (dark ? `${rgb(PDV_BLACK)} rg ${box} f\n` : "") + `0.6 G 0.4 w [3 3] 0 d ${box} S\n`; // tracejado = linha de corte
     out += ink;
     for (let r = 0; r < count; r++) for (let c = 0; c < count; c++) {
       if (qr.isDark(r, c)) out += `${(qx + c * m).toFixed(3)} ${(qy - (r + 1) * m).toFixed(3)} ${(m + 0.02).toFixed(3)} ${(m + 0.02).toFixed(3)} re\n`;
     }
-    out += "f\n" + text(t.label, cx, top - 23.5 * mm, 17, true) + text(pdvQrText(d), cx, top - 81 * mm, 10) + mark(cx, top);
+    out += "f\n" + text(t.label, qx + side, top - 7.4 * mm, 14, true, 1, 21 * mm) + lines.map((l, i) => text(l, cx, top - (66.1 + i * 3.1) * mm, 8, false, 0.5, side)).join("") + mark(qx, top);
     if (k === 0) pages.push("");
     pages[pages.length - 1] += out;
   });
@@ -2013,16 +2020,19 @@ function PdvSetup({ d, mobile }) {
                 {dark && <span style={{ fontSize: 13, lineHeight: 1.4, color: "var(--warn)" }}>Alguns celulares antigos não leem QR code branco no preto. Imprima um e teste antes de fazer todos.</span>}
               </div>
               <CkBusyButton style={{ ...h, fontWeight: 600 }} onClick={() => pdvQrPdf(d, d.tables)}><PdvIc d="download" size={16} w={2} /> Baixar todos em PDF</CkBusyButton>
+              <span style={{ fontSize: 13, lineHeight: 1.4, color: "var(--fg-3)" }}>12 placas por folha A4, cada QR com 5 x 5 cm. Imprima em tamanho real (100%), sem ajustar à página.</span>
             </>
           )}
         </div>
         {table ? (
           <div style={{ display: "grid", justifyItems: "center", alignContent: "start", gap: 10 }}>
-            <div style={{ width: 224, padding: "20px 28px", borderRadius: 18, display: "grid", justifyItems: "center", gap: 10, textAlign: "center", border: `1px solid ${dark ? PDV_BLACK : "var(--line)"}`, background: dark ? PDV_BLACK : "#fff", color: dark ? "#fff" : PDV_BLACK }}>
-              <PdvBrandMark {..._pdvBrand(d)} dark={dark} width={160} />
-              <div style={{ fontSize: 18, fontWeight: 600, lineHeight: 1.2 }}>{table.label}</div>
-              <div style={{ width: 168 }} dangerouslySetInnerHTML={{ __html: pdvQrSvg(pdvTableLink(table), dark) }} />
-              <div style={{ fontSize: 13, lineHeight: 1.35 }}>{pdvQrText(d)}</div>
+            <div style={{ width: 236, padding: "15px 22px 13px", display: "grid", justifyItems: "center", gap: 11, textAlign: "center", border: `1px solid ${dark ? PDV_BLACK : "var(--line)"}`, background: dark ? PDV_BLACK : "#fff", color: dark ? "#fff" : PDV_BLACK }}>
+              <div style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <PdvBrandMark {..._pdvBrand(d)} dark={dark} width={100} />
+                <div style={{ minWidth: 0, fontSize: 18, fontWeight: 700, lineHeight: 1.1, overflowWrap: "break-word", textAlign: "right" }}>{table.label}</div>
+              </div>
+              <div style={{ width: "100%" }} dangerouslySetInnerHTML={{ __html: pdvQrSvg(pdvTableLink(table), dark) }} />
+              <div style={{ fontSize: 11.5, lineHeight: 1.3, textWrap: "balance" }}>{pdvQrText(d)}</div>
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8 }}>
               <CkBusyButton style={h} onClick={() => pdvQrPdf(d, [table])}>Baixar PDF</CkBusyButton>
