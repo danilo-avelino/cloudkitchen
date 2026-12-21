@@ -160,7 +160,7 @@
       } }, "Conferir (" + n + ") · " + P.brl(cart.total(menu)))] : []);
     }
     cart.onchange = draw;
-    app.replaceChildren(head("Pedido", view.label, back), P.menuView(menu, cart, { search: true }));
+    app.replaceChildren(head("Pedido", view.label, back), P.menuView(menu, cart, { search: true, nav: cart }));
     draw();
   }
 

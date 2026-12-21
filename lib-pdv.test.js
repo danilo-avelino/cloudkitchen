@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -42,4 +42,13 @@ test("impressão automática: só pedido em aberto, ainda não impresso e com it
   const o = (id, status, cancelled) => ({ id, status, items: [{ cancelled_at: cancelled ? "x" : null }] });
   const list = [o("a", "new"), o("b", "preparing"), o("c", "ready"), o("d", "new", true), o("e", "new")];
   assert.deepEqual(pdvToPrint(list, new Set(["a"])).map((x) => x.id), ["b", "e"]);
+});
+
+test("categorias: ordem do cardápio, contagem e foto do primeiro item com foto", () => {
+  const i = (category, photo_path) => ({ category, photo_path });
+  assert.deepEqual(pdvCategories([i("Pratos", "a"), i("Bebidas", null), i("Pratos", "b"), i("Bebidas", "c")]), [
+    { name: "Pratos", photo: "a", count: 2 },
+    { name: "Bebidas", photo: "c", count: 2 },
+  ]);
+  assert.deepEqual(pdvCategories([]), []);
 });

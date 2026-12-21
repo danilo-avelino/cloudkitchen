@@ -75,6 +75,16 @@ async function requireStaff(req: Request, b: Body) {
   return { tenant, actor: user.id, by: String(user.user_metadata?.full_name || user.user_metadata?.name || "Caixa").slice(0, 60) };
 }
 
+// Taxa, desconto e fechar sem cobrar: só dono, administrador ou superadmin.
+async function requireAdmin(tenant: string, actor: string) {
+  const [m, p] = await Promise.all([
+    admin.from("tenant_members").select("role").eq("tenant_id", tenant).eq("user_id", actor).maybeSingle(),
+    admin.from("profiles").select("is_superadmin").eq("id", actor).maybeSingle(),
+  ]);
+  if (["owner", "admin"].includes(m.data?.role) || p.data?.is_superadmin === true) return;
+  throw new HttpError(403, "Só um administrador pode fazer isso.");
+}
+
 async function requireWaiter(b: Body) {
   const session = String(b.session ?? "");
   const w = /^[0-9a-f]{64}$/.test(session)
@@ -103,7 +113,7 @@ function service(action: string, b: Body, tenant: string, by: string, origin: "w
   }
 }
 
-function cashier(action: string, b: Body, tenant: string, actor: string) {
+async function cashier(action: string, b: Body, tenant: string, actor: string) {
   switch (action) {
     case "open_cash":
       return rpc("pdv_open_cash", { p_tenant: tenant, p_actor: actor, p_amount: num(b.amount) });
@@ -114,13 +124,19 @@ function cashier(action: string, b: Body, tenant: string, actor: string) {
     case "cancel_item":
       return rpc("pdv_cancel_item", { p_tenant: tenant, p_actor: actor, p_line: uuid(b.line, "Item inválido"), p_reason: text(b.reason) });
     case "set_bill":
+      await requireAdmin(tenant, actor);
       return rpc("pdv_set_bill", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_service_pct: num(b.servicePct), p_discount: num(b.discount) });
     case "pay":
       return rpc("pdv_pay", { p_tenant: tenant, p_actor: actor, p_tab: uuid(b.tab, "Conta inválida"), p_method: uuid(b.method, "Escolha a forma de pagamento"), p_amount: num(b.amount), p_key: uuid(b.key, "Pagamento inválido") });
     case "void_payment":
       return rpc("pdv_void_payment", { p_tenant: tenant, p_actor: actor, p_payment: uuid(b.payment, "Pagamento inválido") });
-    case "close_tab":
-      return rpc("pdv_close_tab", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida") });
+    case "close_tab": {
+      const tab = uuid(b.tab, "Conta inválida");
+      const { count } = await admin.from("pdv_payments").select("id", { count: "exact", head: true })
+        .eq("tenant_id", tenant).eq("tab_id", tab).is("voided_at", null);
+      if (!count) await requireAdmin(tenant, actor);
+      return rpc("pdv_close_tab", { p_tenant: tenant, p_tab: tab });
+    }
     case "reopen_tab":
       return rpc("pdv_reopen_tab", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida") });
     case "waiter_save":

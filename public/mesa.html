@@ -71,7 +71,7 @@
     var y = scrollY;
     document.title = state.title + " · " + state.table;
     var top = [h("div", { class: "head" }, h("div", {}, h("h1", {}, state.title), h("p", { class: "muted" }, state.table))), notice()];
-    if (view === "menu") app.replaceChildren.apply(app, top.concat(P.menuView(menu, canOrder() ? cart : null, { photos: true })).filter(Boolean));
+    if (view === "menu") app.replaceChildren.apply(app, top.concat(P.menuView(menu, canOrder() ? cart : null, { photos: true, nav: cart })).filter(Boolean));
     else app.replaceChildren.apply(app, top.concat(h("h2", {}, "Conta da mesa"), h("div", { class: "stack" },
       P.totals(state.tab), state.tab.orders.map(function (o) { return P.orderCard(o); }),
       !state.tab.orders.length && h("p", { class: "muted" }, "Nenhum pedido ainda."))).filter(Boolean));

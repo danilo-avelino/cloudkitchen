@@ -10,7 +10,7 @@
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories } from "./lib-pdv.js";
 import printBat from "./pdv-impressao.bat?raw";
 import printIco from "./pdv-impressao.ico?url";
 
@@ -55,6 +55,7 @@ function usePdvData() {
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
   const [loading, setLoading] = useState(true);
   const [tid, setTid] = useState(null);
+  const [isAdmin, setIsAdmin] = useState(false); // a edge fn confere de novo
   const [cat, setCat] = useState(null);
   const [live, setLive] = useState({ cash: null, tabs: [], orders: [], moves: [], calls: [], loading: true });
   const [stale, setStale] = useState(false); // última atualização falhou
@@ -83,6 +84,7 @@ function usePdvData() {
       if (cancelled) return;
       const t = ctx?.tenant?.id || null;
       setTid(t);
+      setIsAdmin(["owner", "admin"].includes(ctx?.member?.role) || ctx?.profile?.is_superadmin === true);
       if (t) await Promise.all([reloadCatalog(t), reload(t)]);
       if (!cancelled) setLoading(false);
     })();
@@ -148,7 +150,7 @@ function usePdvData() {
     return () => { clearTimeout(id); document.title = "PDV-SEM-LOGIN"; };
   }, [loading, ready, stale, live.loading]);
 
-  return { loading, ready, tid, stale, ...(cat || {}), cash: live.cash, moves: live.moves, ...view, run, save, reload, reloadCatalog };
+  return { loading, ready, tid, isAdmin, stale, ...(cat || {}), cash: live.cash, moves: live.moves, ...view, run, save, reload, reloadCatalog };
 }
 
 // Impressão automática: um cupom por pedido, na ordem de chegada. Os já impressos ficam
@@ -450,7 +452,7 @@ function PdvTab({ d, tab, mobile, onClose }) {
           <button className="btn" data-variant="primary" onClick={() => setDialog("order")} style={{ height: 48, justifyContent: "center", fontSize: 15 }}><I.Plus size={16} style={{ color: "inherit" }} /> Lançar pedido</button>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <button className="btn" style={h} onClick={() => pdvPrintBill(d, tab)}><I.Print size={14} /> Imprimir conta</button>
-            <button className="btn" style={h} onClick={() => setDialog("bill")}>Taxa e desconto</button>
+            {d.isAdmin && <button className="btn" style={h} onClick={() => setDialog("bill")}>Taxa e desconto</button>}
             <button className="btn" style={h} onClick={() => setDialog("move")}>Mudar de mesa</button>
           </div>
         </>
@@ -500,7 +502,8 @@ function PdvTab({ d, tab, mobile, onClose }) {
       </div>
       {isOpen && (tab.due > 0
         ? <button className="btn" data-variant="primary" onClick={() => setDialog("pay")} style={{ height: 48, justifyContent: "center", fontSize: 15 }}>Receber {_pdvBRL(tab.due)}</button>
-        : <CkBusyButton onClick={async () => { if (await d.run("close_tab", { tab: tab.id }, "Conta fechada")) onClose(); }} style={{ height: 48, justifyContent: "center", fontSize: 15 }}>Fechar conta sem cobrar</CkBusyButton>)}
+        : !d.isAdmin && !payments.length ? <span style={{ textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>Só um administrador fecha conta sem cobrar.</span>
+        : <CkBusyButton onClick={async () => { if (await d.run("close_tab", { tab: tab.id }, "Conta fechada")) onClose(); }} style={{ height: 48, justifyContent: "center", fontSize: 15 }}>{payments.length ? "Fechar conta" : "Fechar conta sem cobrar"}</CkBusyButton>)}
       {!isOpen && (
         <div style={{ display: "flex", gap: 8 }}>
           <button className="btn" style={h} onClick={() => pdvPrintBill(d, tab)}><I.Print size={14} /> Imprimir conta</button>
@@ -598,15 +601,44 @@ function PdvPay({ d, tab, mobile, onClose, onPaid }) {
   );
 }
 
+// Blocos de categoria do cardápio (lançar pedido e aba Cardápio).
+function PdvCategories({ items, mobile, onPick }) {
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(${mobile ? 100 : 130}px, 1fr))`, gap: 10 }}>
+      {pdvCategories(items).map((c) => (
+        <button key={c.name} type="button" onClick={() => onPick(c.name)} style={{
+          display: "flex", flexDirection: "column", padding: 0, overflow: "hidden", border: "1px solid var(--line)", borderRadius: 12,
+          background: "var(--bg-1)", color: "var(--fg-0)", fontFamily: "inherit", textAlign: "left", cursor: "pointer",
+        }}>
+          {c.photo
+            ? <img src={_pdvPhoto(c.photo)} alt="" loading="lazy" style={{ width: "100%", aspectRatio: "4 / 3", objectFit: "cover", display: "block" }} />
+            : <span style={{ width: "100%", aspectRatio: "4 / 3", background: "var(--bg-3)" }} />}
+          <span style={{ padding: "8px 10px 10px", fontSize: 13, fontWeight: 600, lineHeight: 1.25, overflowWrap: "anywhere", hyphens: "auto" }}>
+            {c.name}<span style={{ display: "block", fontSize: 12, fontWeight: 400, color: "var(--fg-3)" }}>{c.count} {c.count === 1 ? "item" : "itens"}</span>
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// "Categorias" (volta aos blocos) + uma aba por categoria.
+function PdvCategoryTabs({ items, value, onPick, style }) {
+  const box = useRef(null);
+  useEffect(() => { box.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ inline: "center", block: "nearest" }); }, [value]);
+  return <div ref={box} style={{ minWidth: 0 }}><CkChips tabs={[{ id: "all", label: "← Categorias" }, ...pdvCategories(items).map((c) => ({ id: c.name, label: c.name }))]} value={value} onChange={onPick} style={{ borderBottom: 0, ...style }} /></div>;
+}
+
 // Lançamento de pedido: cardápio de um lado, itens escolhidos do outro.
 function PdvOrderEntry({ d, tab, mobile, onClose }) {
   const [cat, setCat] = useState("all");
   const [q, setQ] = useState("");
   const [cart, setCart] = useState([]); // [{ id, qty, notes }]
   const key = useRef(crypto.randomUUID());
-  const categories = useMemo(() => [...new Set(d.items.map((i) => i.category))], [d.items]);
   const norm = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  const shown = d.items.filter((i) => (cat === "all" || i.category === cat) && norm(i.name).includes(norm(q.trim())));
+  const term = norm(q.trim()); // a busca olha o cardápio inteiro
+  const pick = (c) => { setCat(c); setQ(""); };
+  const shown = d.items.filter((i) => (term ? norm(`${i.name} ${i.category}`).includes(term) : i.category === cat));
   const byId = Object.fromEntries(d.items.map((i) => [i.id, i]));
   const total = cart.reduce((s, l) => s + l.qty * Number(byId[l.id]?.price || 0), 0);
   const edit = (next) => { key.current = crypto.randomUUID(); setCart(next); };
@@ -629,19 +661,21 @@ function PdvOrderEntry({ d, tab, mobile, onClose }) {
         <div style={{ display: "grid", gridTemplateColumns: mobile ? "minmax(0, 1fr)" : "minmax(0, 1fr) 320px", gap: 18 }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ display: "flex" }}><CkSearch value={q} onChange={setQ} placeholder="Buscar item" width="100%" /></div>
-            <CkChips tabs={[{ id: "all", label: "Tudo" }, ...categories.map((c) => ({ id: c, label: c }))]} value={cat} onChange={setCat} style={{ padding: "10px 0", borderBottom: 0 }} />
-            <div style={{ maxHeight: mobile ? "34vh" : "48vh", overflowY: "auto", border: "1px solid var(--line)", borderRadius: 12 }}>
+            {!term && cat !== "all" && <PdvCategoryTabs items={d.items} value={cat} onPick={pick} style={{ padding: "10px 0 0" }} />}
+            {!term && cat === "all" ? <div style={{ marginTop: 10, maxHeight: "48vh", overflowY: "auto" }}><PdvCategories items={d.items} mobile={mobile} onPick={pick} /></div> : (
+            <div style={{ marginTop: 10, maxHeight: "48vh", overflowY: "auto", border: "1px solid var(--line)", borderRadius: 12 }}>
               {shown.map((i) => (
                 <button key={i.id} type="button" disabled={!i.available} onClick={() => add(i)} className="sk-row-hover" style={{
                   display: "flex", width: "100%", alignItems: "center", gap: 10, minHeight: 48, padding: "8px 12px", border: 0, borderBottom: "1px solid var(--line-soft)",
                   background: "transparent", fontFamily: "inherit", fontSize: 14, textAlign: "left", color: i.available ? "var(--fg-0)" : "var(--fg-3)", cursor: i.available ? "pointer" : "default",
                 }}>
-                  <span style={{ flex: 1, minWidth: 0 }}>{i.name}<span style={{ display: "block", fontSize: 12, color: "var(--fg-3)" }}>{d.opById[i.operation_id]?.name}</span></span>
+                  <span style={{ flex: 1, minWidth: 0 }}>{i.name}<span style={{ display: "block", fontSize: 12, color: "var(--fg-3)" }}>{term ? i.category : d.opById[i.operation_id]?.name}</span></span>
                   <span className="tnum">{i.available ? _pdvBRL(i.price) : "Esgotado"}</span>
                 </button>
               ))}
               {shown.length === 0 && <div style={{ padding: 24, textAlign: "center", fontSize: 14, color: "var(--fg-3)" }}>Nada encontrado.</div>}
             </div>
+            )}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
             <strong style={{ fontSize: 14, color: "var(--fg-0)" }}>Itens do pedido</strong>
@@ -860,8 +894,11 @@ async function _pdvShrink(file) {
   return new Promise((ok, fail) => c.toBlob((b) => (b ? ok(b) : fail(new Error("imagem inválida"))), "image/jpeg", 0.82));
 }
 
-function PdvItemForm({ d, item, mobile, onClose }) {
-  const [f, setF] = useState({ name: "", category: "", description: "", sector: "Cozinha", sort_order: 0, ...item, operation_id: item?.operation_id || d.ops[0]?.id || "", price: item ? _pdvInput(item.price) : "" });
+// Item novo entra no fim: não muda a ordem nem a foto das categorias.
+const _pdvNextSort = (d) => Math.max(-1, ...d.items.map((i) => i.sort_order)) + 1;
+
+function PdvItemForm({ d, item, category = "", mobile, onClose }) {
+  const [f, setF] = useState({ name: "", category, description: "", sector: "Cozinha", sort_order: _pdvNextSort(d), ...item, operation_id: item?.operation_id || d.ops[0]?.id || "", price: item ? _pdvInput(item.price) : "" });
   const [file, setFile] = useState(null);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const price = pdvMoney(f.price);
@@ -911,14 +948,14 @@ function PdvLists({ d }) {
 }
 
 // Cadastro rápido: uma lista colada do Excel ou do WhatsApp.
-function PdvPasteForm({ d, mobile, onClose }) {
-  const [f, setF] = useState({ text: "", category: "", sector: "Cozinha", operation_id: d.ops[0]?.id || "" });
+function PdvPasteForm({ d, category = "", mobile, onClose }) {
+  const [f, setF] = useState({ text: "", category, sector: "Cozinha", operation_id: d.ops[0]?.id || "" });
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const { items, errors } = pdvParseList(f.text);
   return (
     <PdvForm mobile={mobile} title="Colar lista de itens" subtitle="Um item por linha: nome; preço; descrição (opcional)." label={items.length ? `Cadastrar ${items.length} ${items.length === 1 ? "item" : "itens"}` : "Cadastrar"} width={560} onClose={onClose}
       disabled={!items.length || errors.length > 0 || !f.category.trim() || !f.sector.trim() || !f.operation_id}
-      onSubmit={() => d.save(dbPdvSave(d.tid, "pdv_items", items.map((i, n) => ({ ...i, category: f.category.trim(), sector: f.sector.trim(), operation_id: f.operation_id, sort_order: n }))), "Itens cadastrados")}>
+      onSubmit={() => d.save(dbPdvSave(d.tid, "pdv_items", items.map((i, n) => ({ ...i, category: f.category.trim(), sector: f.sector.trim(), operation_id: f.operation_id, sort_order: _pdvNextSort(d) + n }))), "Itens cadastrados")}>
       <textarea className="input" aria-label="Lista de itens" autoFocus rows={8} value={f.text} onChange={set("text")} placeholder={"Carne de sol; 47,90; com macaxeira\nSuco de laranja; 9,90"} style={{ height: "auto", padding: 10 }} />
       {errors.length > 0 && <div role="alert" style={{ fontSize: 13.5, color: "var(--crit)" }}>Sem nome ou preço válido na linha {errors.join(", ")}.</div>}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -935,7 +972,13 @@ function PdvMenu({ d, mobile }) {
   const [edit, setEdit] = useState(null);  // item | "new" | "paste"
   const [del, setDel] = useState(null);
   const [q, setQ] = useState("");
-  const list = d.items.filter((i) => `${i.name} ${i.category}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const [cat, setCat] = useState("all");
+  const term = q.trim().toLowerCase(); // a busca olha o cardápio inteiro
+  const open = d.items.some((i) => i.category === cat) ? cat : "all"; // a categoria some quando perde o último item
+  const pick = (c) => { setCat(c); setQ(""); };
+  const tiles = !term && open === "all" && d.items.length > 0;
+  const chips = !term && open !== "all" && <PdvCategoryTabs items={d.items} value={open} onPick={pick} style={mobile ? { padding: "0 0 12px" } : { paddingTop: 0 }} />;
+  const list = d.items.filter((i) => (term ? `${i.name} ${i.category}`.toLowerCase().includes(term) : i.category === open));
   const toggle = (i) => d.save(dbPdvSave(d.tid, "pdv_items", { id: i.id, available: !i.available }), i.available ? `${i.name} marcado como esgotado` : `${i.name} disponível`);
   const thumb = (i) => i.photo_path
     ? <img src={_pdvPhoto(i.photo_path)} alt="" loading="lazy" style={{ width: 40, height: 40, borderRadius: 8, objectFit: "cover", display: "block" }} />
@@ -953,15 +996,16 @@ function PdvMenu({ d, mobile }) {
       {mobile ? (
         <>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 12 }}>{buttons}<div style={{ display: "flex" }}><CkSearch value={q} onChange={setQ} placeholder="Buscar item" width="100%" /></div></div>
-          <CkMList style={{ margin: 0 }} empty={empty} rows={list.map((i) => ({
+          {chips}
+          {tiles ? <PdvCategories items={d.items} mobile onPick={pick} /> : <CkMList style={{ margin: 0 }} empty={empty} rows={list.map((i) => ({
             key: i.id, title: i.name, sub: `${i.category} · ${d.opById[i.operation_id]?.name || "—"} · ${i.sector}`, value: _pdvBRL(i.price), valueSub: i.available ? null : <CkPill tone="crit">Esgotado</CkPill>,
             actions: [{ label: "Editar", onClick: () => setEdit(i) }, { label: i.available ? "Esgotar" : "Repor", onClick: () => toggle(i) }, { label: "Excluir", onClick: () => setDel(i) }],
-          }))} />
+          }))} />}
         </>
       ) : (
         <CkTableCard style={{ padding: 0 }} title="Cardápio" sub="Preços do salão. Vale para o caixa, o garçom e o QR code." right={<><CkSearch value={q} onChange={setQ} placeholder="Buscar item" />{buttons}</>}
           cols="40px minmax(180px, 2fr) minmax(110px, 1fr) minmax(110px, 1fr) 100px 100px 270px" minWidth={960} empty={empty}
-          head={[{ label: "" }, { label: "Item" }, { label: "Categoria" }, { label: "Marca" }, { label: "Setor" }, { label: "Preço", align: "right" }, { label: "", align: "right" }]}
+          head={tiles ? null : [{ label: "" }, { label: "Item" }, { label: "Categoria" }, { label: "Marca" }, { label: "Setor" }, { label: "Preço", align: "right" }, { label: "", align: "right" }]}
           rows={list.map((i) => ({ key: i.id, cells: [
             thumb(i), <CkCell2 main={i.name} sub={i.description} />, i.category, <CkDotName color={d.opById[i.operation_id]?.color} name={d.opById[i.operation_id]?.name || "—"} />, i.sector,
             <span className="tnum">{_pdvBRL(i.price)}</span>,
@@ -970,10 +1014,12 @@ function PdvMenu({ d, mobile }) {
               <button className="btn" data-size="sm" onClick={() => setEdit(i)}>Editar</button>
               <button className="btn" data-size="sm" onClick={() => setDel(i)}>Excluir</button>
             </span>,
-          ] }))} />
+          ] }))}>
+          {tiles ? <div style={{ padding: "4px 16px 16px" }}><PdvCategories items={d.items} onPick={pick} /></div> : chips}
+        </CkTableCard>
       )}
-      {edit === "paste" ? <PdvPasteForm d={d} mobile={mobile} onClose={() => setEdit(null)} />
-        : edit && <PdvItemForm d={d} item={edit === "new" ? null : edit} mobile={mobile} onClose={() => setEdit(null)} />}
+      {edit === "paste" ? <PdvPasteForm d={d} category={open === "all" ? "" : open} mobile={mobile} onClose={() => setEdit(null)} />
+        : edit && <PdvItemForm d={d} item={edit === "new" ? null : edit} category={open === "all" ? "" : open} mobile={mobile} onClose={() => setEdit(null)} />}
       {del && (
         <PdvForm mobile={mobile} title={`Excluir ${del.name}?`} label="Excluir" danger onClose={() => setDel(null)}
           onSubmit={() => d.save(dbPdvSave(d.tid, "pdv_items", { id: del.id, archived_at: new Date().toISOString() }), "Item excluído")}>

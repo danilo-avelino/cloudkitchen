@@ -111,13 +111,24 @@
     return box;
   }
 
-  // Cardápio com filtro por categoria (e busca, para o garçom). cart null = só leitura.
+  // Cardápio em blocos de categoria (e busca, para o garçom). cart null = só leitura.
+  // opts.nav guarda a categoria aberta quando a tela é redesenhada.
   function menuView(menu, cart, opts) {
-    var root = h("div"), list = h("div"), cats = [], current = null, term = "";
+    var root = h("div"), list = h("div"), cats = [], nav = opts.nav, term = "", search = null;
     menu.forEach(function (i) { if (cats.indexOf(i.category) < 0) cats.push(i.category); });
     function norm(s) { return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
+    if (cats.indexOf(nav.cat) < 0) nav.cat = null;
+    function pick(c) { nav.cat = c; term = ""; if (search) search.value = ""; draw(); scrollTo(0, 0); }
+    function tile(c) {
+      var items = menu.filter(function (i) { return i.category === c; }), first = items.find(function (i) { return i.photo; });
+      return h("button", { type: "button", onclick: function () { pick(c); } },
+        first ? h("img", { src: BASE + "/storage/v1/object/public/pdv-menu/" + first.photo, alt: "", loading: "lazy" }) : h("i"),
+        h("b", {}, c), h("span", {}, items.length + (items.length === 1 ? " item" : " itens")));
+    }
     function draw() {
-      list.replaceChildren.apply(list, cats.filter(function (c) { return !current || c === current; }).flatMap(function (c) {
+      drawChips();
+      if (!term && !nav.cat && cats.length > 1) { list.replaceChildren(h("div", { class: "cats" }, cats.map(tile))); return; }
+      list.replaceChildren.apply(list, cats.filter(function (c) { return term || !nav.cat || c === nav.cat; }).flatMap(function (c) {
         var items = menu.filter(function (i) { return i.category === c && norm(i.name).indexOf(norm(term)) >= 0; });
         if (!items.length) return [];
         return [h("h2", {}, c)].concat(items.map(function (i) {
@@ -131,12 +142,14 @@
     }
     var chips = h("div", { class: "chips" });
     function drawChips() {
+      chips.hidden = !!term || !nav.cat;
       chips.replaceChildren.apply(chips, [null].concat(cats).map(function (c) {
-        return h("button", { type: "button", "aria-pressed": String(c === current), onclick: function () { current = c; drawChips(); draw(); } }, c || "Tudo");
+        return h("button", { type: "button", "aria-pressed": String(c === nav.cat), onclick: function () { pick(c); } }, c || "← Categorias");
       }));
+      requestAnimationFrame(function () { var on = chips.querySelector("[aria-pressed=true]"); if (on) chips.scrollLeft = on.offsetLeft - (chips.clientWidth - on.offsetWidth) / 2; });
     }
-    drawChips(); draw();
-    if (opts.search) root.append(h("input", { type: "search", placeholder: "Buscar item", "aria-label": "Buscar item", oninput: function () { term = this.value.trim(); draw(); } }));
+    draw();
+    if (opts.search) root.append(search = h("input", { type: "search", placeholder: "Buscar item", "aria-label": "Buscar item", oninput: function () { term = this.value.trim(); draw(); } }));
     if (cats.length > 1) root.append(chips);
     root.append(list);
     return root;

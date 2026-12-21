@@ -41,6 +41,18 @@ export function pdvParseList(text) {
   return { items, errors };
 }
 
+// Categorias na ordem do cardápio (itens já ordenados). A foto é a do primeiro item que tiver uma.
+export function pdvCategories(items) {
+  const byName = new Map();
+  for (const i of items) {
+    const c = byName.get(i.category) || { name: i.category, photo: null, count: 0 };
+    c.count += 1;
+    c.photo = c.photo || i.photo_path || null;
+    byName.set(i.category, c);
+  }
+  return [...byName.values()];
+}
+
 // Pedidos que ainda precisam sair na impressora (mais antigo primeiro).
 export function pdvToPrint(orders, printed) {
   return orders.filter((o) => (o.status === "new" || o.status === "preparing") && !printed.has(o.id) && o.items.some((i) => !i.cancelled_at));
