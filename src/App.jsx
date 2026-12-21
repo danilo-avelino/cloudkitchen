@@ -3,7 +3,7 @@
 // vêm dos arquivos legados via globals (window.LoginPage etc.) graças aos
 // dynamic imports em src/main.jsx.
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 
 const TWEAK_DEFAULS = /*EDITMODE-BEGIN*/{
   "theme": "light",
@@ -45,8 +45,17 @@ const BONUS_SLUG = "bonus-nippon";
 const _hashSlug = () => window.location.hash.replace(/^#\/?/, "").split(/[/?#]/)[0].trim();
 const pageFromHash = () => { try { return SLUG_TO_PAGE[_hashSlug()] || null; } catch { return null; } };
 
+// Tema por usuário: a conta (Supabase Auth) é a fonte; o localStorage é só cache
+// pra abrir já no tema certo, sem piscar.
+const themeKey = (email) => `stockkitchen.theme.v1:${email}`;
+const cachedTheme = (email) => {
+  try { return (email && localStorage.getItem(themeKey(email))) || TWEAK_DEFAULS.theme; }
+  catch { return TWEAK_DEFAULS.theme; }
+};
+const cacheTheme = (email, theme) => { try { localStorage.setItem(themeKey(email), theme); } catch {} };
+
 export function App() {
-  const [t, setTweak] = useTweaks(TWEAK_DEFAULS);
+  const [t, setTweakRaw] = useTweaks({ ...TWEAK_DEFAULS, theme: cachedTheme(getStoredSession()?.email) });
   const [scope, setScope] = useState("all");
   const [pageRaw, setPageRaw] = useState(() => pageFromHash() || "dashboard");
   const [rawHash, setRawHash] = useState(_hashSlug);
@@ -64,6 +73,30 @@ export function App() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", t.theme);
   }, [t.theme]);
+
+  // Se o usuário trocar o tema antes da conta responder, a escolha dele prevalece.
+  const themeTouched = useRef(false);
+  const setTweak = (key, val) => {
+    setTweakRaw(key, val);
+    if (key !== "theme" || !user?.email) return;
+    themeTouched.current = true;
+    cacheTheme(user.email, val);
+    window.dbSaveUserTheme?.(user.email, val).catch((e) => console.warn("Falha ao salvar o tema", e));
+  };
+
+  useEffect(() => {
+    const email = user?.email;
+    if (!email) return;
+    let alive = true;
+    themeTouched.current = false;
+    setTweakRaw("theme", cachedTheme(email));
+    window.dbGetUserTheme?.(email).then((theme) => {
+      if (!alive || themeTouched.current || (theme !== "light" && theme !== "dark")) return;
+      cacheTheme(email, theme);
+      setTweakRaw("theme", theme);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [user?.email]);
 
   useEffect(() => {
     let counter = 0;

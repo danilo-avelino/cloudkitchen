@@ -116,6 +116,23 @@ async function dbUpdatePassword(newPassword) {
   if (error) throw error;
 }
 
+// Tema (claro/escuro) do usuário · fica no user_metadata do Auth, então vale em
+// qualquer aparelho. O email evita ler/gravar na conta errada quando a sessão do
+// app (ex.: login MOCK) não é a mesma do Supabase.
+async function dbGetUserTheme(email) {
+  if (!_client) return null;
+  const { data } = await _client.auth.getUser();
+  if (data?.user?.email?.toLowerCase() !== email?.toLowerCase()) return null;
+  return data.user.user_metadata?.theme || null;
+}
+
+async function dbSaveUserTheme(email, theme) {
+  const session = await dbGetSession();
+  if (!session || session.user?.email?.toLowerCase() !== email?.toLowerCase()) return;
+  const { error } = await _client.auth.updateUser({ data: { theme } });
+  if (error) throw error;
+}
+
 async function dbGetSession() {
   if (!_client) return null;
   const { data } = await _client.auth.getSession();
@@ -5181,6 +5198,7 @@ async function dbSupplyReplenishment(centralId, unitId = null) {
 Object.assign(window, {
   initSupabase, getSupabaseClient, getDbState, getDbError, isDbOnline, useDbStatus,
   dbOrMock, dbSignIn, dbSignOut, dbGetSession, dbGetCurrentContext, dbResetPassword, dbUpdatePassword,
+  dbGetUserTheme, dbSaveUserTheme,
   dbGetActiveTenant, dbSetActiveTenant,
   dbListOperations, dbInsertOperation, dbUpdateOperation, dbDeleteOperation,
   dbListOperationShifts, dbInsertOperationShift, dbUpdateOperationShift, dbDeleteOperationShift,
