@@ -2158,7 +2158,7 @@ const pdvQrText = (d) => `Leia o QR Code para ver o cardápio com fotos${d.setti
 
 const PdvChoice = ({ on, color, label, onClick }) => (
   <button type="button" aria-pressed={on} onClick={onClick} style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 48, minWidth: 0, padding: "6px 12px", borderRadius: 12, fontFamily: "inherit", fontSize: 14.5, fontWeight: 600, textAlign: "left", cursor: "pointer", border: `1.5px solid ${on ? "var(--accent-bright)" : "var(--line)"}`, background: on ? "var(--accent-soft)" : "var(--bg-1)", color: "var(--fg-0)" }}>
-    <span aria-hidden="true" style={{ flex: "none", width: 20, height: 20, borderRadius: 6, background: color, boxShadow: "inset 0 0 0 1px rgba(0,0,0,.14)" }} />
+    <span aria-hidden="true" style={{ flex: "none", width: 20, height: 20, borderRadius: 6, background: color, boxShadow: "0 0 0 1px var(--line-strong)" }} />
     <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{label}</span>
     {on && <span style={{ display: "grid", color: "var(--accent-bright)" }}><PdvIc d="check" size={16} w={2.6} /></span>}
   </button>
@@ -2494,7 +2494,7 @@ function Pdv({ onMenu }) {
       </header>
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
         {tab === "floor" && <PdvFloor d={d} selected={panel ? current.id : null} panel={!!panel} onOpen={open} />}
-        {tab !== "floor" && <div key={tab} className={tab === "setup" ? undefined : "pdv-dark"} style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: "20px 28px 32px" }}>
+        {tab !== "floor" && <div key={tab} className="pdv-dark" style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: "20px 28px 32px" }}>
           {tab === "cash" && <PdvCash d={d} onOpen={open} />}
           {tab === "kitchen" && !kds && <PdvKitchen d={d} onFull={() => setKds(true)} />}
           {tab === "menu" && <PdvMenu d={d} />}
