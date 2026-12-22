@@ -578,3 +578,30 @@ input, select, textarea { font-family: inherit; }
   .pdv-kds-side { width: auto; height: 27%; grid-template-columns: 1fr 1fr; }
 }
 @media (max-height: 640px) { .pdv-kds-sum { display: none !important; } }
+
+/* PDV · mesma madeira escura do salão em Cozinha, Caixa e Cardápio, nos dois temas do sistema.
+   pdv-paper = comanda clara e pdv-lime = pedido pronto, por cima da madeira. */
+.pdv-dark, .pdv-paper, .pdv-lime { color: var(--fg-1); }
+.pdv-dark {
+  --bg-0: #261b17; --bg-1: #1c1411; --bg-2: #2f221d; --bg-3: #3a2a23; --bg-hover: #2f221d;
+  --line: #3a2a23; --line-soft: #33251f; --line-strong: #6d5345;
+  --fg-0: #fff6ea; --fg-1: #efe1d2; --fg-2: #dccabb; --fg-3: #cdb9aa; --fg-4: #8f7868;
+  --accent: #ffdb70; --accent-bright: #ffdb70; --accent-soft: rgba(255, 219, 112, 0.15); --accent-line: rgba(255, 219, 112, 0.45); --accent-fg: #1d1d1b;
+  --ok: #a5c715; --ok-soft: rgba(165, 199, 21, 0.16); --ok-line: rgba(165, 199, 21, 0.4);
+  --warn: #f6b45a; --warn-soft: rgba(244, 149, 27, 0.16); --warn-line: rgba(244, 149, 27, 0.4);
+  --crit: #ff9d92; --crit-soft: rgba(221, 12, 21, 0.24); --crit-line: rgba(255, 157, 146, 0.4);
+  --on-tone: #1d1d1b; --attn: #ffdb70; --attn-fg: #1d1d1b;
+  color-scheme: dark; accent-color: #ffdb70;
+  background: repeating-linear-gradient(90deg, #2b1f1a 0 118px, #281c18 118px 120px);
+}
+.pdv-paper, .pdv-lime {
+  --bg-0: #fff6ea; --bg-1: #fff6ea; --bg-2: #fdeeda; --bg-3: #efd9b8; --bg-hover: #fdeeda;
+  --line: #e6d2b5; --line-soft: #eedfc8; --line-strong: #c9ad86;
+  --fg-0: #1d1d1b; --fg-1: #35291f; --fg-2: #54433a; --fg-3: #6b5647; --fg-4: #9a8572;
+  --accent: #1d1d1b; --accent-bright: #1d1d1b; --accent-soft: rgba(29, 29, 27, 0.1); --accent-line: rgba(29, 29, 27, 0.4); --accent-fg: #ffffff;
+  --ok: #4f6100; --ok-soft: rgba(165, 199, 21, 0.25);
+  --warn: #8a4b00; --warn-soft: rgba(244, 149, 27, 0.2);
+  --crit: #c40a12; --crit-soft: rgba(221, 12, 21, 0.12); --on-tone: #ffffff;
+  color-scheme: light;
+}
+.pdv-lime { --bg-1: #a5c715; --bg-3: #93b30f; --line: #a5c715; --fg-3: #2c3300; --line-strong: #6f8800; }

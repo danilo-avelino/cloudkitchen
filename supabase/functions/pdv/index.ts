@@ -158,7 +158,10 @@ async function cashier(action: string, b: Body, tenant: string, actor: string) {
       const tab = uuid(b.tab, "Conta inválida");
       const { count } = await admin.from("pdv_payments").select("id", { count: "exact", head: true })
         .eq("tenant_id", tenant).eq("tab_id", tab).is("voided_at", null);
-      if (!count) await requireAdmin(tenant, actor);
+      if (!count) { // sem cobrar: só administrador, a não ser que a conta não tenha nenhum item
+        const { data: line, error } = await admin.from("pdv_order_items").select("id").eq("tenant_id", tenant).eq("tab_id", tab).is("cancelled_at", null).limit(1);
+        if (error || line.length) await requireAdmin(tenant, actor);
+      }
       await setPeople(tenant, tab, b.people);
       return rpc("pdv_close_tab", { p_tenant: tenant, p_tab: tab });
     }

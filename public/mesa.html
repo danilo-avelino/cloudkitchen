@@ -34,7 +34,8 @@
     });
   }
 
-  function canOrder() { return state.ordering && state.tab && !state.tab.bill_requested_at && !(state.tab.paid > 0); }
+  // Mesa ainda sem conta: o primeiro pedido abre sozinho.
+  function canOrder() { return state.ordering && state.cash_open && !(state.tab && (state.tab.bill_requested_at || state.tab.paid > 0)); }
   function go(v) { view = v; render(); scrollTo(0, 0); }
   function callWaiter() { return P.call("table.call", { t: token }).then(function () { P.toast("Garçom avisado. Ele já vem."); return load(false); }); }
 
@@ -46,7 +47,7 @@
   function notice() {
     if (offline) return h("div", { class: "notice off", role: "status" }, "Sem conexão. Confira a internet do celular.");
     if (state.tab && state.tab.bill_requested_at) return h("div", { class: "notice", role: "status" }, "Conta pedida. O garçom já está a caminho.");
-    if (state.ordering && !state.tab) return h("div", { class: "notice" }, "Para pedir pelo celular, o garçom precisa abrir a mesa.");
+    if (state.ordering && !state.cash_open) return h("div", { class: "notice" }, "Ainda não estamos recebendo pedidos pelo celular. Chame o garçom.");
     return null;
   }
 

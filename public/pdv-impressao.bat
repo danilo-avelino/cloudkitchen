@@ -11,6 +11,7 @@ exit /b
 #   visivel -> $url com ?pdv=1, em tela cheia, abre junto com o programa; fechar nao para a impressao
 $url = '__URL__'
 $icoData = '__ICO__'
+$batUrl = '__BAT__'
 $appName = 'PDV'
 $id = 'CloudKitchenPDV'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -33,6 +34,9 @@ public static class PdvWin {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
   public static int[] Size(IntPtr h) { Rect r; GetWindowRect(h, out r); return new int[] { r.R - r.L, r.B - r.T }; }
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] struct LastInput { public uint Size, Time; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput i);
+  public static double IdleSeconds() { var i = new LastInput(); i.Size = 8; GetLastInputInfo(ref i); return unchecked((uint)Environment.TickCount - i.Time) / 1000.0; }
   public static string Title(IntPtr h) { var s = new StringBuilder(300); GetWindowText(h, s, 300); return s.ToString(); }
   // Janelas principais (com titulo e sem dona) de um processo do Chrome.
   public static IntPtr[] Of(int pid) {
@@ -63,6 +67,7 @@ $cfg = Join-Path $dir 'impressora.txt'
 $copy = Join-Path $dir 'pdv-impressao.bat'
 $link = Join-Path ([Environment]::GetFolderPath('Startup')) 'PDV Cloud Kitchen.lnk'
 $fromWindows = $env:PDV_ARG -eq '/bandeja'
+$updating = $env:PDV_ARG -eq '/atualizar'
 
 # Um programa só: abrir de novo mostra a janela; um arquivo mais novo substitui o que está aberto.
 $evOpen = New-Object Threading.EventWaitHandle($false, 'AutoReset', "Local\$id-abrir")
@@ -98,7 +103,7 @@ if ((Test-Path $link) -or (Test-Path $oldStart)) { Set-AutoStart $true }
 foreach ($o in $oldStart, $oldDesktop) { if (Test-Path $o) { Remove-Item $o } }
 if ($env:PDV_BAT -ne $copy) { # arquivo recém-baixado: instala
   Copy-Item -LiteralPath $env:PDV_BAT -Destination $copy -Force
-  New-Link (Join-Path ([Environment]::GetFolderPath('Desktop')) 'PDV Cloud Kitchen.lnk') ''
+  if (-not $updating) { New-Link (Join-Path ([Environment]::GetFolderPath('Desktop')) 'PDV Cloud Kitchen.lnk') '' }
 }
 
 # ---- Chrome ----
@@ -147,11 +152,40 @@ function Open-Pdv {
   if ([PdvWin]::IsIconic($h)) { [void][PdvWin]::ShowWindow($h, 9) }
   [void][PdvWin]::SetForegroundWindow($h)
   # Tela cheia: aperta F11 na janela nova até ela cobrir o monitor.
-  for ($i = 0; $new -and $i -lt 5; $i++) {
-    Start-Sleep -Milliseconds 1000
-    $b = [Windows.Forms.Screen]::FromHandle($h).Bounds; $s = [PdvWin]::Size($h)
-    if ($s[0] -eq $b.Width -and $s[1] -eq $b.Height) { return }
+  # Espera o efeito antes de apertar de novo: em computador lento, dois F11 seguidos desfazem a tela cheia.
+  for ($i = 0; $new -and $i -lt 3; $i++) {
+    for ($k = 0; $k -lt $(if ($i) { 12 } else { 3 }); $k++) {
+      Start-Sleep -Milliseconds 500
+      $b = [Windows.Forms.Screen]::FromHandle($h).Bounds; $s = [PdvWin]::Size($h)
+      if ([Math]::Abs($s[0] - $b.Width) -le 2 -and [Math]::Abs($s[1] - $b.Height) -le 2) { return } # o Chrome às vezes usa 1 ponto a menos
+    }
     [void][PdvWin]::PostMessage($h, 0x100, [IntPtr]0x7A, [IntPtr]0x570001); [void][PdvWin]::PostMessage($h, 0x101, [IntPtr]0x7A, [IntPtr]::Zero)
+  }
+}
+
+# ---- Atualização automática: confere o arquivo do site e se substitui com o computador parado ----
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 # TLS 1.2
+$mine = [IO.File]::ReadAllText($env:PDV_BAT) -replace "`r?`n", "`r`n"
+$newBat = Join-Path $dir 'novo.bat'
+$script:web = $null; $script:nextCheck = (Get-Date).AddMinutes(1); $script:hasUpdate = $false
+function Update-Program($title) {
+  if ($script:hasUpdate) {
+    if ([PdvWin]::IdleSeconds() -lt 300 -or $title -like '*CUPOM*') { return }
+    $script:hasUpdate = $false
+    Start-Process $newBat -ArgumentList '/atualizar' -WindowStyle Hidden # ele pede para este sair
+  } elseif ($script:web) {
+    if (-not $script:web.IsCompleted) { return }
+    $task = $script:web; $script:web = $null
+    if ($task.Status -ne 'RanToCompletion') { return } # sem internet: tenta na próxima
+    # Os marcadores vão partidos para não serem trocados aqui dentro.
+    $t = ($task.Result -replace "`r?`n", "`r`n").Replace('__UR' + 'L__', $url).Replace('__IC' + 'O__', $icoData).Replace('__BA' + 'T__', $batUrl)
+    if ($t -ceq $mine -or -not $t.StartsWith('@echo off') -or -not $t.TrimEnd().EndsWith('#FI' + 'M')) { return } # igual, ou veio pela metade
+    try { [void][ScriptBlock]::Create($t.Substring($t.LastIndexOf('#INI' + 'CIO'))) } catch { return }
+    [IO.File]::WriteAllText($newBat, $t); $script:hasUpdate = $true
+  } elseif ((Get-Date) -gt $script:nextCheck -and $batUrl -like 'http*') {
+    $script:nextCheck = (Get-Date).AddMinutes(10)
+    $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8
+    $script:web = $wc.DownloadStringTaskAsync("${batUrl}?v=$([DateTime]::Now.Ticks)")
   }
 }
 
@@ -238,6 +272,7 @@ $timer.Add_Tick({
       $tray.Icon = if ($good) { $iconOk } else { $iconBad }
       $tray.Text = if ($good) { 'PDV: imprimindo os pedidos' } else { 'PDV: impressão parada' }
     }
+    Update-Program $title
     $status.Text = $(if ($good) { 'Imprimindo em ' } else { 'Parada: confira login e internet - ' }) + $script:printer
   } finally { $timer.Start() }
 })
@@ -254,3 +289,4 @@ try {
   Stop-Chrome
   $mutex.ReleaseMutex()
 }
+#FIM
