@@ -756,7 +756,7 @@ function PdvFloor({ d, mobile, selected, onOpen, panel }) {
           <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 18px", display: "flex", flexDirection: "column", gap: 10 }}>{alerts}{welcome}</div>
           {belts}
           <div className="tnum" style={{ margin: "14px 18px 18px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            {[["Recebido", received], ["Nas mesas", d.open.reduce((s, t) => s + t.due, 0)]].map(([l, v]) => <div key={l} className="pdv-tall" style={{ minWidth: 0, padding: "13px 14px", borderRadius: 18, background: W.box }}><span style={{ fontSize: 13.5, color: W.dim }}>{l}</span><b style={{ display: "block", fontSize: 20, fontWeight: 700, letterSpacing: "-0.035em", whiteSpace: "nowrap" }}>{_pdvBRL(v)}</b></div>)}
+            {[d.isAdmin && ["Recebido", received], ["Nas mesas", d.open.reduce((s, t) => s + t.due, 0)]].filter(Boolean).map(([l, v]) => <div key={l} className="pdv-tall" style={{ gridColumn: d.isAdmin ? undefined : "1 / -1", minWidth: 0, padding: "13px 14px", borderRadius: 18, background: W.box }}><span style={{ fontSize: 13.5, color: W.dim }}>{l}</span><b style={{ display: "block", fontSize: 20, fontWeight: 700, letterSpacing: "-0.035em", whiteSpace: "nowrap" }}>{_pdvBRL(v)}</b></div>)}
             <button type="button" className="btn" onClick={newTab} style={{ ...gold, gridColumn: "1 / -1" }}>Nova comanda no balcão</button>
           </div>
         </aside>
@@ -811,7 +811,7 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
               <span>Pago · {d.methodById[p.payment_method_id]?.label || "Outro"} · {_pdvTime(p.created_at)}</span>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                 <span className="tnum">− {_pdvBRL(p.amount)}</span>
-                {isOpen && <CkBusyButton size="sm" style={{ minHeight: 36 }} onClick={() => d.run("void_payment", { payment: p.id }, "Pagamento estornado no PDV")}>Estornar</CkBusyButton>}
+                {isOpen && <CkBusyButton size="sm" style={{ minHeight: 36 }} onClick={() => { setReason(""); setDialog({ refund: p }); }}>Estornar</CkBusyButton>}
               </span>
             </div>
           ))}
@@ -878,6 +878,12 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
             {d.tables.every((t) => t.tab) && <span style={{ fontSize: 14, color: "var(--fg-3)" }}>Nenhuma mesa livre.</span>}
           </div>
         </PdvDialog>
+      )}
+      {dialog?.refund && (
+        <PdvForm mobile={mobile} title="Estornar pagamento" subtitle={`${d.methodById[dialog.refund.payment_method_id]?.label || "Outro"} · ${_pdvBRL(dialog.refund.amount)}`} label="Estornar" danger
+          disabled={!reason.trim()} onClose={close} onSubmit={() => d.run("void_payment", { payment: dialog.refund.id, reason }, "Pagamento estornado no PDV")}>
+          <FormRow label="Motivo"><input className="input" autoFocus maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: forma de pagamento errada" style={{ height: 44 }} /></FormRow>
+        </PdvForm>
       )}
       {dialog?.cancel && (
         <PdvForm mobile={mobile} title="Cancelar item" subtitle={`${dialog.cancel.qty}x ${dialog.cancel.name} · ${_pdvBRL(dialog.cancel.line_total)}`} label="Cancelar item" danger
@@ -1571,19 +1577,57 @@ function PdvKds({ d, onClose }) {
 // =====================================================================
 // Caixa
 // =====================================================================
+// Conferência de um caixa fechado: contado contra esperado e tudo o que mexeu no dinheiro. Só administrador.
+function PdvCashReport({ r }) {
+  if (r === "error") return <span style={{ fontSize: 14, color: "var(--crit)" }}>Não foi possível carregar a conferência. Feche e abra este caixa de novo.</span>;
+  if (!r) return <span style={{ fontSize: 14, color: "var(--fg-3)" }}>Carregando…</span>;
+  const head = (t) => <b style={{ marginTop: 10, fontSize: 14, fontWeight: 700, color: "var(--fg-0)" }}>{t}</b>;
+  const cell = { textAlign: "right", whiteSpace: "nowrap" };
+  const list = (title, rows, sign) => rows.length > 0 && <>{head(`${title} (${rows.length})`)}{rows.map((x, n) => (
+    <div key={n} style={{ ..._pdvRow, fontSize: 13.5, color: "var(--fg-1)", lineHeight: 1.35 }}>
+      <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{[x.tab, x.name || (x.kind === "supply" ? "Suprimento" : "Sangria")].filter(Boolean).join(" · ")}<span className="tnum" style={{ display: "block", fontSize: 13, color: "var(--fg-3)" }}>{_pdvTime(x.at)} · {x.by || "Sem nome"} · {x.reason || "Sem motivo"}</span></span>
+      <span className="tnum" style={{ whiteSpace: "nowrap" }}>{sign ? (x.kind === "supply" ? "+ " : "− ") : ""}{_pdvBRL(x.amount)}</span>
+    </div>))}</>;
+  return (
+    <>
+      <PdvLine label="Aberto por" value={r.opened_by || "Sem nome"} />
+      <PdvLine label="Fechado por" value={r.closed_by || "Sem nome"} />
+      <table className="tnum" style={{ width: "100%", marginTop: 8, borderCollapse: "collapse", fontSize: 13.5, color: "var(--fg-1)" }}>
+        <thead><tr style={{ fontSize: 12.5, color: "var(--fg-3)" }}><th style={{ textAlign: "left", fontWeight: 500 }}>Forma</th>{["Esperado", "Contado", "Diferença"].map((t) => <th key={t} style={{ ...cell, fontWeight: 500 }}>{t}</th>)}</tr></thead>
+        <tbody>{r.methods.map((m) => {
+          const off = m.counted == null ? null : Math.round((m.counted - m.expected) * 100) / 100;
+          return <tr key={m.label} style={{ borderTop: "1px solid var(--line-soft)", height: 32 }}><td>{m.label}</td><td style={cell}>{_pdvBRL(m.expected)}</td><td style={cell}>{m.counted == null ? "—" : _pdvBRL(m.counted)}</td>
+            <td style={{ ...cell, fontWeight: 700, color: off == null ? "var(--fg-3)" : off === 0 ? "var(--ok)" : off < 0 ? "var(--crit)" : "var(--warn)" }}>{off == null ? "—" : off === 0 ? "Bateu" : `${off < 0 ? "−" : "+"} ${_pdvBRL(Math.abs(off))}`}</td></tr>;
+        })}</tbody>
+      </table>
+      {list("Sangrias e suprimentos", r.moves, true)}
+      {list("Itens cancelados", r.cancelled)}
+      {list("Pagamentos estornados", r.voided)}
+    </>
+  );
+}
+
 function PdvCash({ d, mobile, onOpen }) {
   const [move, setMove] = useState(null);     // supply | withdrawal
   const [closing, setClosing] = useState(false);
-  const [counted, setCounted] = useState("");
+  const [counted, setCounted] = useState({}); // por forma de pagamento
   const [value, setValue] = useState("");
   const [notes, setNotes] = useState("");
   const [history, setHistory] = useState([]);
   const loadHistory = async () => {
+    if (!d.isAdmin) return; // operador não vê o resultado dos fechamentos
     const { data, error } = await dbPdvClosedSessions(d.tid);
     if (error) window.showToast?.(`Erro ao carregar os caixas fechados: ${error.message}`, { tone: "crit" });
     else setHistory(data);
   };
-  useEffect(() => { loadHistory(); setCounted(""); }, [d.cash?.id]);
+  const [reports, setReports] = useState({});
+  const loadReport = async (id) => {
+    if (reports[id] && reports[id] !== "error") return;
+    setReports((r) => ({ ...r, [id]: null }));
+    const { data, error } = await dbPdvCall(d.tid, "cash_report", { session: id });
+    setReports((r) => ({ ...r, [id]: error ? "error" : data }));
+  };
+  useEffect(() => { loadHistory(); setCounted({}); }, [d.cash?.id]);
 
   const payments = d.tabs.flatMap((t) => t.payments).filter((p) => !p.voided_at);
   const received = payments.reduce((s, p) => s + Number(p.amount), 0);
@@ -1592,10 +1636,14 @@ function PdvCash({ d, mobile, onOpen }) {
   const moves = d.moves.reduce((s, m) => s + (m.kind === "supply" ? 1 : -1) * Number(m.amount), 0);
   const expected = Math.round((Number(d.cash?.opening_amount || 0) + (cash?.total || 0) + moves) * 100) / 100;
   const sum = (list, k) => list.reduce((s, t) => s + t[k], 0);
-  const amount = pdvMoney(value), count = pdvMoney(counted), diff = count == null ? null : Math.round((count - expected) * 100) / 100;
-  const ticket = pdvTicket(d.closed);
+  const amount = pdvMoney(value);
+  // Caixa cego: a contagem é feita sem mostrar o esperado nem a diferença, também para o administrador.
+  const drawerMethod = d.methods.find((m) => m.slug === "dinheiro"), others = d.methods.filter((m) => m.slug !== "dinheiro");
+  const money = (m) => ((counted[m.slug] || "").trim() ? pdvMoney(counted[m.slug]) : m === drawerMethod ? null : 0);
+  const count = drawerMethod ? money(drawerMethod) : 0, wrong = others.some((m) => money(m) == null);
+  const ticket = pdvTicket(d.closed), served = d.closed.filter((t) => t.subtotal > 0).length;
   const startMove = (kind) => { setValue(""); setNotes(""); setMove(kind); };
-  const paidWith = (t) => { const l = [...new Set(t.payments.filter((p) => !p.voided_at).map((p) => d.methodById[p.payment_method_id]?.label || "Outro"))]; return l.length > 1 ? `${l.length} formas` : l[0] || "Sem cobrança"; };
+  const paidWith = (t) => { if (!d.isAdmin) return null; const l = [...new Set(t.payments.filter((p) => !p.voided_at).map((p) => d.methodById[p.payment_method_id]?.label || "Outro"))]; return l.length > 1 ? `${l.length} formas` : l[0] || "Sem cobrança"; };
   const hero = (label, v) => <div style={{ minWidth: 0, padding: "12px 14px", borderRadius: 16, background: "rgba(29,29,27,.24)" }}><div style={{ fontSize: 13.5 }}>{label}</div><div className="tnum" style={{ fontSize: 23, fontWeight: 700, letterSpacing: "-0.035em", lineHeight: 1.2 }}>{v}</div></div>;
   const cover = _pdvCover(d);
   const tints = ["#ffdb70", "#f4951b", "#a5c715", "#f7d9c4", "#dd0c15", "#fff6ea"];
@@ -1605,14 +1653,14 @@ function PdvCash({ d, mobile, onOpen }) {
   const strong = { fontSize: 14, fontWeight: 600, color: "var(--fg-0)" };
   const pad = { ..._pdvCard, borderRadius: 22, padding: "18px 20px" };
 
-  const previous = (
+  const previous = d.isAdmin && (
     <section style={{ ..._pdvCard, overflow: "hidden" }}>
       <PdvH2 style={{ padding: "18px 20px 12px" }}>Caixas anteriores</PdvH2>
       {history.length === 0 && <div style={{ padding: "0 20px 20px", fontSize: 14, color: "var(--fg-3)" }}>Nenhum caixa fechado ainda.</div>}
       {history.map((s) => {
         const off = Number(s.counted_cash) - Number(s.expected_cash), ok = Math.abs(off) < 0.01;
         return (
-          <details key={s.id} style={{ borderTop: "1px solid var(--line-soft)", padding: "0 20px" }}>
+          <details key={s.id} onToggle={(e) => e.currentTarget.open && loadReport(s.id)} style={{ borderTop: "1px solid var(--line-soft)", padding: "0 20px" }}>
             <summary className="tnum" style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 56, cursor: "pointer", fontSize: 14, listStyle: "none" }}>
               <span style={{ flex: 1, lineHeight: 1.35 }}><b style={{ display: "block", fontWeight: 600, color: "var(--fg-0)" }}>{s.business_date.split("-").reverse().join("/")}</b><span style={{ fontSize: 13, color: "var(--fg-3)" }}>{_pdvTime(s.opened_at)} às {_pdvTime(s.closed_at)}</span></span>
               <span style={{ textAlign: "right", lineHeight: 1.35 }}><b style={{ display: "block", fontWeight: 600, color: "var(--fg-0)" }}>{_pdvBRL(s.summary?.total)}</b><span style={{ fontSize: 13, fontWeight: 600, color: ok ? "var(--ok)" : off < 0 ? "var(--crit)" : "var(--warn)" }}>{ok ? "Bateu" : `${off < 0 ? "Faltou" : "Sobrou"} ${_pdvBRL(Math.abs(off))}`}</span></span>
@@ -1622,8 +1670,7 @@ function PdvCash({ d, mobile, onOpen }) {
               {s.summary?.ticket != null && <PdvLine label={`Ticket médio (${s.summary.people} ${s.summary.people === 1 ? "pessoa" : "pessoas"})`} value={_pdvBRL(s.summary.ticket)} />}
               <PdvLine label="Descontos" value={`− ${_pdvBRL(s.summary?.discount)}`} />
               <PdvLine label="Taxa de serviço" value={_pdvBRL(s.summary?.service)} />
-              {(s.summary?.methods || []).map((m) => <PdvLine key={m.label} label={m.label} value={_pdvBRL(m.amount)} />)}
-              <PdvLine label="Dinheiro esperado / contado" value={`${_pdvBRL(s.expected_cash)} / ${_pdvBRL(s.counted_cash)}`} />
+              <PdvCashReport r={reports[s.id]} />
             </div>
           </details>
         );
@@ -1637,16 +1684,16 @@ function PdvCash({ d, mobile, onOpen }) {
       <div style={{ flex: "999 1 500px", minWidth: 0, maxWidth: "100%", display: "grid", gap: mobile ? 14 : 18 }}>
         <section style={{ display: "flex", flexDirection: mobile ? "column" : "row", borderRadius: 24, overflow: "hidden", background: "#dd0c15", color: "#fff" }}>
           <div style={{ flex: 1, minWidth: 0, padding: mobile ? "20px 18px 18px" : "24px 26px 22px", display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
-          <div style={{ gridColumn: "1 / -1", marginBottom: 6 }}><div style={{ fontSize: 16 }}>Recebido neste caixa</div><div className="tnum" style={{ fontSize: mobile ? 48 : "clamp(48px, 5vw, 76px)", fontWeight: 800, letterSpacing: "-0.055em", lineHeight: 1.05 }}>{_pdvBRL(received)}</div></div>
+          <div style={{ gridColumn: "1 / -1", marginBottom: 6 }}><div style={{ fontSize: 16 }}>{d.isAdmin ? "Recebido neste caixa" : "Contas fechadas"}</div><div className="tnum" style={{ fontSize: mobile ? 48 : "clamp(48px, 5vw, 76px)", fontWeight: 800, letterSpacing: "-0.055em", lineHeight: 1.05 }}>{d.isAdmin ? _pdvBRL(received) : served}</div></div>
           {hero("Em aberto nas mesas", _pdvBRL(sum(d.open, "due")))}
-          {hero("Contas fechadas", String(d.closed.filter((t) => t.subtotal > 0).length))}
+          {d.isAdmin && hero("Contas fechadas", String(served))}
           {hero("Pessoas atendidas", String(ticket.people))}
-          {hero("Ticket médio por pessoa", ticket.avg == null ? "—" : _pdvBRL(ticket.avg))}
+          {d.isAdmin && hero("Ticket médio por pessoa", ticket.avg == null ? "—" : _pdvBRL(ticket.avg))}
           </div>
           {!mobile && cover && <PdvImg path={cover.photo_path} name={cover.name} style={{ width: "34%", alignSelf: "stretch", height: "auto", minHeight: 0 }} />}
         </section>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(280px, 100%), 1fr))", gap: mobile ? 14 : 18 }}>
-          <section style={{ ...pad, display: "grid", gap: 14, alignContent: "start" }}>
+          {d.isAdmin && <section style={{ ...pad, display: "grid", gap: 14, alignContent: "start" }}>
             <PdvH2>Formas de pagamento</PdvH2>
             {byMethod.length === 0 && <span style={{ fontSize: 14, color: "var(--fg-3)" }}>Nenhum pagamento ainda.</span>}
             {byMethod.map((m, n) => (
@@ -1655,12 +1702,12 @@ function PdvCash({ d, mobile, onOpen }) {
                 <div aria-hidden="true" style={{ height: 14, borderRadius: 7, background: "var(--bg-3)" }}><div style={{ width: `${(m.total / byMethod[0].total) * 100}%`, height: "100%", borderRadius: 7, background: tints[n % tints.length] }} /></div>
               </div>
             ))}
-          </section>
+          </section>}
           <section style={{ ...pad, display: "flex", flexDirection: "column", gap: 12 }}>
-            <div><PdvH2>Dinheiro na gaveta</PdvH2><div className="tnum" style={{ fontSize: 40, fontWeight: 800, letterSpacing: "-0.05em", lineHeight: 1.2, color: "var(--accent-bright)" }}>{_pdvBRL(expected)}</div></div>
+            <div><PdvH2>{d.isAdmin ? "Dinheiro na gaveta" : "Movimentos da gaveta"}</PdvH2>{d.isAdmin && <div className="tnum" style={{ fontSize: 40, fontWeight: 800, letterSpacing: "-0.05em", lineHeight: 1.2, color: "var(--accent-bright)" }}>{_pdvBRL(expected)}</div>}</div>
             <div style={{ flex: 1 }}>
               {drawer("Abertura", _pdvDateTime(d.cash.opened_at), _pdvBRL(d.cash.opening_amount))}
-              {drawer("Vendas em dinheiro", cash ? `${cash.n} ${cash.n === 1 ? "pagamento" : "pagamentos"}` : "", `+ ${_pdvBRL(cash?.total)}`)}
+              {d.isAdmin && drawer("Vendas em dinheiro", cash ? `${cash.n} ${cash.n === 1 ? "pagamento" : "pagamentos"}` : "", `+ ${_pdvBRL(cash?.total)}`)}
               {d.moves.map((m) => <Fragment key={m.id}>{drawer(m.kind === "supply" ? "Suprimento" : "Sangria", `${_pdvTime(m.created_at)}${m.notes ? ` · ${m.notes}` : ""}`, `${m.kind === "supply" ? "+" : "−"} ${_pdvBRL(m.amount)}`)}</Fragment>)}
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
@@ -1675,7 +1722,7 @@ function PdvCash({ d, mobile, onOpen }) {
           {d.closed.map((t) => (
             <button key={t.id} type="button" className="sk-row-hover" onClick={() => onOpen(t.id)} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", minHeight: 54, padding: "6px 20px", border: 0, borderTop: "1px solid var(--line-soft)", background: "transparent", fontFamily: "inherit", fontSize: 14, cursor: "pointer", color: "var(--fg-0)", textAlign: "left" }}>
               {plates(t).length > 0 && <span aria-hidden="true" style={{ flex: "none", display: "flex", paddingLeft: 10 }}>{plates(t).map((p) => <PdvImg key={p} path={p} name="" style={{ width: 40, height: 40, marginLeft: -10, borderRadius: "50%", border: "2.5px solid #fff" }} />)}</span>}
-              <span style={{ flex: 1, minWidth: 0, lineHeight: 1.35 }}><b style={{ display: "block", fontSize: 16, fontWeight: 700, overflowWrap: "anywhere" }}>{t.label}</b><span className="tnum" style={{ fontSize: 13, color: "var(--fg-3)" }}>{_pdvTime(t.closed_at)} · {paidWith(t)}{pdvTicket([t]).avg != null && ` · ${t.people} ${t.people === 1 ? "pessoa" : "pessoas"} · ${_pdvBRL(pdvTicket([t]).avg)} cada`}</span></span>
+              <span style={{ flex: 1, minWidth: 0, lineHeight: 1.35 }}><b style={{ display: "block", fontSize: 16, fontWeight: 700, overflowWrap: "anywhere" }}>{t.label}</b><span className="tnum" style={{ fontSize: 13, color: "var(--fg-3)" }}>{[_pdvTime(t.closed_at), paidWith(t)].filter(Boolean).join(" · ")}{pdvTicket([t]).avg != null && ` · ${t.people} ${t.people === 1 ? "pessoa" : "pessoas"} · ${_pdvBRL(pdvTicket([t]).avg)} cada`}</span></span>
               <b className="tnum" style={{ fontSize: 17, fontWeight: 700 }}>{_pdvBRL(t.total)}</b><span style={{ display: "grid", color: "var(--fg-3)" }}><PdvIc d="go" size={15} w={2} /></span>
             </button>
           ))}
@@ -1692,13 +1739,18 @@ function PdvCash({ d, mobile, onOpen }) {
             </>)}
             {step(2, d.open.length === 0 && count == null, <>
               <label style={{ display: "grid", gap: 8 }}><span style={strong}>Conte o dinheiro da gaveta</span>
-                <input className="input tnum" aria-label="Dinheiro contado (R$)" inputMode="decimal" value={counted} onChange={(e) => setCounted(e.target.value)} placeholder="0,00" style={{ width: "100%", height: 50, fontSize: 20, fontWeight: 600 }} /></label>
-              {diff != null && <div className="tnum" style={{ padding: "9px 12px", borderRadius: 10, fontSize: 14, fontWeight: 600, background: `var(--${diff === 0 ? "ok" : diff < 0 ? "crit" : "warn"}-soft)`, color: `var(--${diff === 0 ? "ok" : diff < 0 ? "crit" : "warn"})` }}>{diff === 0 ? "Bateu com o esperado" : `${diff < 0 ? "Falta" : "Sobra"} ${_pdvBRL(Math.abs(diff))}`}</div>}
+                <input className="input tnum" aria-label="Dinheiro contado (R$)" inputMode="decimal" value={counted.dinheiro || ""} onChange={(e) => setCounted({ ...counted, dinheiro: e.target.value })} placeholder="0,00" style={{ width: "100%", height: 50, fontSize: 20, fontWeight: 600 }} /></label>
+              <span style={{ ...strong, marginTop: 6 }}>Totais da maquininha e dos aplicativos</span>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                {others.map((m) => <label key={m.id} style={{ display: "grid", gap: 4, minWidth: 0, fontSize: 13.5, color: "var(--fg-2)" }}>{m.label}
+                  <input className="input tnum" aria-label={`${m.label} contado (R$)`} aria-invalid={money(m) == null} inputMode="decimal" value={counted[m.slug] || ""} onChange={(e) => setCounted({ ...counted, [m.slug]: e.target.value })} placeholder="0,00" style={{ width: "100%", height: 44, fontSize: 16, ...(money(m) == null ? { borderColor: "var(--crit)" } : {}) }} /></label>)}
+              </div>
+              <span style={{ fontSize: 13, color: "var(--fg-3)" }}>Vazio conta como zero.</span>
             </>)}
             {step(3, d.open.length === 0 && count != null, <>
-              <span style={strong}>Lance no Faturamento</span>
-              <span style={{ fontSize: 13.5, color: "var(--fg-3)" }}>Vai por marca e forma de pagamento, sem a taxa de serviço. Depois não dá para reabrir.</span>
-              <button type="button" className="btn" data-variant="primary" disabled={d.open.length > 0 || count == null} onClick={() => setClosing(true)} style={{ height: 52, justifyContent: "center", fontSize: 15.5, borderRadius: 12 }}>Fechar caixa</button>
+              <span style={strong}>{d.isAdmin ? "Lance no Faturamento" : "Envie para conferência"}</span>
+              <span style={{ fontSize: 13.5, color: "var(--fg-3)" }}>{d.isAdmin ? "Vai por marca e forma de pagamento, sem a taxa de serviço. O resultado aparece em Caixas anteriores." : "O administrador confere o resultado."} Depois não dá para mudar nem reabrir.</span>
+              <button type="button" className="btn" data-variant="primary" disabled={d.open.length > 0 || count == null || wrong} onClick={() => setClosing(true)} style={{ height: 52, justifyContent: "center", fontSize: 15.5, borderRadius: 12 }}>Fechar caixa</button>
             </>)}
           </ol>
         </section>
@@ -1707,20 +1759,19 @@ function PdvCash({ d, mobile, onOpen }) {
 
       {move && (
         <PdvForm mobile={mobile} title={move === "supply" ? "Suprimento" : "Sangria"} subtitle={move === "supply" ? "Dinheiro colocado na gaveta." : "Dinheiro retirado da gaveta."} label="Registrar"
-          disabled={!amount} onClose={() => setMove(null)} onSubmit={() => d.run("cash_move", { kind: move, amount, notes }, "Movimento registrado")}>
+          disabled={!amount || !notes.trim()} onClose={() => setMove(null)} onSubmit={() => d.run("cash_move", { kind: move, amount, notes }, "Movimento registrado")}>
           <FormRow label="Valor (R$)"><input className="input tnum" autoFocus inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0,00" style={{ height: 48, fontSize: 18 }} /></FormRow>
-          <FormRow label="Motivo"><input className="input" maxLength={200} value={notes} onChange={(e) => setNotes(e.target.value)} style={{ height: 44 }} /></FormRow>
+          <FormRow label="Motivo"><input className="input" maxLength={200} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={move === "supply" ? "Ex.: troco" : "Ex.: levado para o cofre"} style={{ height: 44 }} /></FormRow>
         </PdvForm>
       )}
       {closing && (
-        <PdvForm mobile={mobile} title="Fechar o caixa?" subtitle="Não dá para reabrir." label="Fechar caixa e lançar no Faturamento" onClose={() => setClosing(false)}
-          onSubmit={async () => { const ok = await d.run("close_cash", { counted: count }, "Caixa fechado e lançado no Faturamento"); if (ok) loadHistory(); return ok; }}>
-          <PdvLine label="Dinheiro esperado" value={_pdvBRL(expected)} />
+        <PdvForm mobile={mobile} title="Fechar o caixa?" subtitle="Confira a contagem. Depois não dá para mudar nem reabrir." label={d.isAdmin ? "Fechar caixa e lançar no Faturamento" : "Fechar e enviar"} onClose={() => setClosing(false)}
+          onSubmit={async () => { const ok = await d.run("close_cash", { counted: count, counts: Object.fromEntries(others.map((m) => [m.slug, money(m)])) }, d.isAdmin ? "Caixa fechado e lançado no Faturamento" : "Caixa fechado e enviado para conferência"); if (ok) loadHistory(); return ok; }}>
           <PdvLine label="Dinheiro contado" value={_pdvBRL(count)} strong />
-          {diff !== 0 && <PdvLine label={diff < 0 ? "Falta" : "Sobra"} value={_pdvBRL(Math.abs(diff))} strong />}
-          <div style={{ fontSize: 13.5, color: "var(--fg-2)" }}>
+          {others.map((m) => <PdvLine key={m.id} label={m.label} value={_pdvBRL(money(m))} strong />)}
+          {d.isAdmin && <div style={{ fontSize: 13.5, color: "var(--fg-2)" }}>
             Vai para o Faturamento de {d.cash.business_date.split("-").reverse().join("/")}, por marca e forma de pagamento: {_pdvBRL(sum(d.closed, "subtotal") - sum(d.closed, "discount"))}. A taxa de serviço ({_pdvBRL(sum(d.closed, "service"))}) não entra. Não lance essas vendas de novo à mão.
-          </div>
+          </div>}
         </PdvForm>
       )}
     </div>

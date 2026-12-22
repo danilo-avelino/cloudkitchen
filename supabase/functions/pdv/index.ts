@@ -137,7 +137,12 @@ async function cashier(action: string, b: Body, tenant: string, actor: string) {
     case "cash_move":
       return rpc("pdv_cash_move", { p_tenant: tenant, p_actor: actor, p_kind: b.kind === "supply" ? "supply" : "withdrawal", p_amount: num(b.amount), p_notes: text(b.notes) });
     case "close_cash":
-      return rpc("pdv_close_cash", { p_tenant: tenant, p_actor: actor, p_counted: num(b.counted) });
+      // Caixa cego: o resultado não volta para quem fechou (administrador vê em cash_report).
+      await rpc("pdv_close_cash", { p_tenant: tenant, p_actor: actor, p_counted: num(b.counted), p_counts: b.counts && typeof b.counts === "object" ? b.counts : null });
+      return { ok: true };
+    case "cash_report":
+      await requireAdmin(tenant, actor);
+      return rpc("pdv_cash_report", { p_tenant: tenant, p_session: uuid(b.session, "Caixa inválido") });
     case "priority":
       return rpc("pdv_order_priority", { p_tenant: tenant, p_order: uuid(b.order, "Pedido inválido"), p_key: null, p_on: b.on === true });
     case "kds_slots":
@@ -153,7 +158,7 @@ async function cashier(action: string, b: Body, tenant: string, actor: string) {
       return rpc("pdv_pay", { p_tenant: tenant, p_actor: actor, p_tab: tab, p_method: uuid(b.method, "Escolha a forma de pagamento"), p_amount: num(b.amount), p_key: uuid(b.key, "Pagamento inválido") });
     }
     case "void_payment":
-      return rpc("pdv_void_payment", { p_tenant: tenant, p_actor: actor, p_payment: uuid(b.payment, "Pagamento inválido") });
+      return rpc("pdv_void_payment", { p_tenant: tenant, p_actor: actor, p_payment: uuid(b.payment, "Pagamento inválido"), p_reason: text(b.reason) });
     case "close_tab": {
       const tab = uuid(b.tab, "Conta inválida");
       const { count } = await admin.from("pdv_payments").select("id", { count: "exact", head: true })
