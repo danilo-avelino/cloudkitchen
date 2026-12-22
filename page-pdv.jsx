@@ -1998,13 +1998,19 @@ function PdvRouteForm({ d, category, mobile, onClose }) {
       {row("kds", "Tela da cozinha", "Entra na fila e no preparo.")}
       {row("print", "Imprimir", "Sai um cupom com os itens.")}
       {r.print && (
-        <FormRow label="Impressora" hint={printers.length ? "Impressoras do computador onde o programa do Windows está aberto." : "A lista aparece quando o programa do Windows estiver aberto no computador das impressoras."}>
+        <FormRow label="Impressora" hint={printers.length ? "Impressoras do computador onde o programa do Windows está aberto." : "Nenhuma impressora recebida ainda."}>
           <select className="input" value={r.printer || ""} onChange={(e) => setR({ ...r, printer: e.target.value || null })} style={{ height: 48, fontSize: 16 }}>
             <option value="">Impressora padrão do programa</option>
             {missing && <option value={r.printer}>{r.printer} (não encontrada)</option>}
             {printers.map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
         </FormRow>
+      )}
+      {r.print && !printers.length && (
+        <div style={{ display: "grid", gap: 10, padding: 14, borderRadius: 14, border: "1px solid var(--line-strong)", fontSize: 14, lineHeight: 1.45, color: "var(--fg-2)" }}>
+          <span><b style={{ color: "var(--fg-0)" }}>Para escolher outra impressora:</b> baixe o programa do Windows no computador ligado às impressoras, abra o arquivo e entre com seu login. Se já usa o programa, baixe de novo: a versão antiga não envia a lista. Os nomes aparecem aqui em uns 2 minutos; depois, recarregue a página.</span>
+          {!mobile && <CkBusyButton style={{ height: 44, justifySelf: "start", fontWeight: 600 }} onClick={pdvDownloadPrintBat}><PdvIc d="download" size={16} w={2} /> Baixar para Windows</CkBusyButton>}
+        </div>
       )}
       <div style={{ fontSize: 14, color: r.kds || r.print ? "var(--fg-3)" : "var(--warn)" }}>{r.kds || r.print ? "Vale para os próximos pedidos." : "O item só entra na conta. Ninguém recebe aviso para preparar ou servir."}</div>
     </PdvForm>
@@ -2351,14 +2357,28 @@ function PdvSetup({ d, mobile }) {
       <PendingFeature variant="block" label="Nota fiscal (NFC-e), maquininha e Pix integrados" hint="Por enquanto o PDV só registra a forma de pagamento. A nota continua no emissor atual." />
     </section>
   );
+  const cats = pdvCategories(d.items);
+  const routes = cats.length > 0 && (
+    <section style={{ ...card, fontSize: 14 }}>
+      <PdvH2>Destino dos pedidos</PdvH2>
+      <div style={{ margin: "4px 0 10px", color: "var(--fg-3)" }}>Por categoria do cardápio: tela da cozinha, impressora ou os dois.</div>
+      {cats.map((c) => (
+        <div key={c.name} style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 0", borderTop: "1px solid var(--line-soft)" }}>
+          <span style={{ flex: 1, minWidth: 0, lineHeight: 1.35, overflowWrap: "anywhere" }}><b style={{ display: "block", fontWeight: 600, color: "var(--fg-0)" }}>{c.name}</b><span style={{ fontSize: 13, color: "var(--fg-3)" }}>{_pdvRouteText(pdvRoute(s.routes, c.name))}</span></span>
+          <button type="button" className="btn" style={h} aria-label={`Alterar destino de ${c.name}`} onClick={() => open({ route: c.name })}>Alterar</button>
+        </div>
+      ))}
+    </section>
+  );
   const brand = <PdvBrandCard key={[s.operation_id, s.button_color, s.logo_path].join()} d={d} style={card} />;
   const col = { display: "grid", gap: 18, minWidth: 0 };
 
   return (
     <div>
-      {mobile ? <div style={{ display: "grid", gap: 14 }}>{brand}{tables}{waiters}{printing}{settings}</div>
-        : <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(420px, 100%), 1fr))", gap: 18, alignItems: "start" }}><div style={col}>{tables}{printing}{settings}</div><div style={col}>{brand}{waiters}</div></div>}
+      {mobile ? <div style={{ display: "grid", gap: 14 }}>{brand}{tables}{waiters}{routes}{printing}{settings}</div>
+        : <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(420px, 100%), 1fr))", gap: 18, alignItems: "start" }}><div style={col}>{tables}{printing}{settings}</div><div style={col}>{brand}{waiters}{routes}</div></div>}
 
+      {dialog?.route && <PdvRouteForm d={d} category={dialog.route} mobile={mobile} onClose={close} />}
       {dialog?.tables && (
         <PdvForm mobile={mobile} title="Adicionar mesas" label="Adicionar" onClose={close} onSubmit={addTables}
           disabled={!f.prefix.trim() || !(parseInt(f.from, 10) >= 0) || !(parseInt(f.count, 10) >= 1 && parseInt(f.count, 10) <= 100)}>
