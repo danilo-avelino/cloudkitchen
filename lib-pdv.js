@@ -153,3 +153,13 @@ export function pdvInk(hex) {
   const [r, g, b] = [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? "#1d1d1b" : "#ffffff";
 }
+
+// Tempos médios da cozinha, em minutos: preparo (começou a fazer até ficar pronto) e espera (pediu até
+// ficar pronto). Só conta pedido que ficou pronto. null = ainda não há pedido para medir.
+export function pdvTimes(orders) {
+  const avg = (from) => {
+    const list = orders.filter((o) => o.ready_at && o[from] && o.status !== "cancelled").map((o) => new Date(o.ready_at) - new Date(o[from]));
+    return list.length ? Math.round(list.reduce((s, ms) => s + ms, 0) / list.length / 60000) : null;
+  };
+  return { prep: avg("started_at"), wait: avg("created_at") };
+}

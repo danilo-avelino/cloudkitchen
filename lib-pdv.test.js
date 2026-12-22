@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces } from "./lib-pdv.js";
+import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -121,4 +121,11 @@ test("ticket médio por pessoa", () => {
 test("cor do texto sobre a cor da marca", () => {
   for (const dark of ["#1d1d1b", "#c8092f", "#0018cc"]) assert.equal(pdvInk(dark), "#ffffff");
   for (const light of ["#ffffff", "#e0e26e", "#e68a0a"]) assert.equal(pdvInk(light), "#1d1d1b");
+});
+
+test("tempos médios de preparo e de espera", () => {
+  const o = (created, started, ready, status = "delivered") => { const at = (m) => (m == null ? null : new Date(Date.UTC(2026, 0, 1, 12, m)).toISOString()); return { status, created_at: at(created), started_at: at(started), ready_at: at(ready) }; };
+  assert.deepEqual(pdvTimes([o(0, 5, 15), o(0, 0, 20, "ready")]), { prep: 15, wait: 18 });
+  assert.deepEqual(pdvTimes([o(0, 5, 15), o(0, 1, null, "preparing"), o(0, 0, 50, "cancelled")]), { prep: 10, wait: 15 });
+  assert.deepEqual(pdvTimes([]), { prep: null, wait: null });
 });

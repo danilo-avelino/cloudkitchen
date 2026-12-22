@@ -10,7 +10,7 @@
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes } from "./lib-pdv.js";
 import { PDV_LOGOS } from "./lib-pdv-logos.js";
 
 const PDV_POLL_MS = 5000;
@@ -60,6 +60,7 @@ function usePdvData() {
   const [cat, setCat] = useState(null);
   const [live, setLive] = useState({ cash: null, tabs: [], orders: [], moves: [], calls: [], loading: true });
   const [stale, setStale] = useState(false); // última atualização falhou
+  const [past, setPast] = useState(null); // pedidos prontos dos outros caixas; null = não carregou
   const seq = useRef(0);
 
   const reloadCatalog = async (t = tid) => {
@@ -100,6 +101,15 @@ function usePdvData() {
     document.addEventListener("visibilitychange", onShow);
     return () => { clearInterval(id); document.removeEventListener("visibilitychange", onShow); };
   }, [ready, tid]);
+
+  const cashId = live.cash?.id;
+  useEffect(() => {
+    if (!ready || !cashId || PDV_AUTO_PRINT) return;
+    let cancelled = false;
+    setPast(null);
+    dbPdvPastTimes(tid, cashId).then(({ data }) => { if (!cancelled) setPast(data); });
+    return () => { cancelled = true; };
+  }, [ready, tid, cashId]);
 
   // Ação do caixa. Devolve os dados ou null (o erro já aparece no toast).
   const run = async (action, payload, okMsg) => {
@@ -143,6 +153,8 @@ function usePdvData() {
     };
   }, [live, cat]);
 
+  const times = useMemo(() => ({ today: pdvTimes(live.orders), all: pdvTimes(past ? [...past, ...live.orders] : []) }), [live, past]);
+
   usePdvAutoPrint(tid, live);
   useEffect(() => {
     if (!PDV_AUTO_PRINT || loading) return;
@@ -152,7 +164,7 @@ function usePdvData() {
     return () => { clearTimeout(id); document.title = "PDV-SEM-LOGIN"; };
   }, [loading, ready, stale, live.loading]);
 
-  return { loading, ready, tid, isAdmin, stale, ...(cat || {}), cash: live.cash, moves: live.moves, ...view, run, save, reload, reloadCatalog };
+  return { loading, ready, tid, isAdmin, stale, ...(cat || {}), cash: live.cash, moves: live.moves, times, ...view, run, save, reload, reloadCatalog };
 }
 
 // Programa do Windows: quando sai versão nova no site, a janela recarrega sozinha, com o PDV parado.
@@ -468,7 +480,7 @@ function PdvEmpty({ title, children }) {
   );
 }
 
-// Mesma foto de capa do salão: o primeiro prato em destaque.
+// Foto de capa: o primeiro prato em destaque.
 const _pdvCover = (d) => d.items.find((i) => i.featured && i.photo_path) || d.items.find((i) => i.photo_path);
 
 // Momento calmo: foto grande e recado sobre o vermelho da marca. fill = ocupa toda a área.
@@ -667,10 +679,9 @@ function PdvFloor({ d, mobile, selected, onOpen, panel }) {
   const spots = [...d.tables.map((t) => ({ id: t.id, label: t.label, tab: t.tab, table: t, st: _pdvTableState(t.tab, t.call_at, places) })), ...d.loose.map((t) => ({ id: t.id, label: t.label, tab: t, round: true, st: _pdvTableState(t, null, places) }))];
   const hot = spots.filter((x) => x.st.hot).sort((a, b) => PDV_HOT.indexOf(a.st.key) - PDV_HOT.indexOf(b.st.key) || (a.st.since || "").localeCompare(b.st.since || ""));
   const busy = d.tables.filter((t) => t.tab).length, open = busy + d.loose.length;
-  const cover = _pdvCover(d);
   const received = d.tabs.flatMap((t) => t.payments).filter((p) => !p.voided_at).reduce((s, p) => s + Number(p.amount), 0);
-  const head = open < 4 ? (open ? `${open} ${open === 1 ? "conta aberta" : "contas abertas"}` : "A casa está pronta") : `${busy} ${busy === 1 ? "mesa" : "mesas"} servindo`;
-  const sub = hot.length ? `${hot.length} esperando por você` : open ? "Tudo em dia no salão" : "Toque em uma mesa para receber os primeiros clientes.";
+  const head = open ? `${open} ${open === 1 ? "conta aberta" : "contas abertas"}` : "Nenhuma conta aberta";
+  const sub = hot.length ? `${hot.length} esperando por você` : open ? "Tudo em dia no salão" : "Toque em uma mesa para abrir.";
   const newTab = () => { setName(""); setLoose(true); };
 
   const title = <div style={{ padding: mobile ? "18px 20px 14px" : "24px 26px 16px" }}><h2 style={{ margin: 0, fontSize: mobile ? 30 : "clamp(27px, 1.8vw, 34px)", fontWeight: 800, letterSpacing: "-0.045em", lineHeight: 1.05 }}>{head}</h2><p style={{ margin: "5px 0 0", fontSize: 16, color: W.dim }}>{sub}</p></div>;
@@ -685,12 +696,28 @@ function PdvFloor({ d, mobile, selected, onOpen, panel }) {
         : <button type="button" className="btn" style={_pdvDark} onClick={() => onOpen(x.tab.id, x.st.key === "bill")}>{x.st.key === "bill" ? "Receber" : "Ver"}</button>}
     </div>
   ));
-  const welcome = open < 4 && cover && (
-    <div style={{ display: mobile ? "flex" : "block", borderRadius: 24, overflow: "hidden", background: "#dd0c15", color: "#fff", flex: "none" }}>
-      <PdvImg path={cover.photo_path} name={cover.name} style={mobile ? { width: 138, height: 112 } : { width: "100%", height: "clamp(120px, 24vh, 230px)" }} />
-      <div style={{ padding: mobile ? "0 16px" : "16px 20px 20px", alignSelf: "center", fontSize: 15, lineHeight: 1.35 }}><b className="tnum" style={{ display: "block", fontSize: 21, fontWeight: 800, letterSpacing: "-0.03em" }}>{d.tables.length - busy} mesas livres</b>As luzes acendem conforme o salão enche.</div>
+  const counts = (
+    <div className="tnum" style={{ flex: "none", display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+      {[["Livres", d.tables.length - busy], ["Ocupadas", busy], ["Comandas", d.loose.length]].map(([l, v]) => <div key={l} style={{ padding: "10px 13px", borderRadius: 16, background: W.box }}><b style={{ display: "block", fontSize: 24, fontWeight: 800, letterSpacing: "-0.04em", lineHeight: 1.1 }}>{v}</b><span style={{ fontSize: 13.5, color: W.dim }}>{l}</span></div>)}
     </div>
   );
+  const minutes = (m) => (m == null ? "–" : m < 100 ? `${m} min` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`);
+  const times = (
+    <div className="tnum" style={{ flex: "none", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+      {[["prep", "Preparo hoje", "Do início do preparo até ficar pronto"], ["wait", "Espera hoje", "Do pedido feito até ficar pronto"]].map(([k, l, hint]) => (
+        <div key={k} title={`${hint}. Geral: média dos últimos 30 dias.`} style={{ padding: "10px 13px", borderRadius: 16, background: W.box }}>
+          <span style={{ display: "block", fontSize: 13.5, color: W.dim }}>{l}</span><b style={{ display: "block", fontSize: 24, fontWeight: 800, letterSpacing: "-0.04em", lineHeight: 1.2 }}>{minutes(d.times.today[k])}</b><span style={{ fontSize: 13.5, color: W.dim }}>Geral: {minutes(d.times.all[k])}</span>
+        </div>
+      ))}
+    </div>
+  );
+  // Contas abertas, da mais antiga para a mais nova; as que pedem atenção já estão nos avisos acima.
+  const accounts = spots.filter((x) => x.tab && !x.st.hot).sort((a, b) => a.tab.opened_at.localeCompare(b.tab.opened_at)).map((x) => (
+    <button key={x.id} type="button" className="tnum" onClick={() => onOpen(x.tab.id)} style={{ flex: "none", display: "flex", alignItems: "center", gap: 12, minHeight: 58, padding: "8px 14px", border: 0, borderRadius: 16, background: W.box, color: W.ink, fontFamily: "inherit", textAlign: "left", lineHeight: 1.3, cursor: "pointer" }}>
+      <span style={{ flex: 1, minWidth: 0 }}><b style={{ display: "block", fontSize: 16.5, fontWeight: 700, letterSpacing: "-0.02em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{x.label}</b><span style={{ fontSize: 13.5, color: W.dim }}>{_pdvAgo(x.tab.opened_at)} · {x.st.name || (x.tab.orders.length ? "Servida" : "Sem pedido")}</span></span>
+      <b style={{ fontSize: 16.5, fontWeight: 700, letterSpacing: "-0.02em", whiteSpace: "nowrap" }}>{_pdvBRL(x.tab.due)}</b>
+    </button>
+  ));
   // Esteira da cozinha: quem está em produção (cheio) e a fila (contorno), na ordem.
   const belts = sectors.map((s) => {
     const list = d.kitchen.filter((o) => o.sector === s && places[o.id]).sort((a, b) => places[a.id] - places[b.id]);
@@ -741,7 +768,7 @@ function PdvFloor({ d, mobile, selected, onOpen, panel }) {
   if (mobile) return (
     <div style={{ minHeight: "100%", display: "flex", flexDirection: "column", background: W.floor, color: W.ink }}>
       {title}
-      <div style={{ display: "grid", gap: 8, padding: "0 16px 18px" }}>{alerts}{welcome}<button type="button" className="btn" onClick={newTab} style={gold}><PdvIc d="plus" size={16} w={2.4} /> Nova comanda no balcão</button></div>
+      <div style={{ display: "grid", gap: 8, padding: "0 16px 18px" }}>{counts}{times}{alerts}<button type="button" className="btn" onClick={newTab} style={gold}><PdvIc d="plus" size={16} w={2.4} /> Nova comanda no balcão</button></div>
       {belts}
       <div style={{ ...stage, flex: 1, padding: "6px 14px 26px" }}>{noTables}{grid}</div>
       {dialogs}
@@ -753,7 +780,7 @@ function PdvFloor({ d, mobile, selected, onOpen, panel }) {
       {!panel && (
         <aside aria-label="Agora" style={{ flex: "none", width: "clamp(336px, 21vw, 400px)", display: "flex", flexDirection: "column", minHeight: 0, background: W.bar, borderLeft: `1px solid ${W.line}` }}>
           {title}
-          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 18px", display: "flex", flexDirection: "column", gap: 10 }}>{alerts}{welcome}</div>
+          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 18px", display: "flex", flexDirection: "column", gap: 10 }}>{counts}{times}{alerts}{accounts}</div>
           {belts}
           <div className="tnum" style={{ margin: "14px 18px 18px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             {[d.isAdmin && ["Recebido", received], ["Nas mesas", d.open.reduce((s, t) => s + t.due, 0)]].filter(Boolean).map(([l, v]) => <div key={l} className="pdv-tall" style={{ gridColumn: d.isAdmin ? undefined : "1 / -1", minWidth: 0, padding: "13px 14px", borderRadius: 18, background: W.box }}><span style={{ fontSize: 13.5, color: W.dim }}>{l}</span><b style={{ display: "block", fontSize: 20, fontWeight: 700, letterSpacing: "-0.035em", whiteSpace: "nowrap" }}>{_pdvBRL(v)}</b></div>)}

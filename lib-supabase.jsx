@@ -3866,6 +3866,20 @@ async function dbPdvLive(tenantId) {
   }
 }
 
+// Horários dos pedidos prontos dos outros caixas, últimos 30 dias (média geral de preparo e espera).
+async function dbPdvPastTimes(tenantId, sessionId) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const PAGE = 1000, out = [], since = new Date(Date.now() - 30 * 86400000).toISOString();
+  for (let off = 0; ; off += PAGE) {
+    const { data, error } = await _client.from("pdv_orders").select("status, created_at, started_at, ready_at")
+      .eq("tenant_id", tenantId).neq("session_id", sessionId).gte("created_at", since).not("ready_at", "is", null)
+      .order("created_at").order("id").range(off, off + PAGE - 1);
+    if (error) return { data: null, error };
+    out.push(...data);
+    if (data.length < PAGE) return { data: out, error: null };
+  }
+}
+
 async function dbPdvClosedSessions(tenantId) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   return _client.from("pdv_cash_sessions").select("id, business_date, opened_at, closed_at, expected_cash, counted_cash, summary")
@@ -5253,7 +5267,7 @@ Object.assign(window, {
   dbCrmGetOrCreateDefaultPipeline, dbCrmListDeals, dbCrmInsertDeal, dbCrmUpdateDeal, dbCrmDeleteDeal,
   dbCrmWhatsappStatus,
   dbLoyaltyLoad, dbLoyaltyCall, dbLoyaltySetTagActive, dbLoyaltyDeleteCustomer,
-  dbPdvCatalog, dbPdvLive, dbPdvClosedSessions, dbPdvCall, dbPdvSave, dbPdvSaveSettings, dbPdvUploadPhoto,
+  dbPdvCatalog, dbPdvLive, dbPdvPastTimes, dbPdvClosedSessions, dbPdvCall, dbPdvSave, dbPdvSaveSettings, dbPdvUploadPhoto,
   dbStaffList, dbStaffInsert, dbStaffUpdate, dbStaffDelete,
   dbStaffListDays, dbStaffSetDay,
   dbStaffListSectors, dbStaffInsertSector, dbStaffUpdateSector, dbStaffDeleteSector,
