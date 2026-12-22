@@ -110,9 +110,15 @@ export function pdvCategories(items) {
   return [...byName.values()];
 }
 
-// Pedidos que ainda precisam sair na impressora (mais antigo primeiro).
+// Destino de uma categoria (mesma regra de app.pdv_route). Sem registro: tela da cozinha + impressora padrão.
+export function pdvRoute(routes, category) {
+  const r = routes?.[category] || {};
+  return { kds: r.kds !== false, print: r.print !== false, printer: (r.print !== false && r.printer) || null };
+}
+
+// Pedidos que ainda precisam sair na impressora (mais antigo primeiro). Fora da tela da cozinha, o pedido já nasce entregue.
 export function pdvToPrint(orders, printed) {
-  return orders.filter((o) => (o.status === "new" || o.status === "preparing") && !printed.has(o.id) && o.items.some((i) => !i.cancelled_at));
+  return orders.filter((o) => o.print !== false && (o.status === "new" || o.status === "preparing" || (o.kds === false && o.status === "delivered")) && !printed.has(o.id) && o.items.some((i) => !i.cancelled_at));
 }
 
 // Fila da cozinha: a prioridade mais recente vem primeiro, depois a ordem de chegada (mesma regra de app.pdv_kds_fill).

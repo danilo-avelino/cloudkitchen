@@ -85,7 +85,7 @@
     return d;
   }
 
-  var STATUS = { new: "Recebido", preparing: "Em preparo", ready: "Pronto", delivered: "Entregue", cancelled: "Cancelado" };
+  var STATUS = { new: "Recebido", preparing: "Em preparo", ready: "Pronto", delivered: "Entregue", sent: "Enviado", cancelled: "Cancelado" };
 
   // steps: linha do tempo para o cliente; sem ela, só o selo da situação.
   function orderCard(o, extra, steps) {

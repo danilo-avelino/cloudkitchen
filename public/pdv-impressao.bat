@@ -118,7 +118,8 @@ function Get-ChromePid {
 function Get-Windows { $p = Get-ChromePid; if ($p) { @([PdvWin]::Of($p)) } else { @() } }
 function Start-Chrome($address, $style) {
   Start-Process $exe -WindowStyle $style -ArgumentList @("--user-data-dir=`"$dir`"", '--kiosk-printing', "--app=$address", '--no-first-run', '--no-default-browser-check',
-    '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding')
+    '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
+    '--disable-features=LocalNetworkAccessChecks') # deixa a página falar com o Receive-Page
 }
 function Stop-Chrome {
   foreach ($h in Get-Windows) { [void][PdvWin]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
@@ -195,7 +196,7 @@ function Show-Setup {
   $names = @(Get-CimInstance Win32_Printer | Sort-Object Name | ForEach-Object { $_.Name })
   if (-not $names.Count) { Show-Error 'Nenhuma impressora instalada no Windows.'; return $false }
   $f = New-Object Windows.Forms.Form -Property @{ Text = $appName; ClientSize = '380,290'; FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false; Icon = (New-Object Drawing.Icon $ico); StartPosition = 'CenterScreen'; TopMost = $true; Font = New-Object Drawing.Font('Segoe UI', 9.5) }
-  $l = New-Object Windows.Forms.Label -Property @{ Text = 'Impressora térmica dos pedidos:'; Location = '16,14'; AutoSize = $true }
+  $l = New-Object Windows.Forms.Label -Property @{ Text = 'Impressora padrão dos pedidos:'; Location = '16,14'; AutoSize = $true }
   $b = New-Object Windows.Forms.ListBox -Property @{ Location = '16,40'; Size = '348,150'; IntegralHeight = $false }
   [void]$b.Items.AddRange($names); $b.SelectedItem = $script:printer
   $c = New-Object Windows.Forms.CheckBox -Property @{ Text = 'Abrir sozinho sempre que o Windows ligar'; Location = '16,200'; AutoSize = $true; Checked = ((Test-Path $link) -or -not $script:printer) }
@@ -218,6 +219,73 @@ function Show-Setup {
   return $true
 }
 if (-not $script:printer -and -not (Show-Setup)) { return }
+
+# ---- Impressora por categoria: a página manda o cupom em linhas e o programa imprime na impressora pedida ----
+$site = ([Uri]$url).GetLeftPart('Authority')
+$script:server = $null; $script:ctx = $null
+try {
+  $script:server = New-Object Net.HttpListener; $script:server.Prefixes.Add('http://localhost:47813/'); $script:server.Start()
+  $script:ctx = $script:server.GetContextAsync()
+} catch { $script:server = $null } # sem isto, tudo sai na impressora padrão
+function Print-Ticket($name, $lines, $file) {
+  $doc = New-Object Drawing.Printing.PrintDocument
+  $doc.PrinterSettings.PrinterName = $name
+  if (-not $doc.PrinterSettings.IsValid) { throw 'Impressora não encontrada' }
+  if ($file) { $doc.PrinterSettings.PrintToFile = $true; $doc.PrinterSettings.PrintFileName = $file }
+  $doc.DocumentName = 'PDV'
+  $doc.PrintController = New-Object Drawing.Printing.StandardPrintController # sem janela de progresso
+  $doc.OriginAtMargins = $false
+  $fonts = @(11, 13, 14 | ForEach-Object { New-Object Drawing.Font('Courier New', $_, [Drawing.FontStyle]::Bold) })
+  $mid = New-Object Drawing.StringFormat -Property @{ Alignment = 'Center' }; $left = New-Object Drawing.StringFormat
+  # Medidas em centésimos de polegada: 80 mm = 315. O papel da térmica fica do tamanho do cupom.
+  $page = $doc.DefaultPageSettings
+  $width = [int][Math]::Min(283, $page.PrintableArea.Width - 8)
+  $measure = $doc.PrinterSettings.CreateMeasurementGraphics(); $measure.PageUnit = 'Display'
+  $rows = foreach ($l in $lines) {
+    $x = if ($l.n) { 12 } else { 0 }
+    $h = if ($l.hr) { 12 } else { [Math]::Ceiling($measure.MeasureString([string]$l.t, $fonts[[int]$l.s], ($width - $x)).Height) + 1 }
+    [pscustomobject]@{ L = $l; X = $x; H = $h }
+  }
+  $measure.Dispose()
+  if ($page.PaperSize.Width -le 354) {
+    $doc.DefaultPageSettings.PaperSize = New-Object Drawing.Printing.PaperSize('PDV', $page.PaperSize.Width, [int](($rows | Measure-Object H -Sum).Sum + 60))
+  }
+  $state = @{ At = 0 }
+  $doc.add_PrintPage({
+    param($s, $e)
+    $area = $e.PageSettings.PrintableArea; $y = 8; $bottom = $area.Height - 8
+    while ($state.At -lt $rows.Count) {
+      $r = $rows[$state.At]
+      if ($y + $r.H -gt $bottom -and $y -gt 8) { $e.HasMorePages = $true; return }
+      if ($r.L.hr) { $pen = New-Object Drawing.Pen([Drawing.Color]::Black, 1); $pen.DashStyle = 'Dash'; $e.Graphics.DrawLine($pen, 4, $y + 6, 4 + $width, $y + 6); $pen.Dispose() }
+      else { $e.Graphics.DrawString([string]$r.L.t, $fonts[[int]$r.L.s], [Drawing.Brushes]::Black, (New-Object Drawing.RectangleF((4 + $r.X), $y, ($width - $r.X), $r.H)), $(if ($r.L.c) { $mid } else { $left })) }
+      $y += $r.H; $state.At++
+    }
+    $e.HasMorePages = $false
+  }.GetNewClosure())
+  try { $doc.Print() } finally { $doc.Dispose(); $fonts | ForEach-Object { $_.Dispose() } }
+}
+function Receive-Page {
+  for ($i = 0; $i -lt 20 -and $script:ctx -and $script:ctx.IsCompleted; $i++) {
+    $c = $script:ctx.Result; $script:ctx = $script:server.GetContextAsync()
+    $answer = @{ ok = $false }; $c.Response.StatusCode = 200
+    try {
+      if ($c.Request.Headers['Origin'] -ne $site) { $c.Response.StatusCode = 403 } # só o site do PDV imprime
+      else {
+        $c.Response.AddHeader('Access-Control-Allow-Origin', $site); $c.Response.AddHeader('Access-Control-Allow-Private-Network', 'true')
+        if ($c.Request.RawUrl -eq '/impressoras') { $answer = @{ ok = $true; printers = @(Get-CimInstance Win32_Printer | Sort-Object Name | ForEach-Object { $_.Name }) } }
+        elseif ($c.Request.RawUrl -eq '/imprimir' -and $c.Request.HttpMethod -eq 'POST') {
+          $job = (New-Object IO.StreamReader($c.Request.InputStream, [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json
+          Print-Ticket ([string]$job.printer) @($job.lines); $answer.ok = $true
+        }
+      }
+    } catch { $answer = @{ ok = $false; error = "$_" } }
+    try {
+      $bytes = [Text.Encoding]::UTF8.GetBytes(($answer | ConvertTo-Json -Compress)); $c.Response.ContentType = 'application/json; charset=utf-8'
+      $c.Response.OutputStream.Write($bytes, 0, $bytes.Length); $c.Response.Close()
+    } catch { } # a página desistiu de esperar
+  }
+}
 
 # ---- Bandeja ----
 function New-TrayIcon($stopped) {
@@ -249,6 +317,7 @@ $timer.Add_Tick({
   try {
     if ($evQuit.WaitOne(0)) { [Windows.Forms.Application]::Exit(); return }
     if ($evOpen.WaitOne(0)) { Open-Pdv }
+    Receive-Page
     # Botão Minimizar do PDV (em tela cheia não há moldura): a página pede pelo título.
     foreach ($h in Get-Windows) { if ([PdvWin]::Title($h) -like '*PDV-MINIMIZAR*' -and -not [PdvWin]::IsIconic($h)) { [void][PdvWin]::ShowWindow($h, 6) } }
     $now = Get-Date
@@ -287,6 +356,7 @@ try {
 } finally {
   $timer.Dispose(); $tray.Visible = $false; $tray.Dispose()
   Stop-Chrome
+  if ($script:server) { $script:server.Close() }
   $mutex.ReleaseMutex()
 }
 #FIM

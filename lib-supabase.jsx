@@ -3820,7 +3820,7 @@ async function dbPdvCatalog(tenantId) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   const q = (table, cols) => _client.from(table).select(cols).eq("tenant_id", tenantId);
   const [settings, items, tables, waiters, methods, ops] = await Promise.all([
-    q("pdv_settings", "tenant_id, title, service_pct, qr_ordering, waiter_link, operation_id, button_color, logo_path, qr_dark, kds_slots").maybeSingle(),
+    q("pdv_settings", "tenant_id, title, service_pct, qr_ordering, waiter_link, operation_id, button_color, logo_path, qr_dark, kds_slots, routes, printers").maybeSingle(),
     q("pdv_items", "id, operation_id, category, name, description, price, sector, photo_path, sort_order, available, options, featured").is("archived_at", null).order("sort_order").order("name"),
     q("pdv_tables", "id, label, sort_order, token, call_at").eq("active", true).order("sort_order").order("label"),
     q("pdv_waiters", "id, name, active").order("name"),
@@ -3856,7 +3856,7 @@ async function dbPdvLive(tenantId) {
         .select("id, table_id, label, status, people, service_pct, discount, bill_requested_at, opened_by_name, opened_at, closed_at, payments:pdv_payments(id, payment_method_id, amount, created_at, voided_at)")
         .eq("session_id", cash.id).order("opened_at").order("id")),
       all(() => _client.from("pdv_orders")
-        .select("id, tab_id, number, sector, origin, by_name, status, created_at, priority_at, started_at, ready_at, items:pdv_order_items(id, item_id, operation_id, name, price, qty, line_total, notes, options, cancelled_at, cancel_reason)")
+        .select("id, tab_id, number, sector, origin, by_name, status, created_at, priority_at, started_at, ready_at, kds, print, printer, items:pdv_order_items(id, item_id, operation_id, name, price, qty, line_total, notes, options, cancelled_at, cancel_reason)")
         .eq("session_id", cash.id).order("created_at").order("id")),
       _client.from("pdv_cash_movements").select("id, kind, amount, notes, created_at").eq("session_id", cash.id).order("created_at").then(must),
     ]);

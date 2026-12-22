@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes } from "./lib-pdv.js";
+import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -42,6 +42,15 @@ test("impressão automática: só pedido em aberto, ainda não impresso e com it
   const o = (id, status, cancelled) => ({ id, status, items: [{ cancelled_at: cancelled ? "x" : null }] });
   const list = [o("a", "new"), o("b", "preparing"), o("c", "ready"), o("d", "new", true), o("e", "new")];
   assert.deepEqual(pdvToPrint(list, new Set(["a"])).map((x) => x.id), ["b", "e"]);
+  const off = [{ ...o("f", "delivered"), kds: false, print: true }, { ...o("g", "delivered"), kds: false, print: false }, { ...o("h", "new"), kds: true, print: false }, { ...o("i", "delivered"), kds: true, print: true }];
+  assert.deepEqual(pdvToPrint(off, new Set()).map((x) => x.id), ["f"]); // só imprime; os outros não têm cupom a sair
+});
+
+test("destino da categoria", () => {
+  const routes = { Bebidas: { kds: false, print: true, printer: "Bar" }, Doces: { kds: true, print: false, printer: "Bar" } };
+  assert.deepEqual(pdvRoute(routes, "Bebidas"), { kds: false, print: true, printer: "Bar" });
+  assert.deepEqual(pdvRoute(routes, "Doces"), { kds: true, print: false, printer: null });
+  for (const r of [routes, {}, null]) assert.deepEqual(pdvRoute(r, "Pratos"), { kds: true, print: true, printer: null });
 });
 
 test("categorias: ordem do cardápio, contagem e foto do primeiro item com foto", () => {
