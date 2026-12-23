@@ -2611,6 +2611,11 @@ function ItemHistoryModal({ item, onClose }) {
     return "—";
   };
 
+  // Quantidade × custo unitário gravado na movimentação; sem custo registrado, "—".
+  const fmtTotal = (m) => m.unitCost > 0
+    ? (Math.abs(Number(m.delta) || 0) * m.unitCost).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
+    : "—";
+
   const summary = useMemo(() => {
     const s = { in: 0, out: 0, loss: 0, net: 0 };
     (movements || []).forEach((m) => {
@@ -2634,7 +2639,7 @@ function ItemHistoryModal({ item, onClose }) {
       title={`Histórico · ${item.name}`}
       subtitle={movements == null ? "carregando…" : `${count} ${count === 1 ? "movimentação" : "movimentações"} · ${periodLabel}`}
       onClose={onClose}
-      width={780}
+      width={860}
     >
       {/* Filtros */}
       <div style={{
@@ -2689,15 +2694,16 @@ function ItemHistoryModal({ item, onClose }) {
               <th>Quando</th>
               <th>Tipo</th>
               <th className="num">Delta</th>
+              <th className="num">Valor total</th>
               <th>Operação</th>
               <th>Ref.</th>
             </tr>
           </thead>
           <tbody>
             {movements == null ? (
-              <tr><td colSpan={5} className="dim" style={{ textAlign: "center", padding: 32 }}>Carregando movimentações…</td></tr>
+              <tr><td colSpan={6} className="dim" style={{ textAlign: "center", padding: 32 }}>Carregando movimentações…</td></tr>
             ) : count === 0 ? (
-              <tr><td colSpan={5} className="dim" style={{ textAlign: "center", padding: 32 }}>
+              <tr><td colSpan={6} className="dim" style={{ textAlign: "center", padding: 32 }}>
                 {dbStatus.isOnline ? "Nenhuma movimentação no período selecionado." : "Histórico disponível apenas com banco conectado."}
               </td></tr>
             ) : movements.map((m) => {
@@ -2709,6 +2715,7 @@ function ItemHistoryModal({ item, onClose }) {
                   <td className="num" style={{ color: isIn ? "var(--ok)" : "var(--fg-0)", whiteSpace: "nowrap" }}>
                     {isIn ? "+" : "−"}{Math.abs(Number(m.delta) || 0).toLocaleString("pt-BR", { maximumFractionDigits: 3 })} {item.unit}
                   </td>
+                  <td className="num" style={{ whiteSpace: "nowrap" }}>{fmtTotal(m)}</td>
                   <td style={{ color: "var(--fg-2)", fontSize: 11.5 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                       {m.operationName || m.operationShort}
