@@ -2466,8 +2466,10 @@ function StockItemDetailBody({ item, isFav = null, onToggleFav, onItemPatched, o
             })}
           </div>
         </div>
-    {showHistory && setShowHistory && (
-      <ItemHistoryModal item={item} onClose={() => setShowHistory(false)} />
+    {/* Portal: o transform da gaveta (fadeUp) prenderia o position: fixed do modal nela. */}
+    {showHistory && setShowHistory && ReactDOM.createPortal(
+      <ItemHistoryModal item={item} onClose={() => setShowHistory(false)} />,
+      document.body
     )}
     </>
   );
