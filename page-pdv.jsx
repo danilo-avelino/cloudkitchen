@@ -457,11 +457,11 @@ const PdvIc = ({ d, size = 18, w = 1.8 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" style={{ flex: "none", fill: "none", stroke: "currentColor", strokeWidth: w, strokeLinecap: "round", strokeLinejoin: "round" }}><path d={PDV_D[d]} /></svg>
 );
 
-// Mesma janela no desktop (Modal) e no celular (BottomSheet).
+// Mesma janela no desktop (Modal) e no celular (BottomSheet), nas cores do salão.
 function PdvDialog({ mobile, title, subtitle, onClose, footer, width, children }) {
-  return mobile
+  return <div className="pdv-dark" style={{ display: "contents" }}>{mobile
     ? <BottomSheet title={title} subtitle={subtitle} onClose={onClose} footer={footer && <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>{footer}</div>}>{children}</BottomSheet>
-    : <Modal title={title} subtitle={subtitle} onClose={onClose} width={width} footer={footer}>{children}</Modal>;
+    : <Modal title={title} subtitle={subtitle} onClose={onClose} width={width} footer={footer}>{children}</Modal>}</div>;
 }
 
 // Janela com campos e um botão que fecha quando dá certo (onSubmit devolve algo verdadeiro).
@@ -479,9 +479,9 @@ function PdvForm({ mobile, title, subtitle, onClose, label, onSubmit, disabled, 
 
 // Tela inteira por cima do sistema (lançar pedido; conta e pagamento no celular).
 // Portal: a página tem transform, que prenderia o position: fixed dentro dela.
-function PdvFull({ label, className, children }) {
+function PdvFull({ label, children }) {
   return ReactDOM.createPortal(
-    <div role="dialog" aria-modal="true" aria-label={label} className={className} style={{ position: "fixed", inset: 0, zIndex: 200, backgroundColor: "var(--bg-0)", color: "var(--fg-1)", display: "flex", flexDirection: "column", paddingTop: "env(safe-area-inset-top)", animation: "fadeUp 160ms ease both" }}>{children}</div>,
+    <div role="dialog" aria-modal="true" aria-label={label} className="pdv-dark" style={{ position: "fixed", inset: 0, zIndex: 200, backgroundColor: "var(--bg-0)", color: "var(--fg-1)", display: "flex", flexDirection: "column", paddingTop: "env(safe-area-inset-top)", animation: "fadeUp 160ms ease both" }}>{children}</div>,
     document.body);
 }
 
@@ -506,7 +506,7 @@ function PdvFrame({ mobile, title, sub, onBack, onClose, footer, children }) {
     </>
   );
   return mobile ? <PdvFull label={title}>{body}</PdvFull>
-    : <aside aria-label={title} style={{ width: 400, flex: "none", display: "flex", flexDirection: "column", minHeight: 0, background: "var(--bg-1)", borderLeft: "1px solid var(--line)" }}>{body}</aside>;
+    : <aside aria-label={title} className="pdv-dark" style={{ width: 400, flex: "none", display: "flex", flexDirection: "column", minHeight: 0, background: "var(--bg-1)", borderLeft: "1px solid var(--line)" }}>{body}</aside>;
 }
 
 function PdvEmpty({ title, children }) {
@@ -1166,11 +1166,11 @@ function PdvOptions({ item, mobile, onBack, onAdd }) {
   return (
     <div style={{ position: "absolute", inset: 0, zIndex: 2, background: "rgba(22,24,27,0.45)", display: "flex", alignItems: "center", justifyContent: "center", padding: 28 }}>
       <div role="dialog" aria-modal="true" aria-label={item.name} style={{ width: 940, maxWidth: "100%", maxHeight: "100%", display: "flex", overflow: "hidden", borderRadius: 20, background: "var(--bg-1)" }}>
-        <div style={{ flex: "0 0 36%", minWidth: 0, background: "var(--sea)", color: "#fff", overflowY: "auto" }}>
+        <div style={{ flex: "0 0 36%", minWidth: 0, background: "var(--bg-3)", color: "var(--fg-0)", overflowY: "auto" }}>
           <PdvImg path={item.photo_path} name={item.name} style={{ width: "100%", aspectRatio: "8 / 7" }} />
           <div style={{ padding: "20px 24px 24px" }}>
             <h2 style={{ margin: 0, fontSize: 25, fontWeight: 600, letterSpacing: "-0.03em", lineHeight: 1.15 }}>{item.name}</h2>
-            {item.description && <p style={{ margin: "8px 0 0", fontSize: 14.5, color: "#d5e6ec" }}>{item.description}</p>}
+            {item.description && <p style={{ margin: "8px 0 0", fontSize: 14.5, color: "var(--fg-2)" }}>{item.description}</p>}
           </div>
         </div>
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
@@ -1629,7 +1629,7 @@ function PdvKds({ d, onClose }) {
     return () => { off = true; document.removeEventListener("visibilitychange", hold); wake?.release().catch(() => {}); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
   }, []);
   return (
-    <PdvFull label="Tela da cozinha" className="pdv-dark">
+    <PdvFull label="Tela da cozinha">
       <header style={{ flex: "none", display: "flex", alignItems: "center", gap: 14, padding: "8px 14px 8px 18px", background: "var(--bg-1)", borderBottom: "1px solid var(--line)" }}>
         <h1 style={{ margin: 0, flex: 1, fontSize: 24, fontWeight: 600, letterSpacing: "-0.03em", color: "var(--fg-0)" }}>Cozinha</h1>
         {d.stale && <span role="status" style={{ fontSize: 15, fontWeight: 600, color: "var(--crit)" }}>Sem conexão: a fila pode estar desatualizada</span>}
