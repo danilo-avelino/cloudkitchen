@@ -3834,38 +3834,11 @@ async function dbPdvCatalog(tenantId) {
   return { data: { settings: settings.data, items: items.data, tables: tables.data, waiters: waiters.data, methods: methods.data, ops: ops.data }, error: null };
 }
 
-// Movimento do caixa aberto (chamado a cada poucos segundos) + chamados das mesas.
-async function dbPdvLive(tenantId) {
+// Movimento do caixa aberto (chamado a cada poucos segundos) + chamados das mesas, em uma consulta só.
+// stamp = carimbo da última resposta: se nada mudou, o banco devolve só { same: true }.
+async function dbPdvLive(tenantId, stamp) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
-  try {
-    const must = ({ data, error }) => { if (error) throw error; return data; };
-    // Pagina com .range() — PostgREST corta em 1000.
-    const all = async (build) => {
-      const PAGE = 1000, out = [];
-      for (let off = 0; ; off += PAGE) {
-        const rows = must(await build().range(off, off + PAGE - 1));
-        out.push(...rows);
-        if (rows.length < PAGE) return out;
-      }
-    };
-    const [cash, calls] = await Promise.all([
-      _client.from("pdv_cash_sessions").select("id, business_date, opening_amount, opened_at").eq("tenant_id", tenantId).is("closed_at", null).maybeSingle().then(must),
-      _client.from("pdv_tables").select("id, call_at").eq("tenant_id", tenantId).not("call_at", "is", null).then(must),
-    ]);
-    if (!cash) return { data: { cash: null, tabs: [], orders: [], moves: [], calls }, error: null };
-    const [tabs, orders, moves] = await Promise.all([
-      all(() => _client.from("pdv_tabs")
-        .select("id, table_id, label, status, people, service_pct, discount, bill_requested_at, opened_by_name, opened_at, closed_at, payments:pdv_payments(id, payment_method_id, amount, created_at, voided_at)")
-        .eq("session_id", cash.id).order("opened_at").order("id")),
-      all(() => _client.from("pdv_orders")
-        .select("id, tab_id, number, sector, origin, by_name, status, created_at, priority_at, fast, started_at, ready_at, kds, print, printer, items:pdv_order_items(id, item_id, operation_id, name, price, qty, line_total, notes, options, cancelled_at, cancel_reason, moved_to, moved_from)")
-        .eq("session_id", cash.id).order("created_at").order("id")),
-      _client.from("pdv_cash_movements").select("id, kind, amount, notes, created_at").eq("session_id", cash.id).order("created_at").then(must),
-    ]);
-    return { data: { cash, tabs, orders, moves, calls }, error: null };
-  } catch (e) {
-    return { data: null, error: e };
-  }
+  return _client.rpc("pdv_live", { p_tenant: tenantId, p_stamp: stamp || null });
 }
 
 // Horários dos pedidos prontos dos outros caixas, últimos 30 dias (média geral de preparo e espera).
@@ -3918,7 +3891,8 @@ async function dbPdvCall(tenantId, action, payload) {
   try {
     const { data: { session } } = await _client.auth.getSession();
     if (!session) return { data: null, error: new Error("Não autenticado") };
-    const res = await fetch(window.SK_CONFIG?.supabaseUrl + "/functions/v1/pdv", {
+    // Roda ao lado do banco (Oregon): a função fala com ele várias vezes por ação, e do Brasil cada ida custa ~0,2 s.
+    const res = await fetch(window.SK_CONFIG?.supabaseUrl + "/functions/v1/pdv?forceFunctionRegion=us-west-2", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": "Bearer " + session.access_token },
       body: JSON.stringify({ ...payload, action: "staff." + action, tenant: tenantId }),

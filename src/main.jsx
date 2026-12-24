@@ -6,8 +6,8 @@
 //
 //   1. Injeta React + hooks + Supabase no window (compatibilidade com `React.useState` etc.)
 //   2. Define `SK_CONFIG` a partir de import.meta.env (substitui config.local.js)
-//   3. *Dynamically* importa cada .jsx em ordem — DEPOIS dos passos 1-2,
-//      pois `import` estático é içado e rodaria antes
+//   3. *Dynamically* importa src/legacy.js, que carrega cada .jsx em ordem — DEPOIS dos
+//      passos 1-2, pois `import` estático é içado e rodaria antes
 //   4. Monta o <App /> no #root
 
 import React from "react";
@@ -48,70 +48,22 @@ if (!window.SK_CONFIG.supabaseUrl || !window.SK_CONFIG.supabaseAnonKey) {
   );
 }
 
-// Dynamic imports — executam SEQUENCIAL e DEPOIS dos assigns acima.
-// Cada arquivo faz `window.Foo = Foo` no fim, então funcionam como side-effect.
+// Um import dinâmico só: executa DEPOIS dos assigns acima. Quem lista as telas, na ordem certa, é src/legacy.js.
 async function bootstrap() {
-  await import("../icons.jsx");
-  await import("../data.jsx");
-  await import("../widgets.jsx");
-  await import("../mobile-ui.jsx");
-  await import("../lib-supabase.jsx");
-  await import("../stock-alerts.jsx");
-  await import("../tweaks-panel.jsx");
-  await import("../shell.jsx");
-  await import("../mobile-shell.jsx");
-  await import("../page-login.jsx");
-  await import("../page-superadmin.jsx");
-  await import("../page-dashboard.jsx");
-  await import("../page-mobile-dashboard.jsx");
-  await import("../page-inventory.jsx");
-  await import("../page-stock.jsx");
-  await import("../page-production.jsx");
-  await import("../page-transformed.jsx");
-  await import("../page-supply.jsx");
-  await import("../page-distribution.jsx");
-  await import("../page-recipes.jsx");
-  await import("../page-revenue.jsx");
-  await import("../page-delivery.jsx");
-  await import("../page-cardapio.jsx");
-  await import("../page-crm.jsx");
-  await import("../page-fidelidade.jsx");
-  await import("../page-pdv.jsx");
-  await import("../page-pdv-sales.jsx");
-  await import("../page-escala.jsx");
-  await import("../page-boletos.jsx");
-  await import("../page-bonus-nippon.jsx");
-  await import("../page-requests.jsx");
-  await import("../page-mobile-requests.jsx");
-  await import("../page-purchases.jsx");
-  await import("../page-mobile-stock.jsx");
-  await import("../page-mobile-purchases.jsx");
-  await import("../page-mobile-requests-board.jsx");
-  await import("../page-mobile-revenue.jsx");
-  await import("../page-mobile-cmv.jsx");
-  await import("../page-mobile-production.jsx");
-  await import("../page-mobile-finance.jsx");
-  await import("../page-mobile-recipes.jsx");
-  await import("../page-mobile-settings.jsx");
-  await import("../page-mobile-dre.jsx");
-  await import("../page-mobile-delivery.jsx");
-  await import("../page-mobile-cardapio.jsx");
-  await import("../page-mobile-crm.jsx");
-  await import("../page-mobile-fidelidade.jsx");
-  await import("../page-mobile-pdv.jsx");
-  await import("../page-mobile-escala.jsx");
-  await import("../page-mobile-boletos.jsx");
-  await import("../page-mobile-supply.jsx");
-  await import("../page-mobile-distribution.jsx");
-  await import("../page-shopping.jsx");
-  await import("../page-cmv.jsx");
-  await import("../page-finance.jsx");
-  await import("../page-conciliacao.jsx");
-  await import("../page-dre.jsx");
-  await import("../page-settings.jsx");
-
-  const { App } = await import("./App.jsx");
+  const { App } = await import("./legacy.js");
   ReactDOMClient.createRoot(document.getElementById("root")).render(<App />);
+  keepAssets();
+}
+
+// Guarda os arquivos da versão atual neste computador (public/sk-assets-sw.js): a próxima abertura
+// não baixa nada, e uma atualização baixa só o que mudou.
+async function keepAssets() {
+  if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
+  try {
+    await navigator.serviceWorker.register(import.meta.env.BASE_URL + "sk-assets-sw.js");
+    const { active } = await navigator.serviceWorker.ready;
+    active.postMessage(performance.getEntriesByType("resource").map((e) => e.name));
+  } catch (e) { console.warn("[stockkitchen] sem cache de arquivos:", e); }
 }
 
 bootstrap().catch((e) => {

@@ -20,11 +20,11 @@
   <div id="sk-boot"><img src="/icon.png" alt="Cloud Kitchen" /></div>
 </div>
 
-<!-- Desregistra service workers órfãos de outros projetos que rodaram em localhost:5173 -->
+<!-- Desregistra service workers órfãos de outros projetos que rodaram em localhost:5173 (menos o nosso) -->
 <script>
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.getRegistrations().then((regs) => {
-    regs.forEach((r) => r.unregister().then((ok) => ok && console.info('[sw] unregistered:', r.scope)));
+    regs.filter((r) => !(r.active || r.waiting || r.installing)?.scriptURL.endsWith('/sk-assets-sw.js')).forEach((r) => r.unregister().then((ok) => ok && console.info('[sw] unregistered:', r.scope)));
   });
 }
 </script>

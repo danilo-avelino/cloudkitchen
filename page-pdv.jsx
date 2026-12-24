@@ -15,6 +15,8 @@ import { PDV_CANCEL_REASONS } from "./lib-pdv-sales.js";
 import { PDV_LOGOS } from "./lib-pdv-logos.js";
 
 const PDV_POLL_MS = 5000;
+// Ações que fecham a janela: não esperam a tela recarregar. As outras esperam, para o botão não aceitar um segundo toque no dado antigo.
+const PDV_QUICK = ["order", "cancel_item", "move_item", "move_tab", "cash_move"];
 const PDV_BLACK = "#1d1d1b"; // topo do cliente e placa preta (public/mesa.html usa o mesmo)
 const _pdvBRL = (v) => (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const _pdvInput = (v) => (Number(v) || 0).toFixed(2).replace(".", ",");
@@ -62,7 +64,8 @@ function usePdvData() {
   const [live, setLive] = useState({ cash: null, tabs: [], orders: [], moves: [], calls: [], loading: true });
   const [stale, setStale] = useState(false); // última atualização falhou
   const [past, setPast] = useState(null); // pedidos prontos dos outros caixas; null = não carregou
-  const seq = useRef(0);
+  const seq = useRef(0), shown = useRef(0); // consulta mais nova: enviada e mostrada na tela
+  const stamp = useRef(null); // { tid, value } da última resposta usada
 
   const reloadCatalog = async (t = tid) => {
     const { data, error } = await dbPdvCatalog(t);
@@ -72,10 +75,13 @@ function usePdvData() {
   const reload = async (t = tid) => {
     if (!t) return;
     const n = ++seq.current;
-    const { data, error } = await dbPdvLive(t);
-    if (n !== seq.current) return; // resposta atrasada não sobrescreve a mais nova
+    const { data, error } = await dbPdvLive(t, stamp.current?.tid === t ? stamp.current.value : null);
+    if (n < shown.current) return; // resposta atrasada não sobrescreve a mais nova
+    shown.current = n;
     setStale(!!error);
-    if (!error) setLive(data);
+    if (error || data.same) return;
+    stamp.current = { tid: t, value: data.stamp };
+    setLive(data);
   };
 
   useEffect(() => {
@@ -117,7 +123,8 @@ function usePdvData() {
     const { data, error } = await dbPdvCall(tid, action, payload);
     if (error) window.showToast?.(error.message, { tone: "crit" });
     else if (okMsg) window.showToast?.(okMsg, { tone: "ok" });
-    await reload();
+    const fresh = reload();
+    if (error || !PDV_QUICK.includes(action)) await fresh;
     return error ? null : (data ?? true);
   };
   // Cadastro sob a RLS. Devolve true/false.

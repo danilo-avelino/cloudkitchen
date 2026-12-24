@@ -16,7 +16,8 @@
   }
 
   function call(action, data) {
-    return fetch(BASE + "/functions/v1/pdv", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({}, data, { action: action })) })
+    // Roda ao lado do banco (Oregon): do Brasil, cada ida da função até ele custa ~0,2 s.
+    return fetch(BASE + "/functions/v1/pdv?forceFunctionRegion=us-west-2", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({}, data, { action: action })) })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (j) {
           if (r.ok) return j;

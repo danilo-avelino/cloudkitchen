@@ -64,19 +64,30 @@ async function rpc(name: string, args: Body) {
   return data ?? { ok: true };
 }
 
-// Usuário do app com o módulo na unidade: a RLS de pdv_settings decide.
+// Dados do login dentro do token. Só valem depois que o banco aceitou o token (requireStaff).
+function claims(token: string) {
+  try {
+    const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(part), (c) => c.charCodeAt(0))));
+  } catch { return null; }
+}
+
+// Usuário do app com o módulo na unidade: a RLS de pdv_settings decide. A mesma consulta confere a
+// assinatura e a validade do token (o banco recusa com 401), então não precisa de outra ida ao login.
 async function requireStaff(req: Request, b: Body) {
   const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
   if (!token) throw new HttpError(401, "Faça login.");
-  const { data: { user } } = await admin.auth.getUser(token);
-  if (!user) throw new HttpError(401, "Sessão expirada. Entre de novo.");
   const tenant = uuid(b.tenant, "Unidade inválida");
   const asUser = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_ANON_KEY")!, {
     auth: { persistSession: false }, global: { headers: { Authorization: `Bearer ${token}` } },
   });
-  const { data } = await asUser.from("pdv_settings").select("tenant_id").eq("tenant_id", tenant).maybeSingle();
+  const { data, error, status } = await asUser.from("pdv_settings").select("tenant_id").eq("tenant_id", tenant).maybeSingle();
+  if (status === 401) throw new HttpError(401, "Sessão expirada. Entre de novo.");
+  if (error) { console.error("requireStaff", error); throw new HttpError(500, "Erro interno. Tente de novo."); }
   if (!data) throw new HttpError(403, "Sem acesso ao PDV desta unidade.");
-  return { tenant, actor: user.id, by: String(user.user_metadata?.full_name || user.user_metadata?.name || "Caixa").slice(0, 60) };
+  const user = claims(token);
+  if (!UUID_RE.test(user?.sub ?? "")) throw new HttpError(401, "Sessão expirada. Entre de novo.");
+  return { tenant, actor: user.sub as string, by: String(user.user_metadata?.full_name || user.user_metadata?.name || "Caixa").slice(0, 60) };
 }
 
 // Taxa, desconto e fechar sem cobrar: só dono, administrador ou superadmin.

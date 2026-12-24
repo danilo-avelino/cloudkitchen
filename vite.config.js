@@ -76,7 +76,13 @@ export default defineConfig({
     sourcemap: true,
     rollupOptions: {
       output: {
-        manualChunks: undefined,
+        // Um arquivo por tela: baixam em paralelo (src/legacy.js) e uma atualização troca só os que mudaram.
+        manualChunks(id) {
+          if (id.includes("node_modules") || id.includes("vite/preload-helper")) return "vendor";
+          const file = id.split("?")[0].replace(/\\/g, "/");
+          if (file.endsWith("/src/legacy.js")) return "legacy"; // separado da entrada: se juntar, as telas rodam antes dos globais do main.jsx
+          if (file.startsWith(path.resolve(".").replace(/\\/g, "/")) && file.endsWith(".jsx") && !file.endsWith("/src/main.jsx")) return path.basename(file, ".jsx");
+        },
       },
     },
   },
