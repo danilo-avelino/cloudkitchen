@@ -130,7 +130,7 @@ async function setPeople(tenant: string, tab: string, people: unknown) {
   if (people != null) await rpc("pdv_set_people", { p_tenant: tenant, p_tab: tab, p_people: Number.isInteger(people) ? people : null });
 }
 
-async function cashier(action: string, b: Body, tenant: string, actor: string) {
+async function cashier(action: string, b: Body, tenant: string, actor: string, by: string) {
   switch (action) {
     case "open_cash":
       return rpc("pdv_open_cash", { p_tenant: tenant, p_actor: actor, p_amount: num(b.amount) });
@@ -145,10 +145,17 @@ async function cashier(action: string, b: Body, tenant: string, actor: string) {
       return rpc("pdv_cash_report", { p_tenant: tenant, p_session: uuid(b.session, "Caixa inválido") });
     case "priority":
       return rpc("pdv_order_priority", { p_tenant: tenant, p_order: uuid(b.order, "Pedido inválido"), p_key: null, p_on: b.on === true });
+    case "tab_priority":
+      return rpc("pdv_tab_priority", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_on: b.on === true });
     case "kds_slots":
       return rpc("pdv_kds_slots", { p_tenant: tenant, p_slots: Number.isInteger(b.slots) ? b.slots : null });
     case "cancel_item":
       return rpc("pdv_cancel_item", { p_tenant: tenant, p_actor: actor, p_line: uuid(b.line, "Item inválido"), p_reason: text(b.reason) });
+    case "move_item":
+      return rpc("pdv_move_item", {
+        p_tenant: tenant, p_actor: actor, p_by: by, p_line: uuid(b.line, "Item inválido"),
+        p_table: b.table ? uuid(b.table, "Mesa inválida") : null, p_tab: b.tab ? uuid(b.tab, "Conta inválida") : null, p_reason: text(b.reason),
+      });
     case "set_bill":
       await requireAdmin(tenant, actor);
       return rpc("pdv_set_bill", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_service_pct: num(b.servicePct), p_discount: num(b.discount) });
@@ -222,7 +229,7 @@ async function handle(req: Request, b: Body) {
   else if (who === "waiter") out = await waiterAction(action, b);
   else if (who === "staff") {
     const s = await requireStaff(req, b);
-    out = await (service(action, b, s.tenant, s.by, "cashier") ?? cashier(action, b, s.tenant, s.actor));
+    out = await (service(action, b, s.tenant, s.by, "cashier") ?? cashier(action, b, s.tenant, s.actor, s.by));
   }
   if (out === undefined) throw new HttpError(400, "Ação desconhecida.");
   return out;

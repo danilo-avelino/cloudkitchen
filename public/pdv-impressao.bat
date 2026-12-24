@@ -1,5 +1,5 @@
 @echo off
-rem PDV para Windows: abre o PDV em tela cheia, fica na bandeja e imprime cada pedido novo.
+rem PDV para Windows: abre o PDV maximizado, fica na bandeja e imprime cada pedido novo.
 rem Gerado em PDV > Configurar (o app preenche o endereco em $url e o icone em $icoData). Aqui em cima, so ASCII.
 set "PDV_BAT=%~f0"
 set "PDV_ARG=%~1"
@@ -8,7 +8,7 @@ exit /b
 #INICIO
 # Duas janelas do Chrome no mesmo perfil (login compartilhado):
 #   oculta  -> $url com ?impressao=1, imprime sozinha; o titulo dela diz se esta funcionando
-#   visivel -> $url com ?pdv=1, em tela cheia, abre junto com o programa; fechar nao para a impressao
+#   visivel -> $url com ?pdv=1, maximizada, abre junto com o programa; fechar nao para a impressao
 $url = '__URL__'
 $icoData = '__ICO__'
 $batUrl = '__BAT__'
@@ -30,9 +30,7 @@ public static class PdvWin {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-  public struct Rect { public int L, T, R, B; }
-  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
-  public static int[] Size(IntPtr h) { Rect r; GetWindowRect(h, out r); return new int[] { r.R - r.L, r.B - r.T }; }
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [StructLayout(LayoutKind.Sequential)] struct LastInput { public uint Size, Time; }
   [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput i);
@@ -117,7 +115,7 @@ function Get-ChromePid {
 }
 function Get-Windows { $p = Get-ChromePid; if ($p) { @([PdvWin]::Of($p)) } else { @() } }
 function Start-Chrome($address, $style) {
-  Start-Process $exe -WindowStyle $style -ArgumentList @("--user-data-dir=`"$dir`"", '--kiosk-printing', "--app=$address", '--no-first-run', '--no-default-browser-check',
+  Start-Process $exe -WindowStyle $style -ArgumentList @("--user-data-dir=`"$dir`"", '--kiosk-printing', "--app=$address", '--no-first-run', '--no-default-browser-check', '--force-dark-mode', # barra da janela escura, como o PDV
     '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
     '--disable-features=LocalNetworkAccessChecks') # deixa a página falar com o Receive-Page
 }
@@ -152,26 +150,21 @@ function Open-Pdv {
   # A janela nasce minimizada, como a da impressão.
   if ([PdvWin]::IsIconic($h)) { [void][PdvWin]::ShowWindow($h, 9) }
   [void][PdvWin]::SetForegroundWindow($h)
-  # Tela cheia: aperta F11 na janela nova até ela cobrir o monitor.
-  # Espera o efeito antes de apertar de novo: em computador lento, dois F11 seguidos desfazem a tela cheia.
-  for ($i = 0; $new -and $i -lt 3; $i++) {
-    for ($k = 0; $k -lt $(if ($i) { 12 } else { 3 }); $k++) {
-      Start-Sleep -Milliseconds 500
-      $b = [Windows.Forms.Screen]::FromHandle($h).Bounds; $s = [PdvWin]::Size($h)
-      if ([Math]::Abs($s[0] - $b.Width) -le 2 -and [Math]::Abs($s[1] - $b.Height) -le 2) { return } # o Chrome às vezes usa 1 ponto a menos
-    }
-    [void][PdvWin]::PostMessage($h, 0x100, [IntPtr]0x7A, [IntPtr]0x570001); [void][PdvWin]::PostMessage($h, 0x101, [IntPtr]0x7A, [IntPtr]::Zero)
+  # Maximizada, com os botões do Windows. Insiste por um instante: ao terminar de abrir, o Chrome pode voltar ao tamanho dele.
+  for ($i = 0; $new -and $i -lt 6; $i++) {
+    if (-not [PdvWin]::IsZoomed($h)) { [void][PdvWin]::ShowWindow($h, 3) }
+    Start-Sleep -Milliseconds 300
   }
 }
 
-# ---- Atualização automática: confere o arquivo do site e se substitui com o computador parado ----
+# ---- Atualização: confere o arquivo do site e se substitui com o computador parado, ou quando clicam em Atualizar no PDV ----
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 # TLS 1.2
 $mine = [IO.File]::ReadAllText($env:PDV_BAT) -replace "`r?`n", "`r`n"
 $newBat = Join-Path $dir 'novo.bat'
-$script:web = $null; $script:nextCheck = (Get-Date).AddMinutes(1); $script:hasUpdate = $false
+$script:web = $null; $script:nextCheck = (Get-Date).AddMinutes(1); $script:hasUpdate = $false; $script:updateNow = $false
 function Update-Program($title) {
   if ($script:hasUpdate) {
-    if ([PdvWin]::IdleSeconds() -lt 300 -or $title -like '*CUPOM*') { return }
+    if ((-not $script:updateNow -and [PdvWin]::IdleSeconds() -lt 300) -or $title -like '*CUPOM*') { return }
     $script:hasUpdate = $false
     Start-Process $newBat -ArgumentList '/atualizar' -WindowStyle Hidden # ele pede para este sair
   } elseif ($script:web) {
@@ -274,6 +267,9 @@ function Receive-Page {
       else {
         $c.Response.AddHeader('Access-Control-Allow-Origin', $site); $c.Response.AddHeader('Access-Control-Allow-Private-Network', 'true')
         if ($c.Request.RawUrl -eq '/impressoras') { $answer = @{ ok = $true; printers = @(Get-CimInstance Win32_Printer | Sort-Object Name | ForEach-Object { $_.Name }) } }
+        elseif ($c.Request.RawUrl -eq '/conferir') { $script:nextCheck = Get-Date; $answer.ok = $true }
+        elseif ($c.Request.RawUrl -eq '/atualizacao') { $answer = @{ ok = $true; update = $script:hasUpdate } }
+        elseif ($c.Request.RawUrl -eq '/atualizar' -and $c.Request.HttpMethod -eq 'POST') { $script:updateNow = $script:hasUpdate; $answer.ok = $script:hasUpdate }
         elseif ($c.Request.RawUrl -eq '/imprimir' -and $c.Request.HttpMethod -eq 'POST') {
           $job = (New-Object IO.StreamReader($c.Request.InputStream, [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json
           Print-Ticket ([string]$job.printer) @($job.lines); $answer.ok = $true
@@ -318,7 +314,7 @@ $timer.Add_Tick({
     if ($evQuit.WaitOne(0)) { [Windows.Forms.Application]::Exit(); return }
     if ($evOpen.WaitOne(0)) { Open-Pdv }
     Receive-Page
-    # Botão Minimizar do PDV (em tela cheia não há moldura): a página pede pelo título.
+    # Botão Minimizar do PDV (só aparece em tela cheia, sem moldura): a página pede pelo título.
     foreach ($h in Get-Windows) { if ([PdvWin]::Title($h) -like '*PDV-MINIMIZAR*' -and -not [PdvWin]::IsIconic($h)) { [void][PdvWin]::ShowWindow($h, 6) } }
     $now = Get-Date
     $alive = [PdvWin]::IsWindow($script:printWnd)

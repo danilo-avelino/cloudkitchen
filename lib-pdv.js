@@ -126,13 +126,17 @@ export function pdvQueue(orders) {
   return orders.filter((o) => o.status === "new").sort((a, b) => (b.priority_at || "").localeCompare(a.priority_at || "") || a.created_at.localeCompare(b.created_at) || a.number - b.number);
 }
 
+// Pedidos em produção: a prioridade mais recente vem primeiro, depois quem começou antes.
+export function pdvMaking(orders) {
+  return orders.filter((o) => o.status === "preparing").sort((a, b) => (b.priority_at || "").localeCompare(a.priority_at || "") || (a.started_at || a.created_at).localeCompare(b.started_at || b.created_at) || a.number - b.number);
+}
+
 // Lugar de cada pedido na cozinha, por setor: os que estão em produção ocupam 1, 2, 3… e a fila continua a conta.
 export function pdvPlaces(orders) {
   const out = {};
   for (const sector of new Set(orders.map((o) => o.sector))) {
     const own = orders.filter((o) => o.sector === sector);
-    const making = own.filter((o) => o.status === "preparing").sort((a, b) => (a.started_at || a.created_at).localeCompare(b.started_at || b.created_at) || a.number - b.number);
-    [...making, ...pdvQueue(own)].forEach((o, n) => { out[o.id] = n + 1; });
+    [...pdvMaking(own), ...pdvQueue(own)].forEach((o, n) => { out[o.id] = n + 1; });
   }
   return out;
 }

@@ -42,7 +42,7 @@ SLUG_TO_PAGE["transformados"] = "production";
 const MOBILE_SLUG = "mobile";
 // Rota standalone (tela cheia, sem shell): TV do Bônus CMV · Nippon. Exige o módulo CMV.
 const BONUS_SLUG = "bonus-nippon";
-// Programa do Windows: abre sempre no PDV, que ocupa a tela inteira; os outros módulos ficam a um toque.
+// Programa do Windows: só o PDV, em tela cheia. Os outros módulos não abrem nele, nem pelo endereço.
 const PDV_APP = new URLSearchParams(window.location.search).get("pdv") === "1";
 const _hashSlug = () => window.location.hash.replace(/^#\/?/, "").split(/[/?#]/)[0].trim();
 const pageFromHash = () => { try { return SLUG_TO_PAGE[_hashSlug()] || null; } catch { return null; } };
@@ -126,7 +126,8 @@ export function App() {
   };
 
   // Gate de acesso a páginas — se o usuário não tem o módulo, redireciona p/ um permitido
-  const allowedPages = typeof getAllowedModules === "function" ? getAllowedModules(user) : ["dashboard"];
+  const modules = typeof getAllowedModules === "function" ? getAllowedModules(user) : ["dashboard"];
+  const allowedPages = PDV_APP ? ["pdv"] : modules;
   const page = allowedPages.includes(pageRaw) ? pageRaw : (allowedPages[0] || "dashboard");
   // Usuário "só-mobile": único módulo permitido é "requests" → entra direto na tela
   // mobile e não vê o "Abrir app completo" (não há mais nada pra abrir).
@@ -203,6 +204,15 @@ export function App() {
     );
   }
 
+  if (PDV_APP && !modules.includes("pdv")) {
+    return (
+      <>
+        <PdvNoAccess user={user} onSwitchTenant={handleSwitchTenant} onLogout={handleLogout} />
+        <Toasts toasts={toasts} />
+      </>
+    );
+  }
+
   // Rota standalone (#/mobile): tela cheia de lançamento de requisição, sem o shell.
   // Entra aqui pela hash #/mobile OU quando o usuário é só-mobile (entra direto).
   // Exige acesso ao módulo "requests"; senão volta pro app normal.
@@ -238,12 +248,28 @@ export function App() {
   />;
 }
 
+// Programa do Windows com uma conta (ou unidade ativa) sem PDV: não mostra o resto do sistema.
+function PdvNoAccess({ user, onSwitchTenant, onLogout }) {
+  const units = (user.tenants || []).filter((x) => getAllowedModules({ ...user, tenantId: x.id, role: user.isSuperadmin ? user.role : x.role, modules: x.modules ?? null }).includes("pdv"));
+  const btn = { height: 48, justifyContent: "center" };
+  return (
+    <div className="pdv-dark" style={{ height: "100vh", display: "grid", placeContent: "center", justifyItems: "center", gap: 18, padding: 24, textAlign: "center" }}>
+      <h1 style={{ margin: 0, fontSize: 30, fontWeight: 700, letterSpacing: "-0.03em", color: "var(--fg-0)" }}>Esta conta não abre o PDV aqui</h1>
+      <div style={{ maxWidth: 460, fontSize: 16, lineHeight: 1.45 }}>{units.length ? "Escolha a unidade do PDV ou entre com outra conta." : "Peça ao administrador o acesso ao PDV ou entre com outra conta."}</div>
+      <div style={{ display: "grid", gap: 10, minWidth: 280 }}>
+        {units.map((x) => <CkBusyButton key={x.id} variant="primary" style={btn} onClick={() => onSwitchTenant(x.id)}>{x.name}</CkBusyButton>)}
+        <CkBusyButton style={btn} onClick={onLogout}>Entrar com outra conta</CkBusyButton>
+      </div>
+    </div>
+  );
+}
+
 // Escolhe o shell conforme a largura da tela: MobileApp (celular ≤480px) ou AppShell.
 // Hook precisa viver num componente pra reagir ao resize (não pode ir no App acima
 // do early-return de login/mobile).
 function AppShellRouter(props) {
   const isMobile = typeof useIsMobile === "function" ? useIsMobile() : false;
-  if (isMobile && typeof MobileApp === "function") {
+  if (isMobile && !PDV_APP && typeof MobileApp === "function") {
     const { setToasts, opMenuOpen, setOpMenuOpen, ...rest } = props;
     return <MobileApp {...rest} />;
   }
@@ -271,20 +297,9 @@ function AppShell({ t, setTweak, scope, setScope, page, setPage, opMenuOpen, set
     return next;
   });
 
-  const pdvApp = PDV_APP && getAllowedModules(user).includes("pdv");
-  const [pdvMenu, setPdvMenu] = useState(false);
-  useEffect(() => { setPdvMenu(false); }, [page]);
-  if (pdvApp && page === "pdv") return (
+  if (PDV_APP) return (
     <div data-screen-label="page-pdv" style={{ height: "100vh", overflow: "hidden", background: "var(--bg-0)" }}>
-      <Pdv onMenu={() => setPdvMenu(true)} />
-      {pdvMenu && (
-        <div style={{ position: "fixed", inset: 0, zIndex: 190, display: "flex", background: "rgba(22,24,27,0.5)" }}>
-          <div role="dialog" aria-modal="true" aria-label="Outros módulos" style={{ display: "flex", background: "var(--bg-0)" }}>
-            <Sidebar scope={scope} setScope={setScope} page={page} setPage={(p) => { setPdvMenu(false); setPage(p); }} opMenuOpen={opMenuOpen} setOpMenuOpen={setOpMenuOpen} user={user} />
-          </div>
-          <button type="button" className="btn" onClick={() => setPdvMenu(false)} style={{ margin: 14, height: 46, alignSelf: "flex-start" }}><I.X size={15} /> Voltar ao PDV</button>
-        </div>
-      )}
+      <Pdv user={user} onLogout={onLogout} />
       <Toasts toasts={toasts} />
     </div>
   );
@@ -296,13 +311,6 @@ function AppShell({ t, setTweak, scope, setScope, page, setPage, opMenuOpen, set
       )}
 
       <main style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0 }}>
-        {pdvApp && (
-          <div style={{ flex: "none", display: "flex", alignItems: "center", gap: 10, padding: "8px 24px", background: "#1c1411" }}>
-            <button type="button" onClick={() => setPage("pdv")} style={{ display: "inline-flex", alignItems: "center", gap: 9, height: 46, padding: "0 20px", border: 0, borderRadius: 13, background: "#ffdb70", color: "#1d1d1b", fontFamily: "inherit", fontSize: 15.5, fontWeight: 700, cursor: "pointer" }}><I.Chevron size={16} style={{ color: "inherit", transform: "rotate(90deg)" }} /> Voltar ao PDV</button>
-            <span style={{ flex: 1 }} />
-            <CkBusyButton onClick={pdvMinimize} style={{ height: 46, border: 0, background: "transparent", color: "#cdb9aa", fontSize: 14.5 }}>Minimizar</CkBusyButton>
-          </div>
-        )}
         <Topbar page={page} scope={scope} theme={t.theme} setTheme={setTheme}
                 user={user} onLogout={onLogout} onSwitchTenant={onSwitchTenant}
                 sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />

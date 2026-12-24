@@ -590,10 +590,14 @@ input, select, textarea { font-family: inherit; }
   --ok: #a5c715; --ok-soft: rgba(165, 199, 21, 0.16); --ok-line: rgba(165, 199, 21, 0.4);
   --warn: #f6b45a; --warn-soft: rgba(244, 149, 27, 0.16); --warn-line: rgba(244, 149, 27, 0.4);
   --crit: #ff9d92; --crit-soft: rgba(221, 12, 21, 0.24); --crit-line: rgba(255, 157, 146, 0.4);
+  --info: #7aa7e6; --info-soft: rgba(122, 167, 230, 0.12); --info-line: rgba(122, 167, 230, 0.3); --heat: 214, 138, 60;
   --on-tone: #1d1d1b; --attn: #ffdb70; --attn-fg: #1d1d1b;
   color-scheme: dark; accent-color: #ffdb70;
   background: repeating-linear-gradient(90deg, #2b1f1a 0 118px, #281c18 118px 120px);
 }
+/* Requisições dentro do PDV do Windows: tela de toque. */
+.pdv-requests .btn, .pdv-requests .input, .pdv-requests .select { min-height: 44px; }
+.pdv-requests .btn[data-variant="primary"] svg { color: inherit !important; }
 .pdv-paper, .pdv-lime {
   --bg-0: #fff6ea; --bg-1: #fff6ea; --bg-2: #fdeeda; --bg-3: #efd9b8; --bg-hover: #fdeeda;
   --line: #e6d2b5; --line-soft: #eedfc8; --line-strong: #c9ad86;

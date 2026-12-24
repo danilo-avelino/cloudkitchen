@@ -26,7 +26,8 @@ function fmtReqStampTitle(iso) {
 // Requisições já enviadas para a impressora (só marcação visual, ✅ no card).
 const PRINTED_KEY = "stockkitchen.requests.printed.v1";
 
-function Requests({ scope }) {
+// pdv: dentro do PDV do Windows, que não tem a tela de Estoque para onde o alerta de pendências manda.
+function Requests({ scope, pdv }) {
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
   // Lançamentos existentes com status "approved" são tratados como "pending" no novo fluxo
   const [items, setItems] = useState(() =>
@@ -748,7 +749,7 @@ function Requests({ scope }) {
 
       {/* Alerta de pendências de lançamento (saldo negativo) — abre ao entrar.
           Só no desktop: a tela mobile de requisição (MobileRequests) não usa este componente. */}
-      <PendingEntryAlert stockItems={source === "db" ? stockItems : []} />
+      {!pdv && <PendingEntryAlert stockItems={source === "db" ? stockItems : []} />}
 
       {creating && (
         <NewRequestModal
@@ -959,7 +960,7 @@ function RequestsHistoryModal({ requests = [], onClose }) {
   const cellBg = (v) => {
     if (!v || maxCell === 0) return "transparent";
     const intensity = 0.15 + (v / maxCell) * 0.45;
-    return `rgba(56, 189, 248, ${intensity.toFixed(2)})`;
+    return `rgba(var(--heat, 56, 189, 248), ${intensity.toFixed(2)})`;
   };
 
   return (
@@ -1695,7 +1696,7 @@ function StockItemPicker({ items, value, onChange, onPicked, openSignal, disable
       </button>
 
       {open && ReactDOM.createPortal((
-        <div ref={popRef} style={{
+        <div ref={popRef} className={ref.current?.closest(".pdv-dark") ? "pdv-dark" : undefined} style={{
           position: "fixed",
           top: pos.openUp ? "auto" : pos.top,
           bottom: pos.openUp ? `calc(100vh - ${pos.top}px)` : "auto",
@@ -2090,15 +2091,18 @@ function NewRequestModal({ defaultOp, onCancel, onSubmit, stockItems = MOCK.STOC
   };
 
   const [submitting, setSubmitting] = useState(false);
+  const submitLock = useRef(false); // dois toques no mesmo instante passariam pelo estado e criariam duas requisições
   // Tab no Solicitante abre o picker da primeira linha de itens. Sinal incremental
   // — cada Tab incrementa, o editor escuta e dispara o openSignal[0] interno.
   const [openFirstItemSignal, setOpenFirstItemSignal] = useState(0);
   const handleSubmitClick = async () => {
-    if (submitting || !valid) return;
+    if (submitLock.current || !valid) return;
+    submitLock.current = true;
     setSubmitting(true);
     try {
       await onSubmit(buildSubmitPayload());
     } finally {
+      submitLock.current = false;
       setSubmitting(false);
     }
   };

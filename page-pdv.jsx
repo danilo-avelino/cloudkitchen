@@ -10,7 +10,7 @@
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvPlaces, pdvTimes, pdvRoute } from "./lib-pdv.js";
 import { PDV_LOGOS } from "./lib-pdv-logos.js";
 
 const PDV_POLL_MS = 5000;
@@ -168,52 +168,76 @@ function usePdvData() {
   return { loading, ready, tid, isAdmin, stale, ...(cat || {}), cash: live.cash, moves: live.moves, times, ...view, run, save, reload, reloadCatalog };
 }
 
-// Programa do Windows: quando sai versão nova no site, a janela recarrega sozinha, com o PDV parado.
-// Volta na mesma aba (e na Tela da cozinha, se estava nela).
+// Programa do Windows: quando sai versão nova (da tela ou do próprio programa), aparece uma janela com
+// o botão Atualizar. Sem clique, atualiza sozinho com o PDV parado. Volta na mesma aba (e na Tela da
+// cozinha, se estava nela). A janela oculta da impressão não pergunta: recarrega entre um cupom e outro.
 let _pdvPrintingNow = false; // cupom saindo: recarregar agora perderia o papel
 const PDV_CHECK_MS = 3 * 60000;
+const PDV_LATER_MS = 60 * 60000; // "Depois": pergunta de novo em 1 hora
 const _pdvEntry = (html) => /assets\/index-[\w-]+\.js/.exec(html)?.[0];
 function _pdvTakeView() {
   try { const v = JSON.parse(sessionStorage.getItem("sk_pdv_view")); sessionStorage.removeItem("sk_pdv_view"); return v || {}; } catch { return {}; }
 }
 function usePdvAutoUpdate(view, stale) {
+  const [ask, setAsk] = useState(null); // { update, later }
   const now = useRef(null);
   now.current = { view, stale };
   useEffect(() => {
     if (!PDV_APP && !PDV_AUTO_PRINT) return;
     const mine = _pdvEntry(document.querySelector('script[type="module"][src*="/assets/index-"]')?.src || "");
     if (!mine) return; // ambiente de desenvolvimento
-    let touched = Date.now(), checked = Date.now(), fresh = null;
+    let touched = Date.now(), checked = Date.now(), fresh = null, program = false, quietUntil = 0, busy = false;
     const touch = () => { touched = Date.now(); };
     const events = ["pointerdown", "keydown", "wheel", "touchstart"];
     events.forEach((e) => window.addEventListener(e, touch, { passive: true }));
-    // Janela aberta por cima (a Tela da cozinha não conta).
-    const covered = () => { for (let el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2); el; el = el.parentElement) if (getComputedStyle(el).position === "fixed") return el.getAttribute("aria-label") !== "Tela da cozinha"; return false; };
+    // Janela aberta por cima (a Tela da cozinha e a própria janela de atualizar não contam).
+    const covered = () => { for (let el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2); el; el = el.parentElement) if (getComputedStyle(el).position === "fixed") return el.getAttribute("aria-label") !== "Tela da cozinha" && !el.closest("[data-pdv-update]"); return false; };
     const typing = () => [...document.querySelectorAll("input, textarea")].some((i) => !["checkbox", "radio", "file"].includes(i.type) && i.value);
     const calm = () => {
       if (now.current.stale) return false;
       if (PDV_AUTO_PRINT) return !_pdvPrintingNow;
       const idle = Date.now() - touched;
-      return !covered() && ((idle > 60000 && !now.current.view.sel && !typing()) || idle > 20 * 60000);
+      return !covered() && ((idle > 5 * 60000 && !now.current.view.sel && !typing()) || idle > 20 * 60000);
     };
-    const tick = async () => {
-      if (!fresh && Date.now() - checked >= PDV_CHECK_MS) {
-        checked = Date.now();
+    const reload = () => {
+      if (fresh) sessionStorage.setItem("sk_pdv_ran", JSON.stringify(fresh));
+      sessionStorage.setItem("sk_pdv_view", JSON.stringify(now.current.view));
+      window.location.reload();
+    };
+    const update = async () => {
+      if (now.current.stale) { window.showToast?.("Sem conexão. Espere a internet voltar e tente de novo.", { tone: "warn" }); return; }
+      // O programa fecha esta janela e abre a versão nova. Se em 1 minuto nada aconteceu, ao menos a tela recarrega.
+      if (program && (await _pdvProgram("atualizar", {}))?.ok) await new Promise((r) => setTimeout(r, 60000));
+      reload();
+      await new Promise(() => {}); // mantém o botão travado até a página recarregar
+    };
+    const later = () => { quietUntil = Date.now() + PDV_LATER_MS; setAsk(null); };
+    const check = async () => {
+      if (Date.now() - checked < PDV_CHECK_MS) return;
+      checked = Date.now();
+      if (!fresh) {
         try {
           const found = _pdvEntry(await (await fetch(window.location.pathname, { cache: "no-store" })).text());
           // Um servidor atrasado ainda pode devolver a versão anterior: não volta para uma que já rodou aqui.
           const ran = JSON.parse(sessionStorage.getItem("sk_pdv_ran") || "[]");
           if (found && found !== mine && !ran.includes(found) && (await fetch(import.meta.env.BASE_URL + found, { cache: "no-store" })).ok) fresh = [...ran, mine].slice(-20);
         } catch { /* sem internet: tenta na próxima */ }
+        // Saiu tela nova: o programa confere o arquivo dele agora, para as duas irem em um clique só.
+        if (fresh && PDV_APP && await _pdvProgram("conferir")) await new Promise((r) => setTimeout(r, 5000));
       }
-      if (!fresh || !calm()) return;
-      sessionStorage.setItem("sk_pdv_ran", JSON.stringify(fresh));
-      sessionStorage.setItem("sk_pdv_view", JSON.stringify(now.current.view));
-      window.location.reload();
+      if (PDV_APP) program = !!(await _pdvProgram("atualizacao"))?.update;
+    };
+    const tick = async () => {
+      if (busy) return;
+      busy = true;
+      try { await check(); } finally { busy = false; }
+      if (fresh && calm()) { reload(); return; }
+      if (PDV_APP && (fresh || program) && !now.current.stale && Date.now() > quietUntil && Date.now() - touched > 3000 && !covered() && !typing()) setAsk((a) => a || { update, later });
     };
     const id = setInterval(tick, 10000);
     return () => { clearInterval(id); events.forEach((e) => window.removeEventListener(e, touch)); };
   }, []);
+  return ask;
 }
 
 // Impressão automática: um cupom por pedido, na ordem de chegada. Os já impressos ficam
@@ -446,7 +470,7 @@ async function pdvQrPdf(d, tables) {
 // =====================================================================
 const PDV_LATE = 20, PDV_SLOW = 12; // minutos na cozinha: vermelho e amarelo
 const PDV_D = {
-  up: "M12 20V5M5 12L12 5L19 12", pan: "M4 11H16V14a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5ZM16 12H21M8 4V7M12 4V7", list: "M4 6H20M4 12H14M4 18H10", side: "M4 5H20V19H4ZM9 5V19", down: "M5 12H19", full: "M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15",
+  up: "M12 20V5M5 12L12 5L19 12", pan: "M4 11H16V14a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5ZM16 12H21M8 4V7M12 4V7", list: "M4 6H20M4 12H14M4 18H10", down: "M5 12H19", full: "M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15",
   plus: "M12 5V19M5 12H19", minus: "M5 12H19", x: "M6 6L18 18M18 6L6 18", check: "M5 12L10 17L19 7", back: "M15 5L8 12L15 19", go: "M9 6L15 12L9 18",
   print: "M7 9V3H17V9M7 18H4V9H20V18H17M7 14H17V21H7Z", move: "M4 8H18L14 4M20 16H6L10 20", pct: "M6 18L18 6M7.5 5.5a2 2 0 1 0 .01 0M16.5 14.5a2 2 0 1 0 .01 0",
   call: "M6 16V11a6 6 0 0 1 12 0V16L19.5 18H4.5ZM10 21H14", bill: "M6 3H18V21L15 19L12 21L9 19L6 21ZM9 8H15M9 12H15", clock: "M12 7V12L15 14M12 3a9 9 0 1 0 .01 0",
@@ -465,16 +489,29 @@ function PdvDialog({ mobile, title, subtitle, onClose, footer, width, children }
 }
 
 // Janela com campos e um botão que fecha quando dá certo (onSubmit devolve algo verdadeiro).
-function PdvForm({ mobile, title, subtitle, onClose, label, onSubmit, disabled, width = 440, danger, children }) {
+function PdvForm({ mobile, title, subtitle, onClose, label, back = "Cancelar", onSubmit, disabled, width = 440, danger, children }) {
   return (
     <PdvDialog mobile={mobile} title={title} subtitle={subtitle} onClose={onClose} width={width} footer={<>
-      <button className="btn" onClick={onClose} style={{ height: 44 }}>Cancelar</button>
+      <button className="btn" onClick={onClose} style={{ height: 44 }}>{back}</button>
       <CkBusyButton variant={danger ? "danger" : "primary"} disabled={disabled} style={{ height: 44 }}
         onClick={async () => { if (await onSubmit()) onClose(); }}>{label}</CkBusyButton>
     </>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>{children}</div>
     </PdvDialog>
   );
+}
+
+// Portal: precisa ficar por cima da Tela da cozinha, que também está no body.
+function PdvUpdate({ update, later }) {
+  return ReactDOM.createPortal(
+    <div data-pdv-update="" style={{ display: "contents" }}>
+      <PdvDialog title="Atualização do PDV" subtitle="Saiu uma versão nova." onClose={later} width={440} footer={<>
+        <button type="button" className="btn" onClick={later} style={{ height: 48 }}>Depois</button>
+        <CkBusyButton variant="primary" busyLabel="Atualizando…" onClick={update} style={{ height: 48, padding: "0 22px" }}>Atualizar agora</CkBusyButton>
+      </>}>
+        <div style={{ fontSize: 15, lineHeight: 1.45 }}>O PDV fecha e abre de novo em alguns segundos. As contas e os pedidos continuam salvos.</div>
+      </PdvDialog>
+    </div>, document.body);
 }
 
 // Tela inteira por cima do sistema (lançar pedido; conta e pagamento no celular).
@@ -836,7 +873,7 @@ const _pdvDark = { flex: "none", height: 46, padding: "0 17px", borderRadius: 13
 // Conta aberta (ou fechada, só para consulta): pedidos, ajustes e pagamento.
 function PdvTab({ d, tab, mobile, startPay, onClose }) {
   const [paying, setPaying] = useState(!!startPay);
-  const [dialog, setDialog] = useState(null); // order | bill | move | {cancel: item}
+  const [dialog, setDialog] = useState(null); // order | bill | move | {remove: item}
   const [reason, setReason] = useState("");
   const [guests, setGuests] = useState(null);
   const isOpen = tab.status === "open";
@@ -844,6 +881,8 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
   const payments = tab.payments.filter((p) => !p.voided_at);
   const orders = [...tab.orders].reverse();
   const active = tab.orders.flatMap((o) => o.items).filter((i) => !i.cancelled_at).length;
+  const cooking = tab.orders.filter((o) => o.status === "new" || o.status === "preparing"); // ainda dá para adiantar
+  const urgent = cooking.length > 0 && cooking.every((o) => o.priority_at);
   const isEmpty = active === 0 && !payments.length; // sem nada para cobrar: qualquer um fecha
   const close = () => setDialog(null);
 
@@ -854,6 +893,11 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
   );
   const actions = [act("print", "Imprimir", () => pdvPrintBill(d, tab)), isOpen && act("move", "Mudar mesa", () => setDialog("move")), isOpen && d.isAdmin && act("pct", "Taxa e desconto", () => setDialog("bill"))].filter(Boolean);
   const big = { height: 54, justifyContent: "center", fontSize: 16, fontWeight: 600, borderRadius: 12 };
+  const priorityBtn = isOpen && cooking.length > 0 && (
+    <CkBusyButton style={{ width: "100%", height: 48, justifyContent: "center", borderRadius: 12, fontSize: 15, fontWeight: 600, ...(urgent ? { color: "var(--fg-2)" } : { borderColor: "var(--attn)", color: "var(--attn)" }) }}
+      onClick={() => d.run("tab_priority", { tab: tab.id, on: !urgent }, urgent ? `${tab.label} voltou para a ordem de chegada` : `${tab.label} passou na frente na cozinha`)}>
+      <PdvIc d={urgent ? "x" : "up"} size={16} w={2.2} /> {urgent ? "Tirar prioridade" : "Dar prioridade na cozinha"}
+    </CkBusyButton>);
   const orderBtn = isOpen && <button className="btn" data-variant="primary" onClick={() => setDialog("order")} style={{ ...big, flex: mobile ? 1 : undefined }}><PdvIc d="plus" w={2} /> Lançar pedido</button>;
   const payBtn = isOpen && (tab.due > 0
     ? <button className="btn" onClick={() => setPaying(true)} style={{ ...big, flex: 1, background: "var(--fg-0)", borderColor: "var(--fg-0)", color: "var(--bg-1)" }}>Receber</button>
@@ -894,6 +938,7 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
       )}
       {isOpen && tab.bill_requested_at && <div className="tnum" style={{ padding: "12px 14px", borderRadius: 12, background: "var(--attn)", color: "var(--attn-fg)", fontSize: 14, fontWeight: 600 }}>Conta pedida às {_pdvTime(tab.bill_requested_at)}</div>}
       {!mobile && orderBtn}
+      {priorityBtn}
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${actions.length}, minmax(0, 1fr))`, gap: 8 }}>{actions}</div>
 
       <div style={mobile ? { ..._pdvCard, padding: "0 16px" } : undefined}>
@@ -905,6 +950,7 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
             <section key={o.id} style={{ padding: "12px 0", borderTop: mobile && n === 0 ? 0 : "1px solid var(--line)" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, paddingBottom: 4 }}>
                 <span className="tnum" style={{ flex: 1, fontSize: 13, color: "var(--fg-3)" }}><b style={{ fontWeight: 600, color: "var(--fg-0)" }}>Nº {o.number}</b> · {_pdvTime(o.created_at)} · {o.sector} · {o.by_name || PDV_ORIGIN[o.origin]}</span>
+                {o.priority_at && cooking.includes(o) && <span title="Prioridade na cozinha" role="img" aria-label="Prioridade na cozinha" style={{ display: "inline-flex", color: "var(--attn)" }}><PdvIc d="up" size={16} w={2.6} /></span>}
                 <CkPill tone={st.tone} style={{ height: 24, borderRadius: 8, ...(ready ? { background: "var(--ok)", color: "var(--on-tone)" } : {}) }}>{at ? `${at}º da fila` : st.label}</CkPill>
               </div>
               {o.items.map((i) => (
@@ -913,14 +959,14 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
                   <span style={{ flex: 1, minWidth: 0 }}>
                     <span style={{ textDecoration: i.cancelled_at ? "line-through" : undefined }}>{i.name}</span>
                     <PdvOptionText options={i.options} />
-                    {i.cancelled_at ? <span style={{ display: "block", fontSize: 13 }}>Cancelado: {i.cancel_reason}</span>
+                    {i.cancelled_at ? <span style={{ display: "block", fontSize: 13 }}>{i.moved_to ? `Transferido para ${i.moved_to}` : "Cancelado"}: {i.cancel_reason}</span>
                       : i.notes && <span style={{ display: "block", fontSize: 13, fontWeight: 600, color: "var(--warn)" }}>{i.notes}</span>}
+                    {i.moved_from && <span style={{ display: "block", fontSize: 13, color: "var(--fg-3)" }}>Veio de {i.moved_from}</span>}
                   </span>
                   <span className="tnum" style={{ textDecoration: i.cancelled_at ? "line-through" : undefined }}>{_pdvBRL(i.line_total)}</span>
-                  {isOpen && !i.cancelled_at && <PdvIconBtn d="x" label={`Cancelar ${i.name}`} onClick={() => { setReason(""); setDialog({ cancel: i }); }} style={{ margin: "-11px -13px -11px -8px", color: "var(--fg-3)" }} />}
+                  {isOpen && !i.cancelled_at && <PdvIconBtn d="x" label={`Cancelar ou transferir ${i.name}`} onClick={() => setDialog({ remove: i })} style={{ margin: "-11px -13px -11px -8px", color: "var(--fg-3)" }} />}
                 </div>
               ))}
-              {at > 0 && <PdvPriority d={d} o={o} style={{ width: "100%", marginTop: 6 }} />}
               {isOpen && ready && <CkBusyButton style={{ width: "100%", height: 44, marginTop: 6, justifyContent: "center", fontWeight: 600, borderColor: "var(--ok)", color: "var(--ok)" }} onClick={() => d.run("status", { order: o.id, status: "delivered" })}>Marcar entregue</CkBusyButton>}
             </section>
           );
@@ -951,18 +997,51 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
           <FormRow label="Motivo"><input className="input" autoFocus maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: forma de pagamento errada" style={{ height: 44 }} /></FormRow>
         </PdvForm>
       )}
-      {dialog?.cancel && (
-        <PdvForm mobile={mobile} title="Cancelar item" subtitle={`${dialog.cancel.qty}x ${dialog.cancel.name} · ${_pdvBRL(dialog.cancel.line_total)}`} label="Cancelar item" danger
-          disabled={!reason.trim()} onClose={close} onSubmit={async () => { // o banco fecha a conta que ficou sem nenhum item
-            const last = active === 1 && !payments.length, ok = await d.run("cancel_item", { line: dialog.cancel.id, reason }, last ? `Item cancelado. ${tab.label} ficou sem itens e foi fechada.` : "Item cancelado");
-            if (ok && last) onClose();
-            return ok;
-          }}>
-          {active === 1 && !payments.length && <div style={{ fontSize: 14, color: "var(--fg-2)" }}>É o único item: a conta fecha sozinha.</div>}
-          <FormRow label="Motivo"><input className="input" autoFocus maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: lançado errado" style={{ height: 44 }} /></FormRow>
-        </PdvForm>
-      )}
+      {dialog?.remove && <PdvRemoveItem d={d} tab={tab} item={dialog.remove} mobile={mobile} last={active === 1 && !payments.length} onClose={close} onEmptied={onClose} />}
     </PdvFrame>
+  );
+}
+
+// Tirar um item da conta: cancelar ou passar para outra mesa. Os dois exigem motivo.
+function PdvRemoveItem({ d, tab, item, mobile, last, onClose, onEmptied }) {
+  const [move, setMove] = useState(false);
+  const [to, setTo] = useState(null); // { table } ou { tab } (comanda sem mesa), com o nome
+  const [reason, setReason] = useState("");
+  const places = [
+    ...d.tables.filter((t) => t.id !== tab.table_id).map((t) => ({ id: t.id, label: t.label, open: !!t.tab, send: { table: t.id } })),
+    ...d.loose.filter((t) => t.id !== tab.id).map((t) => ({ id: t.id, label: t.label, open: true, send: { tab: t.id } })),
+  ];
+  const chosen = { background: "var(--fg-0)", borderColor: "var(--fg-0)", color: "var(--bg-1)" };
+  const submit = async () => { // o banco fecha a conta que ficou sem nenhum item
+    const done = move ? `Item transferido para ${to.label}` : "Item cancelado";
+    const ok = await d.run(move ? "move_item" : "cancel_item", { line: item.id, reason, ...(move ? to.send : {}) }, last ? `${done}. ${tab.label} ficou sem itens e foi fechada.` : done);
+    if (ok && last) onEmptied();
+    return ok;
+  };
+  return (
+    <PdvForm mobile={mobile} title={move ? "Transferir item" : "Cancelar item"} subtitle={`${item.qty}x ${item.name} · ${_pdvBRL(item.line_total)}`}
+      label={move ? "Transferir item" : "Cancelar item"} back="Voltar" danger={!move} disabled={!reason.trim() || (move && !to)} onClose={onClose} onSubmit={submit}>
+      <div role="group" aria-label="O que fazer com o item" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+        {[[false, "x", "Cancelar item"], [true, "move", "Transferir de mesa"]].map(([v, icon, label]) => (
+          <button key={label} type="button" className="btn" aria-pressed={move === v} onClick={() => setMove(v)} style={{ height: 48, padding: "0 8px", justifyContent: "center", fontWeight: 600, ...(move === v ? chosen : {}) }}><PdvIc d={icon} size={16} w={2} />{label}</button>
+        ))}
+      </div>
+      {move && (
+        <div role="group" aria-label="Mesa de destino" style={{ display: "grid", gap: 8 }}>
+          <span style={{ fontSize: 13, color: "var(--fg-2)" }}>Para qual mesa? Se estiver livre, ela é aberta.</span>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(88px, 1fr))", gap: 8, maxHeight: 232, overflowY: "auto" }}>
+            {places.map((p) => (
+              <button key={p.id} type="button" className="btn" aria-pressed={to?.id === p.id} onClick={() => setTo(p)} style={{ flexDirection: "column", justifyContent: "center", gap: 1, height: 52, minWidth: 0, padding: "0 6px", lineHeight: 1.2, ...(to?.id === p.id ? chosen : {}) }}>
+                <b style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 600 }}>{p.label}</b><span style={{ fontSize: 12, opacity: 0.8 }}>{p.open ? "Ocupada" : "Livre"}</span>
+              </button>
+            ))}
+          </div>
+          {places.length === 0 && <span style={{ fontSize: 14, color: "var(--fg-3)" }}>Não há outra mesa cadastrada.</span>}
+        </div>
+      )}
+      {last && <div style={{ fontSize: 14, color: "var(--fg-2)" }}>É o único item: a conta de {tab.label} fecha sozinha.</div>}
+      <FormRow label="Motivo (obrigatório)"><input className="input" autoFocus maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={move ? "Ex.: cliente mudou de mesa" : "Ex.: lançado errado"} style={{ height: 44 }} /></FormRow>
+    </PdvForm>
   );
 }
 
@@ -1392,13 +1471,17 @@ function PdvKdsGrid({ d, orders }) {
   );
 }
 
+// Item que mudou de mesa: a cozinha vê para onde foi ou de onde veio, e não faz o prato de novo.
+const PdvMoved = ({ i, style }) => (i.moved_to || i.moved_from)
+  ? <span style={{ display: "block", fontWeight: 700, ...style }}><span style={{ display: "inline-block" /* não herda o riscado */ }}>{i.moved_to ? `Foi para ${i.moved_to}` : `Veio de ${i.moved_from}`}</span></span> : null;
+
 const _pdvReady = { background: "#a5c715", borderColor: "#a5c715", color: "#1d1d1b" }; // o verde de "Prato pronto" do salão
 
 // Cartão da tela da cozinha: a letra é a maior que cabe; só encolhe quando o pedido é longo.
 function PdvKdsTicket({ d, o, style }) {
   const body = useRef(null);
   const [more, setMore] = useState(false);
-  const text = JSON.stringify(o.items.map((i) => [i.qty, i.name, i.options, i.notes, i.cancelled_at]));
+  const text = JSON.stringify(o.items.map((i) => [i.qty, i.name, i.options, i.notes, i.cancelled_at, i.moved_to]));
   useEffect(() => {
     const el = body.current;
     let live = true;
@@ -1420,7 +1503,7 @@ function PdvKdsTicket({ d, o, style }) {
   return (
     <article className="pdv-paper" style={{ containerType: "size", minWidth: 0, boxSizing: "border-box", overflow: "hidden", borderRadius: 20, background: "var(--bg-1)", border: `2px solid ${late ? "var(--crit)" : "var(--line-strong)"}`, display: "flex", flexDirection: "column", ...style }}>
       <div style={{ flex: "none", display: "flex", alignItems: "center", gap: 10, padding: "clamp(8px, 2cqh, 18px) clamp(12px, 4cqw, 26px)", background: late ? "var(--crit)" : slow ? "var(--attn)" : "var(--bg-3)", color: late ? "var(--on-tone)" : slow ? "var(--attn-fg)" : "var(--fg-0)" }}>
-        <h3 style={{ margin: 0, flex: 1, minWidth: 0, fontSize: "clamp(22px, min(11cqw, 11cqh), 60px)", fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.1, overflowWrap: "break-word" }}>{o.tab?.label}</h3>
+        <h3 style={{ margin: 0, flex: 1, minWidth: 0, fontSize: "clamp(22px, min(11cqw, 11cqh), 60px)", fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.1, overflowWrap: "break-word" }}>{o.tab?.label}{o.priority_at && <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: "clamp(14px, 0.42em, 24px)", letterSpacing: 0 }}><PdvIc d="up" size={18} w={2.8} />Prioridade</span>}</h3>
         <span className="tnum" style={{ fontSize: "clamp(28px, min(13cqw, 13cqh), 76px)", fontWeight: 700, letterSpacing: "-0.04em", lineHeight: 1, whiteSpace: "nowrap" }}>{time[0]}{time[1] && <span style={{ fontSize: "0.42em", fontWeight: 500, letterSpacing: 0 }}> {time[1]}</span>}</span>
       </div>
       <div ref={body} style={{ flex: 1, minHeight: 0, overflow: "auto", display: "grid", alignContent: "start", gap: "0.55em", padding: "clamp(8px, 2.5cqh, 22px) clamp(12px, 4cqw, 26px)" }}>
@@ -1431,6 +1514,7 @@ function PdvKdsTicket({ d, o, style }) {
               <span style={{ fontWeight: 600 }}>{i.name}</span>
               <PdvOptionText options={i.options} style={{ fontSize: "0.8em", color: "var(--fg-2)" }} />
               {i.notes && <span style={{ display: "table", marginTop: "0.2em", padding: "0.1em 0.45em", borderRadius: "0.35em", background: "var(--attn)", color: "var(--attn-fg)", fontSize: "0.85em", fontWeight: 700 }}>{i.notes}</span>}
+              <PdvMoved i={i} style={{ fontSize: "0.8em" }} />
             </span>
           </div>
         ))}
@@ -1466,6 +1550,7 @@ function PdvTicket({ d, o }) {
               <span style={{ fontWeight: 600 }}>{i.name}</span>
               <PdvOptionText options={i.options} style={{ fontSize: 15, color: "var(--fg-2)" }} />
               {i.notes && <span style={{ display: "table", marginTop: 4, padding: "2px 9px", borderRadius: 7, background: "var(--attn)", color: "var(--attn-fg)", fontSize: 15, fontWeight: 600 }}>{i.notes}</span>}
+              <PdvMoved i={i} style={{ fontSize: 15 }} />
             </span>
           </div>
         ))}
@@ -1479,8 +1564,8 @@ function PdvTicket({ d, o }) {
 }
 
 // Liga ou tira a prioridade de um pedido que está na fila.
-const PdvPriority = ({ d, o, style }) => (
-  <CkBusyButton style={{ minHeight: 44, justifyContent: "center", ...(o.priority_at ? { color: "var(--fg-2)" } : { fontWeight: 600 }), ...style }}
+const PdvPriority = ({ d, o }) => (
+  <CkBusyButton style={{ minHeight: 44, justifyContent: "center", ...(o.priority_at ? { color: "var(--fg-2)" } : { fontWeight: 600 }) }}
     onClick={() => d.run("priority", { order: o.id, on: !o.priority_at }, o.priority_at ? `Nº ${o.number} voltou para a ordem de chegada` : `Nº ${o.number} é o próximo da fila`)}>
     <PdvIc d={o.priority_at ? "x" : "up"} size={15} w={2.2} /> {o.priority_at ? "Tirar prioridade" : "Dar prioridade"}
   </CkBusyButton>
@@ -1496,7 +1581,7 @@ function PdvKitchen({ d, mobile, full, onFull }) {
   const current = sector === "all" || sectors.includes(sector) ? sector : "all";
   const orders = d.kitchen.filter((o) => current === "all" || o.sector === current);
   const by = (k) => (a, b) => (a[k] || a.created_at).localeCompare(b[k] || b.created_at);
-  const making = orders.filter((o) => o.status === "preparing").sort(by("started_at"));
+  const making = pdvMaking(orders);
   const ready = orders.filter((o) => o.status === "ready").sort(by("ready_at"));
   const queue = pdvQueue(orders);
   const slots = d.settings.kds_slots, one = sectors.length <= 1 || current !== "all"; // vagas são por setor
@@ -1668,6 +1753,7 @@ function PdvCashReport({ r }) {
       </table>
       {list("Sangrias e suprimentos", r.moves, true)}
       {list("Itens cancelados", r.cancelled)}
+      {list("Itens transferidos", r.moved || [])}
       {list("Pagamentos estornados", r.voided)}
     </>
   );
@@ -2230,7 +2316,7 @@ function PdvBrandCard({ d, style }) {
   );
 }
 
-function PdvSetup({ d, mobile }) {
+function PdvSetup({ d, mobile, user, onLogout }) {
   const [dialog, setDialog] = useState(null); // { tables } | { table } | { waiter } | { waiterQr }
   const [f, setF] = useState({});
   const s = d.settings;
@@ -2326,15 +2412,15 @@ function PdvSetup({ d, mobile }) {
   const printing = (
     <section style={{ ...card, display: "grid", gap: 12, fontSize: 14, lineHeight: 1.5, color: "var(--fg-2)" }}>
       <PdvH2>Programa para Windows</PdvH2>
-      <span>Abre o PDV em tela cheia e imprime os pedidos sozinho.</span>
+      <span>Abre o PDV maximizado e imprime os pedidos sozinho.</span>
       {PDV_AUTO_PRINT && <span style={{ color: "var(--ok)", fontWeight: 600 }}>Ligada nesta janela.</span>}
       {mobile ? <span>Instale no computador Windows ligado à impressora: abra o PDV nele e entre em Configurar.</span> : (
         <>
           <ol style={{ margin: 0, paddingLeft: 20, display: "grid", gap: 6 }}>
             <li>No computador ligado à impressora, baixe o arquivo e salve na área de trabalho.</li>
             <li>Abra o arquivo, escolha a impressora padrão e salve. Para usar outra em uma categoria, vá em Cardápio.</li>
-            <li>Entre com seu login. O PDV abre em tela cheia; se fechar a janela, o programa continua imprimindo, com a baleia perto do relógio.</li>
-            <li>Depois disso ele se atualiza sozinho, quando o PDV está parado.</li>
+            <li>Entre com seu login. O PDV abre maximizado; se fechar a janela, o programa continua imprimindo, com a baleia perto do relógio.</li>
+            <li>Quando sai uma versão nova, aparece uma janela para atualizar. Sem clique, ele se atualiza sozinho quando o PDV está parado.</li>
           </ol>
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
             <CkBusyButton style={{ ...h, fontWeight: 600 }} onClick={pdvDownloadPrintBat}><PdvIc d="download" size={16} w={2} /> Baixar para Windows</CkBusyButton>
@@ -2370,14 +2456,25 @@ function PdvSetup({ d, mobile }) {
       ))}
     </section>
   );
+  const account = onLogout && (
+    <section style={{ ...card, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, fontSize: 14 }}>
+      <div style={{ flex: "1 1 200px", minWidth: 0 }}><PdvH2>Conta neste computador</PdvH2><span style={{ color: "var(--fg-3)", overflowWrap: "anywhere" }}>{user?.name || user?.email}</span></div>
+      <button type="button" className="btn" style={h} onClick={() => open({ logout: true })}>Trocar de conta</button>
+    </section>
+  );
   const brand = <PdvBrandCard key={[s.operation_id, s.button_color, s.logo_path].join()} d={d} style={card} />;
   const col = { display: "grid", gap: 18, minWidth: 0 };
 
   return (
     <div>
       {mobile ? <div style={{ display: "grid", gap: 14 }}>{brand}{tables}{waiters}{routes}{printing}{settings}</div>
-        : <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(420px, 100%), 1fr))", gap: 18, alignItems: "start" }}><div style={col}>{tables}{printing}{settings}</div><div style={col}>{brand}{waiters}{routes}</div></div>}
+        : <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(420px, 100%), 1fr))", gap: 18, alignItems: "start" }}><div style={col}>{tables}{printing}{settings}{account}</div><div style={col}>{brand}{waiters}{routes}</div></div>}
 
+      {dialog?.logout && (
+        <PdvForm mobile={mobile} title="Trocar de conta?" label="Trocar de conta" onClose={close} onSubmit={() => { onLogout(); }}>
+          <span>O PDV só volta a abrir neste computador quando alguém entrar com e-mail e senha.</span>
+        </PdvForm>
+      )}
       {dialog?.route && <PdvRouteForm d={d} category={dialog.route} mobile={mobile} onClose={close} />}
       {dialog?.tables && (
         <PdvForm mobile={mobile} title="Adicionar mesas" label="Adicionar" onClose={close} onSubmit={addTables}
@@ -2440,7 +2537,7 @@ const pdvTabsOf = (d) => [
   { id: "setup", label: "Configurar" },
 ];
 
-// Programa do Windows (pdv-impressao.bat abre ?pdv=1): sem moldura do navegador, então os botões ficam aqui.
+// Programa do Windows (pdv-impressao.bat abre ?pdv=1): a janela tem os botões do Windows. Em tela cheia (F11) eles somem e o Minimizar fica aqui.
 // O programa lê o título da janela a cada segundo; este pede para minimizar.
 async function pdvMinimize() {
   const old = document.title;
@@ -2449,32 +2546,42 @@ async function pdvMinimize() {
   document.title = old;
 }
 
+const PDV_FULL = window.matchMedia("(display-mode: fullscreen)");
+function usePdvFull() {
+  const [full, setFull] = useState(PDV_FULL.matches);
+  useEffect(() => { const on = () => setFull(PDV_FULL.matches); PDV_FULL.addEventListener("change", on); return () => PDV_FULL.removeEventListener("change", on); }, []);
+  return full;
+}
+
 const _pdvBar = { display: "inline-flex", alignItems: "center", gap: 8, height: 44, padding: "0 13px", border: 0, borderRadius: 12, background: "transparent", fontFamily: "inherit", fontSize: 14.5, whiteSpace: "nowrap", cursor: "pointer" };
 
-// onMenu: só no programa do Windows, abre os outros módulos do sistema.
-function Pdv({ onMenu }) {
+// user e onLogout: só no programa do Windows. Ele não abre os outros módulos, então a tela de
+// Requisições entra como mais uma seção, para quem tem acesso a ela.
+function Pdv({ user, onLogout }) {
   const d = usePdvData();
   const [kept] = useState(_pdvTakeView); // de antes de uma atualização automática
   const [tab, setTab] = useState(kept.tab || "floor");
   const [sel, setSel] = useState(kept.sel || null); // { id, pay }
   const [kds, setKds] = useState(!!kept.kds); // tela da cozinha
-  usePdvAutoUpdate({ tab, sel, kds }, d.stale);
+  const update = usePdvAutoUpdate({ tab, sel, kds }, d.stale);
+  const full = usePdvFull();
 
   if (d.loading) return <PageLoading label="Carregando o PDV…" />;
   if (!d.ready) return <div style={{ padding: 32 }}><PendingFeature variant="block" label="PDV" hint="Disponível só nas unidades com o PDV ligado e com o banco de dados online." /></div>;
   const current = d.tabs.find((t) => t.id === sel?.id);
   const panel = current && (tab === "floor" ? current.status === "open" : tab === "cash");
   const open = (id, pay) => setSel({ id, pay: !!pay });
+  const tabs = pdvTabsOf(d);
+  if (PDV_APP && window.getAllowedModules(user).includes("requests")) tabs.splice(3, 0, { id: "requests", label: "Requisições" });
 
   // Ocupa a altura da página: cada lado rola sozinho e o total da conta fica sempre à vista.
   return (
     <div style={{ height: "100%", minHeight: 0, display: "flex", flexDirection: "column" }}>
       <header style={{ flex: "none", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, minHeight: 64, padding: "8px 24px", background: PDV_WOOD.bar, color: PDV_WOOD.ink, borderBottom: `1px solid ${PDV_WOOD.line}` }}>
-        {onMenu && <button type="button" onClick={onMenu} style={{ ..._pdvBar, color: PDV_WOOD.ink, fontWeight: 600 }}><PdvIc d="side" size={18} /> Sistema</button>}
         <img src={import.meta.env.BASE_URL + "icon.png"} alt="" style={{ width: 30, height: 30, objectFit: "contain" }} />
         <h1 style={{ margin: 0, padding: "0 16px 0 2px", fontSize: 22, fontWeight: 700, letterSpacing: "-0.03em" }}>PDV</h1>
         <nav aria-label="Seções do PDV" style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-          {pdvTabsOf(d).map((t) => {
+          {tabs.map((t) => {
             const on = t.id === tab, crit = t.tone === "crit";
             return (
               <button key={t.id} type="button" aria-current={on ? "page" : undefined} onClick={() => { setTab(t.id); setSel(null); }} style={{ ..._pdvBar, padding: "0 16px", fontSize: 15, fontWeight: on ? 700 : 500, background: on ? PDV_WOOD.gold : "transparent", color: on ? PDV_WOOD.black : PDV_WOOD.dim }}>
@@ -2490,21 +2597,23 @@ function Pdv({ onMenu }) {
           {d.stale ? "Sem conexão: os dados podem estar desatualizados" : d.cash ? `Caixa aberto às ${_pdvTime(d.cash.opened_at)}` : "Caixa fechado"}
         </span>
         {PDV_AUTO_PRINT && <CkPill tone="ok">Impressão automática ligada: deixe esta janela no PDV</CkPill>}
-        {onMenu && <CkBusyButton onClick={pdvMinimize} style={{ ..._pdvBar, color: PDV_WOOD.dim }}><PdvIc d="down" size={18} /> Minimizar</CkBusyButton>}
+        {PDV_APP && full && <CkBusyButton onClick={pdvMinimize} style={{ ..._pdvBar, color: PDV_WOOD.dim }}><PdvIc d="down" size={18} /> Minimizar</CkBusyButton>}
       </header>
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
         {tab === "floor" && <PdvFloor d={d} selected={panel ? current.id : null} panel={!!panel} onOpen={open} />}
-        {tab !== "floor" && <div key={tab} className="pdv-dark" style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: "20px 28px 32px" }}>
+        {tab === "requests" && <div className="pdv-dark pdv-requests" style={{ flex: 1, minWidth: 0 }}><window.Requests scope="all" pdv /></div>}
+        {tab !== "floor" && tab !== "requests" && <div key={tab} className="pdv-dark" style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: "20px 28px 32px" }}>
           {tab === "cash" && <PdvCash d={d} onOpen={open} />}
           {tab === "kitchen" && !kds && <PdvKitchen d={d} onFull={() => setKds(true)} />}
           {tab === "menu" && <PdvMenu d={d} />}
-          {tab === "setup" && <PdvSetup d={d} />}
+          {tab === "setup" && <PdvSetup d={d} user={user} onLogout={onLogout} />}
         </div>}
         {kds && <PdvKds d={d} onClose={() => setKds(false)} />}
+        {update && <PdvUpdate {...update} />}
         {panel && <PdvTab key={`${current.id}-${sel.pay}`} d={d} tab={current} startPay={sel.pay} onClose={() => setSel(null)} />}
       </div>
     </div>
   );
 }
 
-Object.assign(window, { Pdv, usePdvData, pdvTabsOf, PdvFloor, PdvTab, PdvKitchen, PdvCash, PdvMenu, PdvSetup, pdvMinimize });
+Object.assign(window, { Pdv, usePdvData, pdvTabsOf, PdvFloor, PdvTab, PdvKitchen, PdvCash, PdvMenu, PdvSetup });
