@@ -1629,19 +1629,26 @@ function PdvKitchen({ d, mobile, full, onFull }) {
   }, [ids]);
 
   if (!d.cash) return <PdvOpenCash d={d} mobile={mobile} />;
-  const sum = pdvKitchenSum(orders);
+  const sum = pdvKitchenSum(orders), total = sum.reduce((n, s) => n + s.qty, 0);
   const pos = pdvPlaces(d.kitchen); // o mesmo lugar que aparece na mesa: conta os que estão em produção
   const title = (label, n, sub) => <div style={{ display: "flex", alignItems: "baseline", gap: 9 }}><PdvH2 style={{ fontSize: 22, fontWeight: 800, letterSpacing: "-0.035em" }}>{label}</PdvH2><span className="tnum" style={{ fontSize: 14.5, color: "var(--fg-3)" }}>{sub || n}</span></div>;
   const empty = (t) => <div style={{ padding: "26px 16px", textAlign: "center", fontSize: 14, color: "var(--fg-3)", border: "1.5px dashed var(--line-strong)", borderRadius: 16 }}>{t}</div>;
   const lines = (o) => o.items.filter((i) => !i.cancelled_at).map((i) => <div key={i.id} style={{ fontSize: 14.5, lineHeight: 1.4, color: "var(--fg-0)" }}><b className="tnum">{i.qty}x</b> {i.name}<PdvOptionText options={i.options} />{i.notes && <span style={{ display: "block", fontSize: 13, fontWeight: 600, color: "var(--warn)" }}>{i.notes}</span>}</div>);
 
+  const slotsView = <div title="Quando um fica pronto, o próximo da fila começa sozinho." style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 14, color: "var(--fg-2)" }}>Pedidos ao mesmo tempo{sectors.length > 1 ? ", por setor" : ""} <PdvSlots d={d} /></div>;
+
   const makingView = !mobile ? (
     <section aria-label="Em produção" style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", gap: 10 }}>
-      {title("Em produção", making.length, one ? `${making.length} de ${slots}` : `${making.length} · até ${slots} por setor`)}
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>{title("Em produção", making.length, one ? `${making.length} de ${slots}` : `${making.length} · até ${slots} por setor`)}</div>
+        {!full && slotsView}
+        {!full && <button type="button" className="btn" data-variant="primary" onClick={onFull} style={{ height: 46, borderRadius: 13 }}><PdvIc d="full" size={16} w={2} /> Tela da cozinha</button>}
+      </div>
       <PdvKdsGrid d={d} orders={making} slots={full ? 0 : one ? slots : 1} />
     </section>
   ) : (
     <section aria-label="Em produção" style={{ display: "grid", gap: 14, minWidth: 0, alignContent: "start" }}>
+      {slotsView}
       {making.map((o) => <PdvTicket key={o.id} d={d} o={o} />)}
       {making.length === 0 && (queue.length > 0 ? empty("Nada em produção") : <PdvCalm d={d} mobile times title="Cozinha livre">O próximo pedido aparece aqui e toca um aviso.</PdvCalm>)}
     </section>
@@ -1682,19 +1689,19 @@ function PdvKitchen({ d, mobile, full, onFull }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: full ? 12 : 16, ...(full ? { flex: 1, minHeight: 0 } : mobile ? {} : { height: "100%", minHeight: 560 }) }}>
-      {!full && (
-        <div style={{ ..._pdvCard, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, padding: "10px 14px" }}>
-          <span style={{ flex: "1 1 190px", lineHeight: 1.35 }}><b style={{ display: "block", fontSize: 16, fontWeight: 700, color: "var(--fg-0)" }}>Pedidos ao mesmo tempo</b><span style={{ fontSize: 13, color: "var(--fg-3)" }}>{sectors.length > 1 ? "Por setor. " : ""}Quando um fica pronto, o próximo da fila começa sozinho.</span></span>
-          <PdvSlots d={d} />
-          {!mobile && <button type="button" className="btn" data-variant="primary" onClick={onFull} style={{ height: 46, borderRadius: 13 }}><PdvIc d="full" size={16} w={2} /> Tela da cozinha</button>}
-        </div>
-      )}
       {sectors.length > 1 && <CkChips style={{ padding: 0, borderBottom: 0 }} value={current} onChange={pick} tabs={[{ id: "all", label: "Todos os setores" }, ...sectors.map((s) => ({ id: s, label: s }))]} />}
       {mobile && <CkSeg full ariaLabel="Situação" value={col} onChange={setCol} options={[{ id: "making", label: "Em produção", count: making.length }, { id: "queue", label: "Fila", count: queue.length }, { id: "ready", label: "Prontos", count: ready.length }]} />}
-      {sum.length > 0 && (
-        <section aria-label="Total a preparar" className={full ? "pdv-kds-sum" : undefined} style={{ display: "flex", flexWrap: mobile || full ? "nowrap" : "wrap", overflowX: mobile || full ? "auto" : undefined, flex: "none", alignItems: "center", gap: 8 }}>
-          <span style={{ flex: "none", fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)" }}>Somando tudo</span>
-          {sum.map((s) => <span key={s.name} style={{ flex: "none", display: "inline-flex", alignItems: "center", gap: 7, height: 34, padding: "0 12px", borderRadius: 9, background: "var(--bg-1)", border: "1px solid var(--line)", fontSize: 14, color: "var(--fg-1)", whiteSpace: "nowrap" }}><b className="tnum">{s.qty}x</b>{s.name}</span>)}
+      {(sum.length > 0 || !mobile) && (
+        <section aria-label="Total a preparar" className={full ? "pdv-kds-sum" : undefined} style={{ ..._pdvCard, flex: "none", display: "flex", flexDirection: "column", gap: 10, maxHeight: "28vh", boxSizing: "border-box", padding: mobile ? 12 : "12px 16px 16px" }}>
+          {title("Total a preparar", 0, sum.length ? `${total} ${total === 1 ? "item" : "itens"}, somando produção e fila` : "Nenhum item agora")}
+          {sum.length > 0 && <div style={{ minHeight: 0, overflowY: "auto", display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(${mobile ? "100%" : "230px"}, 1fr))`, gap: 8 }}>
+            {sum.map((s) => (
+              <div key={s.name} style={{ display: "flex", alignItems: "center", gap: 12, minHeight: mobile ? 44 : 60, boxSizing: "border-box", padding: "6px 14px", borderRadius: 13, background: "var(--bg-2)" }}>
+                <b className="tnum" style={{ flex: "none", minWidth: 40, fontSize: mobile ? 24 : 32, fontWeight: 800, letterSpacing: "-0.04em", lineHeight: 1, color: "var(--accent-bright)" }}>{s.qty}x</b>
+                <span style={{ minWidth: 0, fontSize: mobile ? 16 : 18, fontWeight: 600, lineHeight: 1.2, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{s.name}</span>
+              </div>
+            ))}
+          </div>}
         </section>
       )}
       {mobile ? { making: makingView, queue: queueView, ready: readyView }[col] : (
@@ -1819,7 +1826,7 @@ function PdvCash({ d, mobile, onOpen }) {
   const ticket = pdvTicket(d.closed), served = d.closed.filter((t) => t.subtotal > 0).length;
   const startMove = (kind) => { setValue(""); setNotes(""); setMove(kind); };
   const paidWith = (t) => { if (!d.isAdmin) return null; const l = [...new Set(t.payments.filter((p) => !p.voided_at).map((p) => d.methodById[p.payment_method_id]?.label || "Outro"))]; return l.length > 1 ? `${l.length} formas` : l[0] || "Sem cobrança"; };
-  const hero = (label, v) => <div style={{ minWidth: 0, padding: "12px 14px", borderRadius: 16, background: "rgba(29,29,27,.24)" }}><div style={{ fontSize: 13.5 }}>{label}</div><div className="tnum" style={{ fontSize: 23, fontWeight: 700, letterSpacing: "-0.035em", lineHeight: 1.2 }}>{v}</div></div>;
+  const hero = (label, v) => <div style={{ minWidth: 0, padding: "12px 14px", borderRadius: 16, background: "var(--bg-2)" }}><div style={{ fontSize: 13.5, color: "var(--fg-3)" }}>{label}</div><div className="tnum" style={{ color: "var(--fg-0)", fontSize: 23, fontWeight: 700, letterSpacing: "-0.035em", lineHeight: 1.2 }}>{v}</div></div>;
   const tints = ["#ffdb70", "#f4951b", "#a5c715", "#f7d9c4", "#dd0c15", "#fff6ea"];
   const plates = (t) => [...new Set(t.orders.flatMap((o) => o.items).filter((i) => !i.cancelled_at).map((i) => d.photoOf[i.item_id]).filter(Boolean))].slice(0, mobile ? 1 : 3);
   const drawer = (label, note, v) => <div className="tnum" style={{ display: "flex", alignItems: "baseline", gap: 10, padding: "9px 0", borderTop: "1px solid var(--line-soft)", fontSize: 14 }}><span style={{ flex: 1, minWidth: 0, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{label} <span style={{ fontSize: 13, color: "var(--fg-3)" }}>{note}</span></span><span style={{ fontWeight: 500, color: "var(--fg-0)", whiteSpace: "nowrap" }}>{v}</span></div>;
@@ -1856,8 +1863,8 @@ function PdvCash({ d, mobile, onOpen }) {
   return (
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: mobile ? 14 : 18 }}>
       <div style={{ flex: "999 1 500px", minWidth: 0, maxWidth: "100%", display: "grid", gap: mobile ? 14 : 18 }}>
-        <section style={{ borderRadius: 24, background: "#dd0c15", color: "#fff", padding: mobile ? "20px 18px 18px" : "24px 26px 22px", display: "grid", gridTemplateColumns: mobile || !d.isAdmin ? "repeat(2, minmax(0, 1fr))" : "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
-          <div style={{ gridColumn: "1 / -1", marginBottom: 6 }}><div style={{ fontSize: 16 }}>{d.isAdmin ? "Recebido neste caixa" : "Contas fechadas"}</div><div className="tnum" style={{ fontSize: mobile ? 48 : "clamp(48px, 5vw, 76px)", fontWeight: 800, letterSpacing: "-0.055em", lineHeight: 1.05 }}>{d.isAdmin ? _pdvBRL(received) : served}</div></div>
+        <section style={{ ..._pdvCard, borderRadius: 24, padding: mobile ? "20px 18px 18px" : "24px 26px 22px", display: "grid", gridTemplateColumns: mobile || !d.isAdmin ? "repeat(2, minmax(0, 1fr))" : "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
+          <div style={{ gridColumn: "1 / -1", marginBottom: 6 }}><div style={{ fontSize: 16, color: "var(--fg-2)" }}>{d.isAdmin ? "Recebido neste caixa" : "Contas fechadas"}</div><div className="tnum" style={{ color: "var(--fg-0)", fontSize: mobile ? 48 : "clamp(48px, 5vw, 76px)", fontWeight: 800, letterSpacing: "-0.055em", lineHeight: 1.05 }}>{d.isAdmin ? _pdvBRL(received) : served}</div></div>
           {hero("Em aberto nas mesas", _pdvBRL(sum(d.open, "due")))}
           {d.isAdmin && hero("Contas fechadas", String(served))}
           {hero("Pessoas atendidas", String(ticket.people))}
@@ -1901,7 +1908,7 @@ function PdvCash({ d, mobile, onOpen }) {
       </div>
 
       <div style={{ flex: "1 1 320px", minWidth: 0, maxWidth: "100%", display: "grid", gap: mobile ? 14 : 18 }}>
-        <section className="pdv-paper" style={{ ...pad, padding: "20px 22px 22px", display: "grid", gap: 18 }}>
+        <section style={{ ...pad, padding: "20px 22px 22px", display: "grid", gap: 18 }}>
           <PdvH2 style={{ fontSize: 24, fontWeight: 800, letterSpacing: "-0.04em" }}>Fechar o caixa</PdvH2>
           <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 18 }}>
             {step(1, d.open.length > 0, d.open.length === 0 ? <span style={{ ...strong, color: "var(--ok)" }}>Todas as contas estão fechadas</span> : <>
