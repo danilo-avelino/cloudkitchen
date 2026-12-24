@@ -884,20 +884,24 @@ function mapRevenueFromDb(row) {
 
 async function dbListRevenueEntries(tenantId, fromDate, toDate) {
   if (!isDbOnline() || !_client) return { data: null, source: "mock", error: null };
-  let q = _client.from("revenue_entries")
-    .select(`
-      id, business_date, source, status, orders_count, cogs, notes, shift_id,
-      operation_id, operation:operations(id, slug, name),
-      shift:operation_shifts(id, name),
-      payment_breakdown:revenue_payment_breakdown(amount, method:payment_methods(id, slug))
-    `)
-    .eq("tenant_id", tenantId)
-    .order("business_date", { ascending: false });
-  if (fromDate) q = q.gte("business_date", fromDate);
-  if (toDate)   q = q.lte("business_date", toDate);
-  const { data, error } = await q;
+  // Em páginas (_fetchAllRows): o corte de 1000 linhas do PostgREST sumia com os mais antigos.
+  const { data: rows, error } = await _fetchAllRows((opts) => {
+    let q = _client.from("revenue_entries")
+      .select(`
+        id, business_date, source, status, orders_count, cogs, notes, shift_id,
+        operation_id, operation:operations(id, slug, name),
+        shift:operation_shifts(id, name),
+        payment_breakdown:revenue_payment_breakdown(amount, method:payment_methods(id, slug))
+      `, opts)
+      .eq("tenant_id", tenantId)
+      .order("business_date", { ascending: false })
+      .order("id", { ascending: false });
+    if (fromDate) q = q.gte("business_date", fromDate);
+    if (toDate)   q = q.lte("business_date", toDate);
+    return q;
+  });
   if (error) return { data: null, source: "mock", error };
-  return { data: (data || []).map(mapRevenueFromDb), source: "db", error: null };
+  return { data: rows.map(mapRevenueFromDb), source: "db", error: null };
 }
 
 async function dbInsertRevenueEntry(tenantId, draft) {
@@ -3527,10 +3531,13 @@ async function dbBillFileUrl(path, expiresInSeconds = 600) {
 // REALTIME · subscriptions por tabela + tenant
 // Retorna função de cancelamento (call pra unsubscribe).
 // =====================================================================
+// Contador no nome do canal: duas assinaturas no mesmo milissegundo com nome igual
+// recebem o mesmo canal, já assinado, e o .on() lança erro e derruba a tela.
+let _rtSeq = 0;
 function dbSubscribeTable(table, tenantId, callback, event = "*") {
   if (!_client) return () => {};
   const channel = _client
-    .channel(`rt-${table}-${tenantId}-${Date.now()}`)
+    .channel(`rt-${table}-${tenantId}-${++_rtSeq}`)
     .on(
       "postgres_changes",
       { event, schema: "public", table, filter: `tenant_id=eq.${tenantId}` },
