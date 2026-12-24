@@ -404,30 +404,17 @@ function buildAnnualCmv(revenueEntries, movements, sharedSplits, opFilter, year)
   return { months, totals: { revenue, cogs: cost, cmv: revenue > 0 ? (cost / revenue) * 100 : null }, items: ranked };
 }
 
-// Carrega a janela do ano (faturamento + saídas + splits). As saídas vêm mês a mês em
-// paralelo (cada chamada já pagina de 1000 em 1000) e os splits em lotes, para não estourar
-// a URL do `.in()` com centenas de requisições.
+// Carrega a janela do ano (faturamento + saídas por insumo × operação × mês + splits).
 async function loadAnnualCmvData(tenantId, year) {
   const now = new Date();
   const past = year < now.getFullYear();
-  const lastMonth = past ? 11 : now.getMonth();
-  const movCalls = [];
-  for (let m = 0; m <= lastMonth; m++) {
-    const from = new Date(year, m, 1).toISOString();
-    const to   = new Date(year, m + 1, 1).toISOString();
-    movCalls.push(dbListStockMovements?.(tenantId, from, to, { limit: 50000 }) || { data: [] });
-  }
-  const [revRes, ...movRes] = await Promise.all([
-    dbListRevenueEntries?.(tenantId, `${year}-01-01`, past ? `${year}-12-31` : _ymd(now)) || { data: [] },
-    ...movCalls,
+  const from = new Date(year, 0, 1).toISOString();
+  const to   = new Date(year, past ? 12 : now.getMonth() + 1, 1).toISOString();
+  const [revRes, movRes] = await Promise.all([
+    dbRevenueDaily(tenantId, `${year}-01-01`, past ? `${year}-12-31` : _ymd(now)),
+    dbStockSummary(tenantId, from, to, "month"),
   ]);
-  const movements = movRes.flatMap((r) => r?.data || []);
-  const reqIds = [...new Set(movements.filter((m) => m.referenceType === "kitchen_request" && m.referenceId).map((m) => m.referenceId))];
-  const chunks = [];
-  for (let i = 0; i < reqIds.length; i += 150) chunks.push(reqIds.slice(i, i + 150));
-  const splitRes = await Promise.all(chunks.map((ids) => dbListSharedSplits?.(tenantId, ids) || { data: {} }));
-  const splits = Object.assign({}, ...splitRes.map((r) => r?.data || {}));
-  return { revenue: revRes.data || [], movements, splits };
+  return { revenue: revRes.data || [], movements: movRes.data || [], splits: movRes.splits || {} };
 }
 
 // ===== Camada de dados do modal de detalhe do insumo =====
@@ -450,8 +437,8 @@ async function getInsumoDetail({ tenantId, itemId, op, period, prevPeriod, rank,
   const toEnd   = new Date(period.to + "T23:59:59.999").toISOString();
 
   const [movRes, revRes, metaRes, usageRes] = await Promise.all([
-    dbListStockMovements?.(tenantId, fromIso, toEnd, { limit: 20000 }) || { data: [] },
-    dbListRevenueEntries?.(tenantId, prevPeriod.from, period.to) || { data: [] },
+    dbStockSummary(tenantId, fromIso, toEnd, "day"),
+    dbRevenueDaily(tenantId, prevPeriod.from, period.to),
     dbGetInsumoMeta?.(itemId) || { data: null },
     dbListInsumoUsage?.(tenantId, itemId, op) || { data: [] },
   ]);
@@ -459,8 +446,7 @@ async function getInsumoDetail({ tenantId, itemId, op, period, prevPeriod, rank,
   const revenue   = revRes.data || [];
 
   // Splits de uso compartilhado resolvidos (op uuid → slug/name/color).
-  const reqIds = movements.filter((m) => m.referenceType === "kitchen_request" && m.referenceId).map((m) => m.referenceId);
-  const splitsRaw = (await (dbListSharedSplits?.(tenantId, reqIds) || { data: {} })).data || {};
+  const splitsRaw = movRes.splits || {};
   const splits = {};
   for (const [rid, arr] of Object.entries(splitsRaw)) {
     splits[rid] = arr.map((s) => { const o = MOCK.opById(s.op); return { slug: o?.slug || s.op, name: o?.name || "—", color: o?.color || "var(--fg-3)", pct: s.pct }; });
@@ -642,35 +628,22 @@ function CMV({ setPage }) {
       const heatFromIso = new Date(heat7.fromDate + "T00:00:00").toISOString();
       const heatToIso   = new Date(heat7.toDate   + "T23:59:59.999").toISOString();
 
-      const [revRes, movRes, consRes, heatRevRes, heatMovRes] = await Promise.all([
-        dbListRevenueEntries?.(tid, fromDate, toDate) || { data: [] },
-        dbListStockMovements?.(tid, fromIso, toEnd, { limit: 10000 }) || { data: [] },
-        dbTopConsumedItems?.(tid, fromIso, toEnd, 10) || { data: [] },
-        (period === "7d"
-          ? Promise.resolve({ data: null })
-          : dbListRevenueEntries?.(tid, heat7.fromDate, heat7.toDate) || { data: [] }),
-        (period === "7d"
-          ? Promise.resolve({ data: null })
-          : dbListStockMovements?.(tid, heatFromIso, heatToIso, { limit: 10000 }) || { data: [] }),
+      const [revRes, movRes, heatRevRes, heatMovRes] = await Promise.all([
+        dbRevenueDaily(tid, fromDate, toDate),
+        dbStockSummary(tid, fromIso, toEnd, "day"),
+        period === "7d" ? null : dbRevenueDaily(tid, heat7.fromDate, heat7.toDate),
+        period === "7d" ? null : dbStockSummary(tid, heatFromIso, heatToIso, "day"),
       ]);
       if (cancelled) return;
       const movsData = movRes.data || [];
-      const heatMovsData = heatMovRes.data ?? movsData;
-
-      // Splits das requisições compartilhadas que aparecem nos movimentos (KPI + heatmap).
-      const reqIds = [...movsData, ...heatMovsData]
-        .filter((m) => m.referenceType === "kitchen_request" && m.referenceId)
-        .map((m) => m.referenceId);
-      const splitsRes = await dbListSharedSplits?.(tid, reqIds) || { data: {} };
-      if (cancelled) return;
 
       setSource("db");
       setRevenueEntries(revRes.data || []);
       setMovements(movsData);
-      setTopConsumed(consRes.data || []);
-      setHeatRevenue(heatRevRes.data ?? revRes.data ?? []);
-      setHeatMovements(heatMovsData);
-      setSharedSplits(splitsRes.data || {});
+      setTopConsumed(topConsumedItems(movsData, 10));
+      setHeatRevenue((heatRevRes || revRes).data || []);
+      setHeatMovements((heatMovRes || movRes).data || []);
+      setSharedSplits({ ...movRes.splits, ...heatMovRes?.splits });
       setLoading(false);
       setPageLoading(false);
     })();
@@ -695,21 +668,13 @@ function CMV({ setPage }) {
       const fromIso = new Date(fromDate + "T00:00:00").toISOString();
       const toEnd   = new Date(toDate   + "T23:59:59.999").toISOString();
       const [revRes, movRes] = await Promise.all([
-        dbListRevenueEntries?.(tid, fromDate, toDate) || { data: [] },
-        dbListStockMovements?.(tid, fromIso, toEnd, { limit: 20000 }) || { data: [] },
+        dbRevenueDaily(tid, fromDate, toDate),
+        dbStockSummary(tid, fromIso, toEnd, "week"),
       ]);
       if (cancelled) return;
-      const movsData = movRes.data || [];
-      // Splits das requisições compartilhadas — necessários para ratear o custo ao
-      // filtrar por operação (sem filtro, a soma independe do rateio).
-      const reqIds = movsData
-        .filter((m) => m.referenceType === "kitchen_request" && m.referenceId)
-        .map((m) => m.referenceId);
-      const splitsRes = await dbListSharedSplits?.(tid, reqIds) || { data: {} };
-      if (cancelled) return;
       setWeeklyRevenue(revRes.data || []);
-      setWeeklyMovements(movsData);
-      setWeeklySharedSplits(splitsRes.data || {});
+      setWeeklyMovements(movRes.data || []);
+      setWeeklySharedSplits(movRes.splits || {});
       setWeeklyLoading(false);
     })();
     return () => { cancelled = true; };
@@ -758,19 +723,13 @@ function CMV({ setPage }) {
       const fromIso = new Date(fromDate + "T00:00:00").toISOString();
       const toEnd   = new Date(toDate   + "T23:59:59.999").toISOString();
       const [revRes, movRes] = await Promise.all([
-        dbListRevenueEntries?.(tid, fromDate, toDate) || { data: [] },
-        dbListStockMovements?.(tid, fromIso, toEnd, { limit: 50000 }) || { data: [] },
+        dbRevenueDaily(tid, fromDate, toDate),
+        dbStockSummary(tid, fromIso, toEnd, "month"),
       ]);
       if (cancelled) return;
-      const movsData = movRes.data || [];
-      const reqIds = movsData
-        .filter((m) => m.referenceType === "kitchen_request" && m.referenceId)
-        .map((m) => m.referenceId);
-      const splitsRes = await dbListSharedSplits?.(tid, reqIds) || { data: {} };
-      if (cancelled) return;
       setMonthRevenue(revRes.data || []);
-      setMonthMovements(movsData);
-      setMonthSharedSplits(splitsRes.data || {});
+      setMonthMovements(movRes.data || []);
+      setMonthSharedSplits(movRes.splits || {});
       setMonthLoaded(true);
       setMonthLoading(false);
     })();

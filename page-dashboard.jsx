@@ -155,38 +155,32 @@ function Dashboard({ scope, setPage }) {
       const feesFromYMD = fromDate.toISOString().slice(0, 10);
       const feesToYMD   = (toDate || new Date()).toISOString().slice(0, 10);
 
-      const [, revRes, revPrevRes, stockRes, invRes, cmvRes, periodMovRes, dreCatRes, dreSubRes, finRes, feesRes] = await Promise.all([
+      // Faturamento do período anterior até o fim do atual, numa consulta só.
+      const fromYMD = fromISO.slice(0, 10), toYMD = toDate ? toISO.slice(0, 10) : "9999-12-31";
+      const prevFromYMD = prevFromISO.slice(0, 10), prevToYMD = prevToISO.slice(0, 10);
+
+      const [, revRes, stockRes, invRes, movRes, dreCatRes, dreSubRes, finRes, feesRes] = await Promise.all([
         dbGetCurrentContext?.(),
-        dbListRevenueEntries(tid, fromISO, toDate ? toISO : null),
-        dbListRevenueEntries(tid, prevFromISO, prevToISO),
+        dbRevenueDaily(tid, prevFromYMD, toDate ? toYMD : null),
         dbListStockItems(tid),
-        dbListInventories(tid),
-        // cmvDaily (faturamento por operação dos cards CMV/Ranking): respeita o filtro do header.
-        dbListCmvDaily(tid, feesFromYMD, feesToYMD),
-        // periodMovements: respeita o filtro de período do header (KPIs de fluxo + cards CMV/Ranking).
-        dbListStockMovements(tid, fromISO, toISO, { limit: 5000 }),
+        dbListInventories(tid, { last: true }),
+        // Totais do período por insumo × operação (KPIs de fluxo + cards CMV/Ranking).
+        dbStockSummary(tid, fromISO, toISO, "all"),
         dbListDreCategories?.(tid) || { data: null },
         dbListDreSubcategories?.(tid) || { data: null },
         dbListFinanceEntries?.(tid, financePeriod) || { data: null },
         dbDeliveryFees?.(tid, feesFromYMD, feesToYMD) || { data: null },
       ]);
       if (cancelled) return;
-      // Splits das requisições de uso compartilhado que aparecem nas saídas do período —
-      // p/ ratear o CMV por operação pelos pct (em vez de 100% na operação primária).
-      const cmvMovs = periodMovRes.data || [];
-      const reqIds = cmvMovs
-        .filter((mv) => mv.referenceType === "kitchen_request" && mv.referenceId)
-        .map((mv) => mv.referenceId);
-      const splitsRes = await dbListSharedSplits?.(tid, reqIds) || { data: {} };
-      if (cancelled) return;
+      const revBetween = (a, b) => (revRes.data || []).filter((r) => r.date >= a && r.date <= b);
       setDbData({
-        revenue:          revRes.data || [],
-        revenuePrev:      revPrevRes.data || [],
+        revenue:          revBetween(fromYMD, toYMD),
+        revenuePrev:      revBetween(prevFromYMD, prevToYMD),
         stock:            stockRes.data || [],
         inventories:      invRes.data || [],
-        cmvDaily:         cmvRes.data || [],
-        sharedSplits:     splitsRes.data || {},
-        periodMovements:  periodMovRes.data || [],
+        cmvDaily:         revBetween(feesFromYMD, feesToYMD),
+        sharedSplits:     movRes.splits || {},
+        periodMovements:  movRes.data || [],
         dreCategories:    dreCatRes.data || [],
         dreSubcategories: dreSubRes.data || [],
         financeEntries:   finRes.data || [],
@@ -352,7 +346,8 @@ function Dashboard({ scope, setPage }) {
         <StockFlowDetailModal
           direction={flowDetail}
           periodLabel={periodLabel}
-          movements={dbData.periodMovements || []}
+          from={dashPeriodRange(period).fromISO}
+          to={dashPeriodRange(period).toISO}
           onClose={() => setFlowDetail(null)}
         />
       )}
@@ -1283,13 +1278,29 @@ function DashLogisticsCard({ dt, fees, loading, onOpenTimes, onOpen, compact = f
 
 
 // Modal · histórico de entradas ou saídas do período (drill-down dos FlowKpi).
-// `direction`: "in" (entradas) | "out" (saídas e perdas)
-function StockFlowDetailModal({ direction, periodLabel, movements, onClose }) {
+// `direction`: "in" (entradas) | "out" (saídas e perdas). A lista linha a linha é buscada
+// só ao abrir — os KPIs usam os totais somados no banco.
+function StockFlowDetailModal({ direction, periodLabel, from, to, onClose }) {
   const isIn = direction === "in";
+  const [movements, setMovements] = useState(null); // null = carregando
+  const [loadError, setLoadError] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const ctx = await dbGetCurrentContext?.();
+      const tid = ctx?.tenant?.id;
+      const res = tid ? await dbListStockMovements(tid, from, to, { limit: 50000 }) : { error: new Error("sem conexão") };
+      if (cancelled) return;
+      if (res.error) setLoadError(res.error.message || String(res.error));
+      setMovements(res.data || []);
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   const filtered = useMemo(() => {
     const rows = [];
-    for (const mv of movements) {
+    for (const mv of movements || []) {
       const delta = Number(mv.delta || 0);
       const isInbound  = mv.kind === "in" || (mv.kind === "adjust" && delta > 0);
       const isOutbound = mv.kind === "out" || mv.kind === "loss" || mv.kind === "expiration"
@@ -1321,7 +1332,7 @@ function StockFlowDetailModal({ direction, periodLabel, movements, onClose }) {
   return (
     <Modal
       title={`${isIn ? "Entradas" : "Saídas"} de estoque · ${periodLabel}`}
-      subtitle={`${filtered.length} ${filtered.length === 1 ? "movimentação" : "movimentações"} · total R$ ${total.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+      subtitle={movements == null ? "carregando…" : `${filtered.length} ${filtered.length === 1 ? "movimentação" : "movimentações"} · total R$ ${total.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
       onClose={onClose}
       width={880}
       footer={
@@ -1332,7 +1343,9 @@ function StockFlowDetailModal({ direction, periodLabel, movements, onClose }) {
     >
       {filtered.length === 0 ? (
         <div style={{ padding: 36, textAlign: "center", fontSize: 12.5, color: "var(--fg-3)" }}>
-          Sem {isIn ? "entradas" : "saídas"} no período.
+          {movements == null ? "Carregando movimentações…"
+            : loadError ? `Não foi possível carregar: ${loadError}`
+            : `Sem ${isIn ? "entradas" : "saídas"} no período.`}
         </div>
       ) : (
         <table className="table" data-density="compact">

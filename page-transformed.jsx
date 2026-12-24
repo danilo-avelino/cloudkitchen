@@ -602,19 +602,14 @@ function TransformedConsumption({ tid, isCentral, transfers, stockItems }) {
       const fromIso = r.from != null ? new Date(r.from).toISOString() : null;
       const toIso   = r.to   != null ? new Date(r.to).toISOString()   : null;
       const [movRes, opRes] = await Promise.all([
-        dbListStockMovements(tid, fromIso, toIso, { limit: 10000 }),
+        dbStockSummary(tid, fromIso, toIso, "all"),
         dbListOperations(tid),
       ]);
       if (cancelled) return;
       if (movRes?.error) { setLoadError(movRes.error.message || String(movRes.error)); setMovements([]); return; }
       const movs = movRes?.data || [];
-      const reqIds = movs
-        .filter((m) => m.referenceType === "kitchen_request" && m.referenceId)
-        .map((m) => m.referenceId);
-      const spRes = await dbListSharedSplits(tid, reqIds);
-      if (cancelled) return;
       setOperations(opRes?.data || []);
-      setSplits(spRes?.data || {});
+      setSplits(movRes?.splits || {});
       setMovements(movs);
     })();
     return () => { cancelled = true; };

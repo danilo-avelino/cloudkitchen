@@ -97,17 +97,16 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
       try {
         const currentPeriod = new Date().toISOString().slice(0, 7);
         const [reqRes, checkRes, entriesRes] = await Promise.all([
-          dbListKitchenRequests(user.tenantId),
+          dbCountKitchenRequestsPending(user.tenantId),
           typeof dbListClosingChecklist === "function" ? dbListClosingChecklist(user.tenantId) : Promise.resolve({ data: [] }),
           typeof dbListFinanceEntries  === "function" ? dbListFinanceEntries(user.tenantId, currentPeriod)  : Promise.resolve({ data: [] }),
         ]);
         if (cancelled) return;
-        const requests   = reqRes?.data   || [];
         const checklist  = checkRes?.data || [];
         const entries    = entriesRes?.data || [];
         // Somado logo abaixo com as solicitações da produção — as duas filas
         // moram na mesma tela, então o alerta do menu é um só.
-        const kitchenPending = requests.filter((r) => r.status === "pending").length;
+        const kitchenPending = reqRes?.count || 0;
         setPendingReq(kitchenPending);
 
         // Conta itens obrigatórios ainda pendentes neste mês com urgência soon/overdue.

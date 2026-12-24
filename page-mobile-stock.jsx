@@ -31,7 +31,7 @@ function MobileStock({ scope = "all" }) {
   const [categories, setCategories] = useState([]);
   const [dbCategories, setDbCategories] = useState([]); // [{id,name,...}] p/ CategoriesView
   const [suppliers, setSuppliers] = useState([]);
-  const [movements, setMovements] = useState([]);     // stock_movements dos últimos 30 dias
+  const [movements, setMovements] = useState([]);     // totais por insumo dos últimos 30 dias (dbStockSummary)
   const [movesReady, setMovesReady] = useState(false); // false = consumo ainda desconhecido
   const [tenantId, setTenantId] = useState(null);
   const [source, setSource] = useState("mock");
@@ -96,7 +96,7 @@ function MobileStock({ scope = "all" }) {
     let cancelled = false, timer = null;
     const load = async () => {
       const from30 = new Date(Date.now() - 30 * 864e5);
-      const res = await dbListStockMovements(tenantId, from30.toISOString(), null, { limit: 15000 });
+      const res = await dbStockSummary(tenantId, from30.toISOString(), null, "all");
       if (!cancelled) { setMovements(res.data || []); setMovesReady(true); }
     };
     const reloadItems = async () => {
@@ -628,7 +628,7 @@ function MobileStock({ scope = "all" }) {
       )}
 
       {flowDetail && window.StockFlowDetailModal && (
-        <window.StockFlowDetailModal direction={flowDetail} periodLabel="Últimos 30 dias" movements={movements} onClose={() => setFlowDetail(null)} />
+        <window.StockFlowDetailModal direction={flowDetail} periodLabel="Últimos 30 dias" from={new Date(Date.now() - 30 * 864e5).toISOString()} to={null} onClose={() => setFlowDetail(null)} />
       )}
       {valueModal && (
         <StockValueSheet items={items} onClose={() => setValueModal(false)} />

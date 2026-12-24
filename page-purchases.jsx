@@ -78,22 +78,31 @@ function Purchases() {
         const tid = ctx?.tenant?.id;
         setTenantId(tid || null);
         if (!tid) return;
+        // Os últimos 60 dias abrem a tela; o histórico inteiro, pedido junto, completa em seguida.
+        const sinceIso = new Date(Date.now() - 60 * 864e5).toISOString();
+        const full = Promise.all([dbListPurchaseOrders(tid), dbListGoodsReceipts(tid)]);
         const [listsRes, receiptsRes, stockRes] = await Promise.all([
-          dbListPurchaseOrders(tid),
-          dbListGoodsReceipts(tid),
+          dbListPurchaseOrders(tid, { sinceIso }),
+          dbListGoodsReceipts(tid, { sinceIso }),
           dbListStockItems(tid),
         ]);
         if (cancelled) return;
-        if (listsRes.source === "db") {
-          setLists(listsRes.data || []);
-          setSource("db");
-        }
-        if (receiptsRes.source === "db") {
-          setReceipts(receiptsRes.data || []);
-        }
+        const show = (l, r) => {
+          if (l.source === "db") {
+            setLists(l.data || []);
+            setSource("db");
+          }
+          if (r.source === "db") {
+            setReceipts(r.data || []);
+          }
+        };
+        show(listsRes, receiptsRes);
         if (stockRes.source === "db") {
           setStockItems(stockRes.data || []);
         }
+        setPageLoading(false);
+        const [allLists, allReceipts] = await full;
+        if (!cancelled) show(allLists, allReceipts);
       } finally {
         if (!cancelled) setPageLoading(false);
       }

@@ -70,17 +70,15 @@ function useBonusNipponData() {
         const periodToIso = new Date(curMon + "T00:00:00").toISOString();
 
         const [revRes, movRes, salRes] = await Promise.all([
-          window.dbListRevenueEntries(tid, fromDate, toDate),
-          window.dbListStockMovements(tid, fromIso, toEnd, { limit: 20000 }),
+          window.dbRevenueDaily(tid, fromDate, toDate),
+          window.dbStockSummary(tid, fromIso, toEnd, "week"),
           window.dbListSalmonRequested(tid, periodFromIso, periodToIso),
         ]);
         const err = revRes.error || movRes.error || salRes.error;
         if (err) throw err;
         const movs = movRes.data || [];
-        const reqIds = movs.filter((m) => m.referenceType === "kitchen_request" && m.referenceId).map((m) => m.referenceId);
-        const splitsRes = await window.dbListSharedSplits(tid, reqIds);
         const splits = {};
-        for (const [rid, arr] of Object.entries(splitsRes.data || {})) {
+        for (const [rid, arr] of Object.entries(movRes.splits || {})) {
           splits[rid] = arr.map((s) => ({ slug: window.MOCK.opById(s.op)?.slug || s.op, pct: s.pct }));
         }
         const weeks = window.buildWeeklyRows(revRes.data || [], movs, splits, op.slug);

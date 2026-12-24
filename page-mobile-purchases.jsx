@@ -42,11 +42,22 @@ function MobilePurchases() {
         const tid = ctx?.tenant?.id;
         setTenantId(tid || null);
         if (!tid) return;
-        const [l, r, s] = await Promise.all([dbListPurchaseOrders(tid), dbListGoodsReceipts(tid), dbListStockItems(tid)]);
+        // Os últimos 60 dias abrem a tela; o histórico inteiro, pedido junto, completa em seguida.
+        const sinceIso = new Date(Date.now() - 60 * 864e5).toISOString();
+        const full = Promise.all([dbListPurchaseOrders(tid), dbListGoodsReceipts(tid)]);
+        const [l, r, s] = await Promise.all([
+          dbListPurchaseOrders(tid, { sinceIso }), dbListGoodsReceipts(tid, { sinceIso }), dbListStockItems(tid),
+        ]);
         if (cancelled) return;
-        if (l.source === "db") { setLists(l.data || []); setSource("db"); }
-        if (r.source === "db") setReceipts(r.data || []);
+        const show = (lists, receipts) => {
+          if (lists.source === "db") { setLists(lists.data || []); setSource("db"); }
+          if (receipts.source === "db") setReceipts(receipts.data || []);
+        };
+        show(l, r);
         if (s.source === "db") setStockItems(s.data || []);
+        setPageLoading(false);
+        const [allLists, allReceipts] = await full;
+        if (!cancelled) show(allLists, allReceipts);
       } finally { if (!cancelled) setPageLoading(false); }
     })();
     return () => { cancelled = true; };

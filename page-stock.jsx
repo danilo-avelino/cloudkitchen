@@ -24,7 +24,7 @@ function Stock({ scope }) {
   const [categoryPendingDelete, setCategoryPendingDelete] = useState(null);
   const [deletingCategory, setDeletingCategory] = useState(false);
   // KPIs operacionais (mês atual) — para estoquistas que não acessam o dashboard
-  const [movements, setMovements] = useState([]);     // stock_movements dos últimos 30 dias
+  const [movements, setMovements] = useState([]);     // totais por insumo dos últimos 30 dias (dbStockSummary)
   const [movesReady, setMovesReady] = useState(false); // false = consumo ainda desconhecido
   // Drill-down dos KPIs de entrada/saída — clona o modal do dashboard
   const [flowDetail, setFlowDetail] = useState(null); // null | "in" | "out"
@@ -104,7 +104,7 @@ function Stock({ scope }) {
       // Últimos 30 dias: alimenta o "Movimento · 30 dias" e o consumo médio de
       // cada insumo (cobertura em dias e "Parado" = zerado sem saída na janela).
       const from30 = new Date(Date.now() - 30 * 864e5);
-      const movRes = await dbListStockMovements(tenantId, from30.toISOString(), null, { limit: 15000 });
+      const movRes = await dbStockSummary(tenantId, from30.toISOString(), null, "all");
       if (cancelled) return;
       setMovements(movRes.data || []);
       setMovesReady(true);
@@ -878,7 +878,8 @@ function Stock({ scope }) {
         <window.StockFlowDetailModal
           direction={flowDetail}
           periodLabel="Últimos 30 dias"
-          movements={movements}
+          from={new Date(Date.now() - 30 * 864e5).toISOString()}
+          to={null}
           onClose={() => setFlowDetail(null)}
         />
       )}

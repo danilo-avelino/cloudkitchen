@@ -67,36 +67,30 @@ function MobileDashboard({ scope = "all", setPage }) {
       // Compras do mês: competência do mês inicial do período (mesmo critério do desktop).
       const financePeriod = `${fromDate.getFullYear()}-${String(fromDate.getMonth() + 1).padStart(2, "0")}`;
 
-      const [revRes, revPrevRes, stockRes, invRes, movRes, cmvRes, dreCatRes, dreSubRes, finRes, feesRes] = await Promise.all([
-        dbListRevenueEntries(tid, fromISO, toDate ? toISO : null),
-        dbListRevenueEntries(tid, prevFromISO, prevToISO),
+      const fromYMD = fromISO.slice(0, 10), toYMD = toDate ? toISO.slice(0, 10) : "9999-12-31";
+      const prevFromYMD = prevFromISO.slice(0, 10), prevToYMD = prevToISO.slice(0, 10);
+
+      const [revRes, stockRes, invRes, movRes, dreCatRes, dreSubRes, finRes, feesRes] = await Promise.all([
+        dbRevenueDaily(tid, prevFromYMD, toDate ? toYMD : null),
         dbListStockItems(tid),
-        dbListInventories(tid),
-        dbListStockMovements(tid, fromISO, toISO, { limit: 5000 }),
-        dbListCmvDaily(tid, cmvFrom, cmvTo),
+        dbListInventories(tid, { last: true }),
+        dbStockSummary(tid, fromISO, toISO, "all"),
         dbListDreCategories?.(tid) || { data: null },
         dbListDreSubcategories?.(tid) || { data: null },
         dbListFinanceEntries?.(tid, financePeriod) || { data: null },
         dbDeliveryFees?.(tid, cmvFrom, cmvTo) || { data: null },
       ]);
       if (cancelled) return;
-
-      // Splits das requisições de uso compartilhado — p/ ratear o CMV por operação.
-      const movs = movRes.data || [];
-      const reqIds = movs
-        .filter((mv) => mv.referenceType === "kitchen_request" && mv.referenceId)
-        .map((mv) => mv.referenceId);
-      const splitsRes = await dbListSharedSplits?.(tid, reqIds) || { data: {} };
-      if (cancelled) return;
+      const revBetween = (a, b) => (revRes.data || []).filter((r) => r.date >= a && r.date <= b);
 
       setDbData({
-        revenue: revRes.data || [],
-        revenuePrev: revPrevRes.data || [],
+        revenue: revBetween(fromYMD, toYMD),
+        revenuePrev: revBetween(prevFromYMD, prevToYMD),
         stock: stockRes.data || [],
         inventories: invRes.data || [],
-        periodMovements: movs,
-        cmvDaily: cmvRes.data || [],
-        sharedSplits: splitsRes.data || {},
+        periodMovements: movRes.data || [],
+        cmvDaily: revBetween(cmvFrom, cmvTo),
+        sharedSplits: movRes.splits || {},
         dreCategories: dreCatRes.data || [],
         dreSubcategories: dreSubRes.data || [],
         financeEntries: finRes.data || [],

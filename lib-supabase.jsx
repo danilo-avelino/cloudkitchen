@@ -89,6 +89,7 @@ async function dbOrMock(dbFn, mockResult) {
 // =====================================================================
 async function dbSignIn(email, password) {
   if (!_client) throw new Error("Supabase não inicializado");
+  _clearContext();
   const { data, error } = await _client.auth.signInWithPassword({ email, password });
   if (error) throw error;
   return data;
@@ -120,8 +121,10 @@ async function dbUpdatePassword(newPassword) {
 // qualquer aparelho. O email evita ler/gravar na conta errada quando a sessão do
 // app (ex.: login MOCK) não é a mesma do Supabase.
 async function dbGetUserTheme(email) {
-  if (!_client) return null;
-  const { data } = await _client.auth.getUser();
+  const session = await dbGetSession();
+  if (!session) return null;
+  // Com o token explícito, a consulta não segura a trava do Auth (que faria todas as outras esperarem).
+  const { data } = await _client.auth.getUser(session.access_token);
   if (data?.user?.email?.toLowerCase() !== email?.toLowerCase()) return null;
   return data.user.user_metadata?.theme || null;
 }
@@ -147,6 +150,7 @@ try { _activeTenantId = localStorage.getItem("stockkitchen.activeTenant.v1") || 
 function dbGetActiveTenant() { return _activeTenantId; }
 function dbSetActiveTenant(id) {
   _activeTenantId = id || null;
+  _clearContext();
   try {
     if (id) localStorage.setItem("stockkitchen.activeTenant.v1", id);
     else localStorage.removeItem("stockkitchen.activeTenant.v1");
@@ -157,77 +161,97 @@ function dbSetActiveTenant(id) {
 // Retorna { profile, member, tenant, members, tenants } ou null se algo falhar.
 // `member`/`tenant` refletem o tenant ATIVO (override ou primeiro); `tenants`
 // lista todos os vínculos (id, name, role, modules, ops) p/ o seletor de conta.
+// Guardado por 5 min: menu, sino e tela pedem o mesmo contexto a cada navegação.
+// Só acelera a tela — quem libera dado é a RLS, consultada em toda leitura.
+const CONTEXT_TTL = 5 * 60000;
+let _ctx = null; // { key, at, promise }
+function _clearContext() { _ctx = null; }
+
 async function dbGetCurrentContext() {
   if (!_client) return null;
   try {
-    const { data: { user } } = await _client.auth.getUser();
+    const { data: { session } } = await _client.auth.getSession();
+    const user = session?.user;
     if (!user) return null;
-    const { data: profile } = await _client.from("profiles").select("*").eq("id", user.id).maybeSingle();
-    // Seleciona modules separadamente — se a migration de Fase 14 ainda não foi
-    // aplicada (coluna inexistente), cai pra select básico em vez de quebrar tudo.
-    let members = null;
-    {
-      const full = await _client.from("tenant_members")
-        .select("tenant_id, role, ops, modules").eq("user_id", user.id);
-      if (full.error) {
-        const basic = await _client.from("tenant_members")
-          .select("tenant_id, role, ops").eq("user_id", user.id);
-        members = basic.data;
-      } else {
-        members = full.data;
-      }
-    }
-    // Membership ativo: respeita o override do seletor "Trocar conta" se ele
-    // apontar pra um tenant que o usuário realmente é membro; senão, o primeiro.
-    const member = (() => {
-      if (!members?.length) return null;
-      if (_activeTenantId) {
-        const found = members.find((m) => m.tenant_id === _activeTenantId);
-        if (found) return found;
-      }
-      return members[0];
-    })();
-    // Nomes de todos os tenants do usuário, p/ o seletor de conta na topbar.
-    let tenants = [];
-    if (members?.length) {
-      const ids = members.map((m) => m.tenant_id);
-      const { data: ts } = await _client.from("tenants").select("id, name").in("id", ids);
-      const nameById = Object.fromEntries((ts || []).map((t) => [t.id, t.name]));
-      tenants = members.map((m) => ({
-        id: m.tenant_id,
-        name: nameById[m.tenant_id] || "Tenant",
-        role: m.role,
-        modules: Array.isArray(m.modules) ? m.modules : null,
-        ops: m.ops || [],
-      }));
-    }
-    let tenant = null;
-    if (member) {
-      const { data: t } = await _client.from("tenants").select("*").eq("id", member.tenant_id).maybeSingle();
-      tenant = t;
-      // Popula window.MOCK.OPERATIONS com dados reais do DB para que páginas
-      // que ainda usam MOCK.OPERATIONS (modais, dropdowns) vejam as ops reais.
-      try {
-        const { data: ops } = await _client.from("operations")
-          .select("id, slug, name, short_label, color, ifood_handle, cmv_goal_pct, sort_order")
-          .eq("tenant_id", member.tenant_id)
-          .eq("is_active", true)
-          .order("sort_order", { ascending: true });
-        if (ops && window.MOCK) {
-          window.MOCK.OPERATIONS = ops.map((o) => ({
-            id: o.id, slug: o.slug, name: o.name,
-            short: o.short_label, color: o.color || "#8a9098",
-            iFood: o.ifood_handle,
-            cmvGoal: o.cmv_goal_pct != null ? Number(o.cmv_goal_pct) : null,
-          }));
-        }
-      } catch {}
-    }
-    return { user, profile, member, tenant, members, tenants };
+    const key = `${user.id}|${_activeTenantId || ""}`;
+    if (_ctx?.key === key && Date.now() - _ctx.at < CONTEXT_TTL) return await _ctx.promise;
+    const entry = { key, at: Date.now(), promise: _loadContext(user) };
+    _ctx = entry;
+    let ctx = null;
+    try { ctx = await entry.promise; }
+    finally { if (!ctx?.complete && _ctx === entry) _ctx = null; } // falha não fica guardada
+    return ctx;
   } catch (e) {
     console.warn("dbGetCurrentContext falhou", e);
     return null;
   }
+}
+
+async function _loadContext(user) {
+  const [profileRes, membersRes] = await Promise.all([
+    _client.from("profiles").select("*").eq("id", user.id).maybeSingle(),
+    _client.from("tenant_members").select("tenant_id, role, ops, modules").eq("user_id", user.id),
+  ]);
+  const profile = profileRes.data;
+  const members = membersRes.data;
+  // Membership ativo: respeita o override do seletor "Trocar conta" se ele
+  // apontar pra um tenant que o usuário realmente é membro; senão, o primeiro.
+  const member = members?.find((m) => m.tenant_id === _activeTenantId) || members?.[0] || null;
+  let tenants = [], tenant = null, complete = !profileRes.error && !membersRes.error;
+  if (member) {
+    const [tenantsRes, opsRes] = await Promise.all([
+      _client.from("tenants").select("*").in("id", members.map((m) => m.tenant_id)),
+      _client.from("operations")
+        .select("id, slug, name, short_label, color, ifood_handle, cmv_goal_pct, sort_order")
+        .eq("tenant_id", member.tenant_id)
+        .eq("is_active", true)
+        .order("sort_order", { ascending: true }),
+    ]);
+    complete = complete && !tenantsRes.error && !opsRes.error;
+    const byId = Object.fromEntries((tenantsRes.data || []).map((t) => [t.id, t]));
+    tenant = byId[member.tenant_id] || null;
+    // Todos os tenants do usuário, p/ o seletor de conta na topbar.
+    tenants = members.map((m) => ({
+      id: m.tenant_id,
+      name: byId[m.tenant_id]?.name || "Tenant",
+      role: m.role,
+      modules: Array.isArray(m.modules) ? m.modules : null,
+      ops: m.ops || [],
+    }));
+    // Popula window.MOCK.OPERATIONS com dados reais do DB para que páginas
+    // que ainda usam MOCK.OPERATIONS (modais, dropdowns) vejam as ops reais.
+    if (opsRes.data && window.MOCK) {
+      window.MOCK.OPERATIONS = opsRes.data.map((o) => ({
+        id: o.id, slug: o.slug, name: o.name,
+        short: o.short_label, color: o.color || "#8a9098",
+        iFood: o.ifood_handle,
+        cmvGoal: o.cmv_goal_pct != null ? Number(o.cmv_goal_pct) : null,
+      }));
+    }
+  }
+  return { user, profile, member, tenant, members, tenants, complete };
+}
+
+// PostgREST corta a resposta em 1000 linhas (max-rows) sem erro. `build(selectOpts)`
+// monta a consulta com ordem estável (desempate por id). A 1ª página traz o total e as
+// outras saem juntas, no máximo 6 por vez.
+const FETCH_PAGE = 1000;
+async function _fetchAllRows(build, limit = Infinity) {
+  const page = (off, opts) => build(opts).range(off, Math.min(off + FETCH_PAGE, limit) - 1);
+  const first = await page(0, { count: "exact" });
+  if (first.error) return { data: null, error: first.error };
+  const rows = first.data || [];
+  const total = Math.min(first.count || 0, limit);
+  const offsets = [];
+  for (let off = FETCH_PAGE; off < total; off += FETCH_PAGE) offsets.push(off);
+  for (let i = 0; i < offsets.length; i += 6) {
+    const res = await Promise.all(offsets.slice(i, i + 6).map((off) => page(off)));
+    for (const { data, error } of res) {
+      if (error) return { data: null, error };
+      rows.push(...(data || []));
+    }
+  }
+  return { data: rows, error: null };
 }
 
 // =====================================================================
@@ -276,6 +300,7 @@ async function dbInsertOperation(tenantId, op) {
     cmv_goal_pct: op.cmv_goal_pct ?? null,
     sort_order:   op.sort_order ?? 99,
   }).select().single();
+  _clearContext();
   return { data, error };
 }
 
@@ -294,6 +319,7 @@ async function dbUpdateOperation(id, patch) {
     .eq("id", id)
     .select()
     .single();
+  _clearContext();
   return { data, error };
 }
 
@@ -303,6 +329,7 @@ async function dbDeleteOperation(id) {
   }
   // Soft delete · marca is_active = false (preserva histórico de FKs)
   const { error } = await _client.from("operations").update({ is_active: false }).eq("id", id);
+  _clearContext();
   return { error };
 }
 
@@ -736,13 +763,9 @@ async function dbApplyStockMovement(tenantId, itemId, deltaQty, kind = "out", re
 // `fromIso` / `toIso` são timestamps ISO; `toIso` opcional (sem limite superior).
 async function dbListStockMovements(tenantId, fromIso, toIso, { limit = 500, stockItemId = null } = {}) {
   if (!isDbOnline() || !_client) return { data: null, source: "mock", error: null };
-  // PostgREST corta a resposta em 1000 linhas (max-rows) mesmo com .limit() maior.
-  // Como a ordenação é DESC, o corte descarta silenciosamente os dias mais antigos
-  // da janela (bug do CMV de qui 04/06 zerado) — então busca em páginas via .range().
-  const PAGE = 1000;
-  const rows = [];
-  let error = null;
-  for (let offset = 0; offset < limit; offset += PAGE) {
+  // Em páginas (_fetchAllRows): com ordem DESC, o corte de 1000 linhas do PostgREST
+  // descartava em silêncio os dias mais antigos (bug do CMV de qui 04/06 zerado).
+  const { data: rows, error } = await _fetchAllRows((opts) => {
     let q = _client
       .from("stock_movements")
       .select(`
@@ -750,19 +773,15 @@ async function dbListStockMovements(tenantId, fromIso, toIso, { limit = 500, sto
         reference_type, reference_id, loss_reason,
         stock_item:stock_items(id, name, unit, compose_cmv, category:stock_categories(id, name)),
         operation:operations(id, slug, name, short_label, color)
-      `)
+      `, opts)
       .eq("tenant_id", tenantId)
       .order("performed_at", { ascending: false })
-      .order("id", { ascending: false })
-      .range(offset, Math.min(offset + PAGE, limit) - 1);
+      .order("id", { ascending: false });
     if (stockItemId) q = q.eq("stock_item_id", stockItemId);
     if (fromIso) q = q.gte("performed_at", fromIso);
     if (toIso)   q = q.lt("performed_at", toIso);
-    const { data, error: pageError } = await q;
-    if (pageError) { error = pageError; break; }
-    rows.push(...(data || []));
-    if (!data || data.length < Math.min(PAGE, limit - offset)) break; // última página
-  }
+    return q;
+  }, limit);
   if (error) return { data: null, source: "mock", error };
   const mapped = rows.map((m) => ({
     id:    m.id,
@@ -1032,6 +1051,15 @@ async function dbListKitchenRequests(tenantId, options = {}) {
   return { data: (data || []).map(mapKitchenRequestFromDb), source: "db", error: null };
 }
 
+// Contador do menu: só o número, sem baixar as requisições.
+async function dbCountKitchenRequestsPending(tenantId) {
+  if (!isDbOnline() || !_client) return { count: 0, error: null };
+  const { count, error } = await _client.from("kitchen_requests")
+    .select("id", { count: "exact", head: true })
+    .eq("tenant_id", tenantId).eq("status", "pending");
+  return { count: count || 0, error };
+}
+
 async function dbInsertKitchenRequest(tenantId, draft) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   const { items = [], splits: draftSplits = null, ...header } = draft;
@@ -1227,8 +1255,7 @@ async function dbRemoveFavoriteItem(tenantId, stockItemId) {
 // stock_alert_user_state.read_until ("marcar todos") + stock_alert_reads.
 // =====================================================================
 async function _dbCurrentUserId() {
-  const { data } = await _client.auth.getUser();
-  return data?.user?.id || null;
+  return (await dbGetSession())?.user?.id || null;
 }
 
 async function dbListStockAlerts(tenantId, { days = 30 } = {}) {
@@ -1388,17 +1415,19 @@ function mapPurchaseOrderFromDb(row) {
   };
 }
 
-async function dbListPurchaseOrders(tenantId) {
+// `sinceIso`: só as listas criadas a partir daí (1ª pintura da tela de Compras).
+async function dbListPurchaseOrders(tenantId, { sinceIso = null } = {}) {
   if (!isDbOnline() || !_client) return { data: null, source: "mock", error: null };
-  const { data, error } = await _client.from("purchase_orders")
+  let q = _client.from("purchase_orders")
     .select(`
       id, code, status, expected_delivery_date, ordered_at, received_at,
       invoice_number, total_override, notes, created_at,
       supplier_id, supplier:suppliers(id, name),
       items:purchase_order_items(id, display_name, qty, unit, unit_cost, line_cost, received_qty, stock_item_id, sort_order, reason)
     `)
-    .eq("tenant_id", tenantId)
-    .order("created_at", { ascending: false });
+    .eq("tenant_id", tenantId);
+  if (sinceIso) q = q.gte("created_at", sinceIso);
+  const { data, error } = await q.order("created_at", { ascending: false });
   if (error) return { data: null, source: "mock", error };
 
   // Agrupa POs por prefixo do code (LCO-XXXXXX-FORN → LCO-XXXXXX) para mostrar
@@ -1531,16 +1560,17 @@ function mapGoodsReceiptFromDb(row) {
   };
 }
 
-async function dbListGoodsReceipts(tenantId) {
+async function dbListGoodsReceipts(tenantId, { sinceIso = null } = {}) {
   if (!isDbOnline() || !_client) return { data: null, source: "mock", error: null };
-  const { data, error } = await _client.from("goods_receipts")
+  let q = _client.from("goods_receipts")
     .select(`
       id, code, status, nf_number, notes, received_at,
       purchase_order_id, supplier_id, supplier:suppliers(id, name),
-      items:goods_receipt_items(*)
+      items:goods_receipt_items(id, purchase_order_item_id, stock_item_id, display_name, qty_ordered, qty_received, unit, unit_cost, line_cost, divergent, divergence_reason)
     `)
-    .eq("tenant_id", tenantId)
-    .order("received_at", { ascending: false });
+    .eq("tenant_id", tenantId);
+  if (sinceIso) q = q.gte("created_at", sinceIso);
+  const { data, error } = await q.order("received_at", { ascending: false });
   if (error) return { data: null, source: "mock", error };
   return { data: (data || []).map(mapGoodsReceiptFromDb), source: "db", error: null };
 }
@@ -2050,16 +2080,18 @@ function mapInventoryFromDb(row) {
   };
 }
 
-async function dbListInventories(tenantId) {
+// `last`: só o último finalizado (card de precisão do Dashboard).
+async function dbListInventories(tenantId, { last = false } = {}) {
   if (!isDbOnline() || !_client) return { data: null, source: "mock", error: null };
-  const { data, error } = await _client.from("inventory_sessions")
+  let q = _client.from("inventory_sessions")
     .select(`
       id, name, started_at, finished_at, status, score, financial_impact,
       scope_categories, responsible_name, responsible_role,
-      items:inventory_session_items(*)
+      items:inventory_session_items(stock_item_id, display_name, category_name, unit, expected_qty, counted_qty, unit_cost)
     `)
-    .eq("tenant_id", tenantId)
-    .order("started_at", { ascending: false });
+    .eq("tenant_id", tenantId);
+  if (last) q = q.eq("status", "finalized").order("finished_at", { ascending: false, nullsFirst: false }).limit(1);
+  const { data, error } = await q.order("started_at", { ascending: false });
   if (error) return { data: null, source: "mock", error };
   return { data: (data || []).map(mapInventoryFromDb), source: "db", error: null };
 }
@@ -2707,26 +2739,18 @@ async function dbListDreSubcategories(tenantId) {
 }
 
 // Lançamentos com `column` (competence_date ou payment_date) entre `start` e `end`
-// (YYYY-MM-DD, inclusivos). PostgREST corta a resposta em 1000 linhas (max-rows) sem
-// erro; com a ordem DESC o corte sumia com os lançamentos mais antigos da janela —
-// então pagina via .range() com desempate por id (paginação estável).
+// (YYYY-MM-DD, inclusivos). Em páginas: com a ordem DESC, o corte de 1000 linhas do
+// PostgREST sumia com os lançamentos mais antigos da janela.
 async function _listFinanceEntriesBetween(tenantId, start, end, column = "competence_date") {
-  const PAGE = 1000;
-  const rows = [];
-  for (let offset = 0; ; offset += PAGE) {
-    const { data, error } = await _client
-      .from("finance_entries")
-      .select("*, subcategory:dre_subcategories(id, name, category_id)")
-      .eq("tenant_id", tenantId)
-      .gte(column, start)
-      .lte(column, end)
-      .order(column, { ascending: false })
-      .order("id", { ascending: true })
-      .range(offset, offset + PAGE - 1);
-    if (error) return { data: null, source: "mock", error };
-    rows.push(...(data || []));
-    if (!data || data.length < PAGE) break;
-  }
+  const { data: rows, error } = await _fetchAllRows((opts) => _client
+    .from("finance_entries")
+    .select("*, subcategory:dre_subcategories(id, name, category_id)", opts)
+    .eq("tenant_id", tenantId)
+    .gte(column, start)
+    .lte(column, end)
+    .order(column, { ascending: false })
+    .order("id", { ascending: true }));
+  if (error) return { data: null, source: "mock", error };
   return { data: rows.map(mapFinanceEntryFromDb), source: "db", error: null };
 }
 
@@ -3220,143 +3244,85 @@ async function dbDeleteDreSubcategory(id) {
   return { error };
 }
 
-// =====================================================================
-// CMV · daily CMV por operação + top consumed items
-// =====================================================================
-async function dbListCmvDaily(tenantId, fromDate, toDate) {
+// Faturamento já somado por dia × operação, no banco (RPC revenue_daily, sob a RLS):
+// [{ date: "YYYY-MM-DD", op (slug), operationId, revenue, ordersCount }]. `toDate` opcional.
+async function dbRevenueDaily(tenantId, fromDate, toDate = null) {
   if (!isDbOnline() || !_client) return { data: null, source: "mock", error: null };
-  const { data, error } = await _client
-    .from("revenue_entries")
-    .select("business_date, operation_id, cogs, operation:operations(slug), revenue_payment_breakdown(amount)")
-    .eq("tenant_id", tenantId)
-    .gte("business_date", fromDate)
-    .lte("business_date", toDate);
+  const { data, error } = await _client.rpc("revenue_daily", { p_tenant: tenantId, p_from: fromDate, p_to: toDate });
   if (error) return { data: null, source: "mock", error };
-
-  const grouped = {};
-  for (const row of data || []) {
-    const key = `${row.business_date}|${row.operation?.slug}`;
-    if (!grouped[key]) {
-      grouped[key] = { date: row.business_date, op: row.operation?.slug, revenue: 0, cogs: 0 };
-    }
-    grouped[key].cogs += Number(row.cogs) || 0;
-    grouped[key].revenue += (row.revenue_payment_breakdown || []).reduce((s, r) => s + (Number(r.amount) || 0), 0);
-  }
-  return { data: Object.values(grouped), source: "db", error: null };
-}
-
-// Faturamento agregado por dia × operação · [{ date: "YYYY-MM-DD", month: "YYYY-MM", operationId, revenue }].
-// Granularidade diária p/ a projeção por dia da semana e comparativos do mês parcial.
-// Paginado via .range() — a janela de 2 anos passa fácil do max-rows (1000) do PostgREST.
-async function dbRevenueMonthly(tenantId, fromDate, toDate) {
-  if (!isDbOnline() || !_client) return { data: null, source: "mock", error: null };
-  const PAGE = 1000;
-  const grouped = {};
-  for (let offset = 0; ; offset += PAGE) {
-    const { data, error } = await _client
-      .from("revenue_entries")
-      .select("id, business_date, operation_id, revenue_payment_breakdown(amount)")
-      .eq("tenant_id", tenantId)
-      .gte("business_date", fromDate)
-      .lte("business_date", toDate)
-      .order("business_date", { ascending: true })
-      .order("id", { ascending: true })
-      .range(offset, offset + PAGE - 1);
-    if (error) return { data: null, source: "mock", error };
-    for (const row of data || []) {
-      const date = String(row.business_date).slice(0, 10);
-      const key = `${date}|${row.operation_id}`;
-      if (!grouped[key]) grouped[key] = { date, month: date.slice(0, 7), operationId: row.operation_id, revenue: 0 };
-      grouped[key].revenue += (row.revenue_payment_breakdown || []).reduce((s, r) => s + (Number(r.amount) || 0), 0);
-    }
-    if (!data || data.length < PAGE) break;
-  }
-  return { data: Object.values(grouped), source: "db", error: null };
-}
-
-async function dbTopConsumedItems(tenantId, fromDate, toDate, limit = 10) {
-  if (!isDbOnline() || !_client) return { data: null, source: "mock", error: null };
-  // PostgREST corta a resposta em 1000 linhas (max-rows) mesmo sem .limit().
-  // Sem paginar, meses com mais de 1000 baixas eram subnotificados (a box
-  // mostrava ~1/4 do consumo real vs. a aba "Por item"). Busca por páginas via
-  // .range() até esgotar — mesmo padrão de dbListStockMovements.
-  const PAGE = 1000;
-  const rows = [];
-  for (let offset = 0; ; offset += PAGE) {
-    const { data, error } = await _client
-      .from("stock_movements")
-      .select("stock_item_id, qty, unit_cost, stock_item:stock_items(name, unit)")
-      .eq("tenant_id", tenantId)
-      .eq("kind", "out")
-      // Produção/transferência da rede não é consumo (conversão de valor) — fora
-      // do "top consumidos". O .or preserva movimentos com reference_type NULL,
-      // que um not.in simples derrubaria (NULL not in (...) é NULL no SQL).
-      .or("reference_type.is.null,reference_type.not.in.(production_order,supply_transfer)")
-      // Datado pela baixa (performed_at), igual ao resto da aba; created_at é a
-      // data de inserção da linha e desalinhava a box do período operacional.
-      .gte("performed_at", fromDate)
-      .lte("performed_at", toDate)
-      .order("performed_at", { ascending: false })
-      .range(offset, offset + PAGE - 1);
-    if (error) return { data: null, source: "mock", error };
-    rows.push(...(data || []));
-    if (!data || data.length < PAGE) break; // última página
-  }
-
-  // `kind='out'` grava qty negativa (schema constraint). Pra consumo, usamos
-  // valor absoluto — assim o sort DESC traz o MAIOR consumo primeiro, em vez de
-  // ordenar pelo "menos negativo" (que aparecia como -R$ 1,29 no topo).
-  // Custo = unit_cost do PRÓPRIO movimento (custo na baixa); o unit_cost do item
-  // é sobrescrito pela última compra e reavaliaria o consumo a preço de hoje.
-  const agg = {};
-  for (const mv of rows) {
-    const id = mv.stock_item_id;
-    if (!agg[id]) {
-      agg[id] = { name: mv.stock_item?.name, unit: mv.stock_item?.unit, totalQty: 0, totalCost: 0 };
-    }
-    const qtyAbs = Math.abs(Number(mv.qty) || 0);
-    agg[id].totalQty += qtyAbs;
-    agg[id].totalCost += qtyAbs * (Number(mv.unit_cost) || 0);
-  }
-  const sorted = Object.values(agg).sort((a, b) => b.totalCost - a.totalCost);
-  return { data: sorted.slice(0, limit), source: "db", error: null };
-}
-
-// Baixas de consumo (kind='out') cruas no intervalo · [{ itemId, name, unit, qty, cost, at }].
-// Mesmos filtros do dbTopConsumedItems (exclui produção/transferência; datado por
-// performed_at; custo do próprio movimento), mas sem agregar — o card de consumo
-// mensal fatia por período no cliente. Paginado: 4 meses passam fácil de 1000 linhas.
-async function dbListConsumptionMovements(tenantId, fromDate, toDate) {
-  if (!isDbOnline() || !_client) return { data: null, source: "mock", error: null };
-  const PAGE = 1000;
-  const rows = [];
-  for (let offset = 0; ; offset += PAGE) {
-    const { data, error } = await _client
-      .from("stock_movements")
-      .select("id, stock_item_id, qty, unit_cost, performed_at, stock_item:stock_items(name, unit)")
-      .eq("tenant_id", tenantId)
-      .eq("kind", "out")
-      .or("reference_type.is.null,reference_type.not.in.(production_order,supply_transfer)")
-      .gte("performed_at", fromDate)
-      .lte("performed_at", toDate)
-      .order("performed_at", { ascending: true })
-      .order("id", { ascending: true })
-      .range(offset, offset + PAGE - 1);
-    if (error) return { data: null, source: "mock", error };
-    rows.push(...(data || []));
-    if (!data || data.length < PAGE) break;
-  }
   return {
-    data: rows.map((mv) => {
-      const qty = Math.abs(Number(mv.qty) || 0);
-      return {
-        itemId: mv.stock_item_id,
-        name:   mv.stock_item?.name,
-        unit:   mv.stock_item?.unit,
-        qty,
-        cost:   qty * (Number(mv.unit_cost) || 0),
-        at:     mv.performed_at,
-      };
+    data: (data || []).map(([date, operationId, slug, revenue, orders]) => ({
+      date, operationId, op: slug || operationId, revenue: Number(revenue) || 0, ordersCount: Number(orders) || 0,
+    })),
+    source: "db", error: null,
+  };
+}
+
+// Movimentações já somadas no banco (RPC stock_summary, sob a RLS), numa ida só e sem o
+// corte de 1000 linhas. `grain`: "day" | "week" | "month" | "all" (dia/semana/mês de SP).
+// Cada linha tem o formato de dbListStockMovements e vale por um grupo: `delta` é a soma,
+// `unitCost` o custo médio do grupo, `at` a 1ª movimentação. Entradas vêm uma a uma.
+// Uso compartilhado: `referenceId` aponta para `splits` ({ [referenceId]: [{ op, pct }] }).
+// Para a lista linha a linha (histórico), use dbListStockMovements.
+async function dbStockSummary(tenantId, fromIso, toIso, grain = "day") {
+  if (!isDbOnline() || !_client) return { data: null, splits: {}, source: "mock", error: null };
+  const { data, error } = await _client.rpc("stock_summary", {
+    p_tenant: tenantId, p_from: fromIso || null, p_to: toIso || null, p_grain: grain,
+  });
+  if (error) return { data: null, splits: {}, source: "mock", error };
+  const splitKeys = data.splits.map((s) => `split:${JSON.stringify(s)}`);
+  const splits = {};
+  data.splits.forEach((s, i) => { splits[splitKeys[i]] = s.map((x) => ({ op: x.op, pct: Number(x.pct) || 0 })); });
+  const rows = data.rows.map(([it, op, kind, referenceType, sp, at, qty, cost]) => {
+    const [itemId, item, unit, composeCmv, categoryId, categoryName] = data.items[it] || [];
+    const [operationId, slug, operationName, operationShort, operationColor] = data.ops[op] || [];
+    return {
+      at: new Date(at).toISOString(), kind, referenceType,
+      referenceId: sp != null ? splitKeys[sp] : null,
+      delta: qty,
+      unitCost: qty ? cost / Math.abs(qty) : 0,
+      itemId: itemId || null, item: item || "—", unit: unit || "", composeCmv: composeCmv !== false,
+      categoryId: categoryId || null, categoryName: categoryName || null,
+      op: slug || "—",
+      operationId: operationId || null, operationName: operationName || null,
+      operationShort: operationShort || null, operationColor: operationColor || null,
+    };
+  });
+  return { data: rows, splits, source: "db", error: null };
+}
+
+// Faturamento diário p/ a projeção por dia da semana e comparativos do mês parcial.
+async function dbRevenueMonthly(tenantId, fromDate, toDate) {
+  const res = await dbRevenueDaily(tenantId, fromDate, toDate);
+  if (!res.data) return res;
+  return { ...res, data: res.data.map((r) => ({ date: r.date, month: r.date.slice(0, 7), operationId: r.operationId, revenue: r.revenue })) };
+}
+
+// Consumo de verdade: saída que não é produção/transferência da rede (conversão de valor).
+const _isConsumption = (mv) => mv.kind === "out" && mv.referenceType !== "production_order" && mv.referenceType !== "supply_transfer";
+
+// Insumos mais consumidos (R$), a partir das linhas de dbStockSummary ou dbListStockMovements.
+function topConsumedItems(movements, limit = 10) {
+  const agg = {};
+  for (const mv of movements || []) {
+    if (!_isConsumption(mv)) continue;
+    const a = agg[mv.itemId] || (agg[mv.itemId] = { name: mv.item, unit: mv.unit, totalQty: 0, totalCost: 0 });
+    const qty = Math.abs(mv.delta);
+    a.totalQty += qty;
+    a.totalCost += qty * mv.unitCost;
+  }
+  return Object.values(agg).sort((a, b) => b.totalCost - a.totalCost).slice(0, limit);
+}
+
+// Consumo somado por insumo × mês no intervalo · [{ itemId, name, unit, qty, cost, at }].
+// `at` é a 1ª baixa do grupo no mês — o card "Consumo do mês" usa isso p/ contar os dias.
+async function dbListConsumptionMovements(tenantId, fromDate, toDate) {
+  const res = await dbStockSummary(tenantId, fromDate, toDate, "month");
+  if (!res.data) return res;
+  return {
+    data: res.data.filter(_isConsumption).map((mv) => {
+      const qty = Math.abs(mv.delta);
+      return { itemId: mv.itemId, name: mv.item, unit: mv.unit, qty, cost: qty * mv.unitCost, at: mv.at };
     }),
     source: "db", error: null,
   };
@@ -3373,16 +3339,20 @@ async function dbListSharedSplits(tenantId, requestIds) {
   // Request) e os rateios sumiam em silêncio — o compartilhado ia 100% para a operação
   // primária nas janelas longas (aba Semanal do CMV, Bônus Nippon).
   const CHUNK = 150;
+  const chunks = [];
+  for (let i = 0; i < ids.length; i += CHUNK) chunks.push(ids.slice(i, i + CHUNK));
   const rows = [];
-  for (let i = 0; i < ids.length; i += CHUNK) {
-    const { data, error } = await _client
+  for (let i = 0; i < chunks.length; i += 6) {
+    const res = await Promise.all(chunks.slice(i, i + 6).map((part) => _client
       .from("kitchen_requests")
       .select("id, splits")
       .eq("tenant_id", tenantId)
       .eq("is_shared", true)
-      .in("id", ids.slice(i, i + CHUNK));
-    if (error) return { data: {}, source: "mock", error };
-    rows.push(...(data || []));
+      .in("id", part)));
+    for (const { data, error } of res) {
+      if (error) return { data: {}, source: "mock", error };
+      rows.push(...(data || []));
+    }
   }
   const map = {};
   for (const r of rows) {
@@ -3703,6 +3673,7 @@ async function dbUpdateTenantAdmin(id, patch) {
   if (patch.status     !== undefined) update.status = patch.status;
   if (patch.kind       !== undefined) update.kind = patch.kind;
   if (patch.trial_ends_at !== undefined) update.trial_ends_at = patch.trial_ends_at;
+  _clearContext();
   const { data, error } = await _client
     .from("tenants").update(update).eq("id", id)
     .select().single();
@@ -5227,7 +5198,7 @@ Object.assign(window, {
   stockItemUnitWeightKg, stockItemCostIn,
   dbListPaymentMethods,
   dbListRevenueEntries, dbInsertRevenueEntry, dbUpdateRevenueEntry, dbDeleteRevenueEntry,
-  dbListKitchenRequests, dbInsertKitchenRequest, dbUpdateKitchenRequestStatus, dbDeleteKitchenRequest,
+  dbListKitchenRequests, dbCountKitchenRequestsPending, dbInsertKitchenRequest, dbUpdateKitchenRequestStatus, dbDeleteKitchenRequest,
   dbReplaceKitchenRequestItems,
   dbListFavoriteItems, dbAddFavoriteItem, dbRemoveFavoriteItem,
   dbListStockAlerts, dbMarkStockAlertsRead, dbMarkAllStockAlertsRead,
@@ -5261,7 +5232,7 @@ Object.assign(window, {
   dbListClosedPeriods, dbClosePeriod, dbReopenPeriod,
   dbInsertDreCategory, dbUpdateDreCategory, dbDeleteDreCategory,
   dbInsertDreSubcategory, dbUpdateDreSubcategory, dbDeleteDreSubcategory,
-  dbListCmvDaily, dbRevenueMonthly, dbTopConsumedItems, dbListConsumptionMovements, dbListSharedSplits, dbListSalmonRequested,
+  dbRevenueDaily, dbRevenueMonthly, dbStockSummary, topConsumedItems, dbListConsumptionMovements, dbListSharedSplits, dbListSalmonRequested,
   dbUploadEvidence, dbGetSignedUrl,
   dbBillsList, dbBillExtract, dbBillSubmit, dbBillReview, dbBillSetStatus, dbSupplierApprovePayment, dbBillDelete, dbBillFileUrl, dbStonePayments,
   dbCrmListContacts, dbCrmInsertContact, dbCrmUpdateContact, dbCrmDeleteContact,

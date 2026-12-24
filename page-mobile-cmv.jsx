@@ -131,22 +131,17 @@ function MobileCMV() {
       const { fromDate, toDate } = window.getDateRange(period);
       const fromIso = new Date(fromDate + "T00:00:00").toISOString();
       const toEnd = new Date(toDate + "T23:59:59.999").toISOString();
-      const [revRes, movRes, consRes] = await Promise.all([
-        dbListRevenueEntries?.(tid, fromDate, toDate) || { data: [] },
-        dbListStockMovements?.(tid, fromIso, toEnd, { limit: 10000 }) || { data: [] },
-        dbTopConsumedItems?.(tid, fromIso, toEnd, 10) || { data: [] },
+      const [revRes, movRes] = await Promise.all([
+        dbRevenueDaily(tid, fromDate, toDate),
+        dbStockSummary(tid, fromIso, toEnd, "day"),
       ]);
-      if (cancelled) return;
-      const movs = movRes.data || [];
-      const reqIds = movs.filter((m) => m.referenceType === "kitchen_request" && m.referenceId).map((m) => m.referenceId);
-      const splitsRes = await dbListSharedSplits?.(tid, reqIds) || { data: {} };
       if (cancelled) return;
       setTenantId(tid);
       setSource("db");
       setRevenueEntries(revRes.data || []);
-      setMovements(movs);
-      setTopConsumed(consRes.data || []);
-      setSharedSplits(splitsRes.data || {});
+      setMovements(movRes.data || []);
+      setTopConsumed(topConsumedItems(movRes.data, 10));
+      setSharedSplits(movRes.splits || {});
       setPageLoading(false);
     })();
     return () => { cancelled = true; };
@@ -166,17 +161,13 @@ function MobileCMV() {
       const fromIso = new Date(fromDate + "T00:00:00").toISOString();
       const toEnd = new Date(toDate + "T23:59:59.999").toISOString();
       const [revRes, movRes] = await Promise.all([
-        dbListRevenueEntries?.(tid, fromDate, toDate) || { data: [] },
-        dbListStockMovements?.(tid, fromIso, toEnd, { limit: 20000 }) || { data: [] },
+        dbRevenueDaily(tid, fromDate, toDate),
+        dbStockSummary(tid, fromIso, toEnd, "week"),
       ]);
       if (cancelled) return;
-      const movs = movRes.data || [];
-      const reqIds = movs.filter((m) => m.referenceType === "kitchen_request" && m.referenceId).map((m) => m.referenceId);
-      const splitsRes = await dbListSharedSplits?.(tid, reqIds) || { data: {} };
-      if (cancelled) return;
       setWeeklyRevenue(revRes.data || []);
-      setWeeklyMovements(movs);
-      setWeeklySharedSplits(splitsRes.data || {});
+      setWeeklyMovements(movRes.data || []);
+      setWeeklySharedSplits(movRes.splits || {});
       setWeeklyLoading(false);
     })();
     return () => { cancelled = true; };
@@ -195,17 +186,13 @@ function MobileCMV() {
       const fromIso = new Date(fromDate + "T00:00:00").toISOString();
       const toEnd = new Date(toDate + "T23:59:59.999").toISOString();
       const [revRes, movRes] = await Promise.all([
-        dbListRevenueEntries?.(tid, fromDate, toDate) || { data: [] },
-        dbListStockMovements?.(tid, fromIso, toEnd, { limit: 50000 }) || { data: [] },
+        dbRevenueDaily(tid, fromDate, toDate),
+        dbStockSummary(tid, fromIso, toEnd, "month"),
       ]);
       if (cancelled) return;
-      const movs = movRes.data || [];
-      const reqIds = movs.filter((m) => m.referenceType === "kitchen_request" && m.referenceId).map((m) => m.referenceId);
-      const splitsRes = await dbListSharedSplits?.(tid, reqIds) || { data: {} };
-      if (cancelled) return;
       setMonthRevenue(revRes.data || []);
-      setMonthMovements(movs);
-      setMonthSharedSplits(splitsRes.data || {});
+      setMonthMovements(movRes.data || []);
+      setMonthSharedSplits(movRes.splits || {});
       setMonthLoaded(true);
       setMonthLoading(false);
     })();
