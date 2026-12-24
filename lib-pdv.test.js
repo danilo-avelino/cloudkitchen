@@ -47,10 +47,10 @@ test("impressão automática: só pedido em aberto, ainda não impresso e com it
 });
 
 test("destino da categoria", () => {
-  const routes = { Bebidas: { kds: false, print: true, printer: "Bar" }, Doces: { kds: true, print: false, printer: "Bar" } };
-  assert.deepEqual(pdvRoute(routes, "Bebidas"), { kds: false, print: true, printer: "Bar" });
-  assert.deepEqual(pdvRoute(routes, "Doces"), { kds: true, print: false, printer: null });
-  for (const r of [routes, {}, null]) assert.deepEqual(pdvRoute(r, "Pratos"), { kds: true, print: true, printer: null });
+  const routes = { Bebidas: { kds: false, print: true, printer: "Bar", fast: true }, Doces: { kds: true, print: false, printer: "Bar", fast: true } };
+  assert.deepEqual(pdvRoute(routes, "Bebidas"), { kds: false, print: true, printer: "Bar", fast: false });
+  assert.deepEqual(pdvRoute(routes, "Doces"), { kds: true, print: false, printer: null, fast: true });
+  for (const r of [routes, {}, null]) assert.deepEqual(pdvRoute(r, "Pratos"), { kds: true, print: true, printer: null, fast: false });
 });
 
 test("categorias: ordem do cardápio, contagem e foto do primeiro item com foto", () => {
@@ -109,6 +109,9 @@ test("fila: prioridade primeiro, depois chegada", () => {
   const list = [o(3, "10:03"), o(1, "10:01"), o(4, "10:04", "10:10"), o(2, "10:02"), o(5, "10:05", "10:12"), o(9, "10:00", null, "preparing")];
   assert.deepEqual(pdvQueue(list).map((x) => x.number), [5, 4, 1, 2, 3]);
   assert.equal(list[0].number, 3); // não altera a lista original
+  // categoria com prioridade: na frente dos outros, por ordem de chegada, e atrás da prioridade dada à mão
+  const fast = [...list, { ...o(7, "10:07"), fast: true }, { ...o(6, "10:06"), fast: true }];
+  assert.deepEqual(pdvQueue(fast).map((x) => x.number), [5, 4, 6, 7, 1, 2, 3]);
 });
 
 test("lugar na cozinha conta os que estão em produção", () => {

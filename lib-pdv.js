@@ -111,9 +111,10 @@ export function pdvCategories(items) {
 }
 
 // Destino de uma categoria (mesma regra de app.pdv_route). Sem registro: tela da cozinha + impressora padrão.
+// fast: a categoria passa na frente na fila da cozinha.
 export function pdvRoute(routes, category) {
   const r = routes?.[category] || {};
-  return { kds: r.kds !== false, print: r.print !== false, printer: (r.print !== false && r.printer) || null };
+  return { kds: r.kds !== false, print: r.print !== false, printer: (r.print !== false && r.printer) || null, fast: r.fast === true && r.kds !== false };
 }
 
 // Pedidos que ainda precisam sair na impressora (mais antigo primeiro). Fora da tela da cozinha, o pedido já nasce entregue.
@@ -121,14 +122,17 @@ export function pdvToPrint(orders, printed) {
   return orders.filter((o) => o.print !== false && (o.status === "new" || o.status === "preparing" || (o.kds === false && o.status === "delivered")) && !printed.has(o.id) && o.items.some((i) => !i.cancelled_at));
 }
 
-// Fila da cozinha: a prioridade mais recente vem primeiro, depois a ordem de chegada (mesma regra de app.pdv_kds_fill).
+// Quem passa na frente: a prioridade dada à mão mais recente, depois as categorias com prioridade.
+const ahead = (a, b) => (b.priority_at || "").localeCompare(a.priority_at || "") || Number(!!b.fast) - Number(!!a.fast);
+
+// Fila da cozinha: prioridade primeiro, depois a ordem de chegada (mesma regra de app.pdv_kds_fill).
 export function pdvQueue(orders) {
-  return orders.filter((o) => o.status === "new").sort((a, b) => (b.priority_at || "").localeCompare(a.priority_at || "") || a.created_at.localeCompare(b.created_at) || a.number - b.number);
+  return orders.filter((o) => o.status === "new").sort((a, b) => ahead(a, b) || a.created_at.localeCompare(b.created_at) || a.number - b.number);
 }
 
-// Pedidos em produção: a prioridade mais recente vem primeiro, depois quem começou antes.
+// Pedidos em produção: prioridade primeiro, depois quem começou antes.
 export function pdvMaking(orders) {
-  return orders.filter((o) => o.status === "preparing").sort((a, b) => (b.priority_at || "").localeCompare(a.priority_at || "") || (a.started_at || a.created_at).localeCompare(b.started_at || b.created_at) || a.number - b.number);
+  return orders.filter((o) => o.status === "preparing").sort((a, b) => ahead(a, b) || (a.started_at || a.created_at).localeCompare(b.started_at || b.created_at) || a.number - b.number);
 }
 
 // Lugar de cada pedido na cozinha, por setor: os que estão em produção ocupam 1, 2, 3… e a fila continua a conta.

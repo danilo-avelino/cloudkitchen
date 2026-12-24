@@ -3856,7 +3856,7 @@ async function dbPdvLive(tenantId) {
         .select("id, table_id, label, status, people, service_pct, discount, bill_requested_at, opened_by_name, opened_at, closed_at, payments:pdv_payments(id, payment_method_id, amount, created_at, voided_at)")
         .eq("session_id", cash.id).order("opened_at").order("id")),
       all(() => _client.from("pdv_orders")
-        .select("id, tab_id, number, sector, origin, by_name, status, created_at, priority_at, started_at, ready_at, kds, print, printer, items:pdv_order_items(id, item_id, operation_id, name, price, qty, line_total, notes, options, cancelled_at, cancel_reason, moved_to, moved_from)")
+        .select("id, tab_id, number, sector, origin, by_name, status, created_at, priority_at, fast, started_at, ready_at, kds, print, printer, items:pdv_order_items(id, item_id, operation_id, name, price, qty, line_total, notes, options, cancelled_at, cancel_reason, moved_to, moved_from)")
         .eq("session_id", cash.id).order("created_at").order("id")),
       _client.from("pdv_cash_movements").select("id, kind, amount, notes, created_at").eq("session_id", cash.id).order("created_at").then(must),
     ]);
