@@ -1468,14 +1468,16 @@ function _pdvBeep() {
 
 // Tela da cozinha: a área se divide pelos pedidos em produção e nunca sobra espaço vazio.
 // Escolhe as colunas que deixam cada pedido maior (pedido longo pede cartão mais alto); a última linha se estica.
-function PdvKdsGrid({ d, orders }) {
+// slots (aba Cozinha): a área se divide pelo limite de pedidos, e a vaga livre guarda o lugar dela.
+function PdvKdsGrid({ d, orders, slots = 0 }) {
   const ref = useRef(null);
   const [cols, setCols] = useState(1);
-  const n = orders.length, rows = Math.ceil(n / cols), gap = 14;
+  const free = orders.length ? Math.max(0, slots - orders.length) : 0;
+  const n = orders.length + free, rows = Math.ceil(n / cols), gap = 14;
   const need = 150 + 32 * Math.max(3, ...orders.map((o) => o.items.reduce((s, i) => s + 1 + (i.notes ? 1 : 0) + pdvOptionLines(i.options).length, 0)));
   useEffect(() => {
     const calc = () => {
-      const { clientWidth: w, clientHeight: h } = ref.current;
+      const { offsetWidth: w, clientHeight: h } = ref.current; // offset: a barra de rolagem não muda a conta
       const score = (c) => Math.min(w / c / 300, h / Math.ceil(n / c) / need);
       let best = 1;
       for (let c = 2; c <= n && w / c >= 215; c++) if (score(c) > score(best)) best = c;
@@ -1486,10 +1488,14 @@ function PdvKdsGrid({ d, orders }) {
     ro.observe(ref.current);
     return () => ro.disconnect();
   }, [n, need]);
+  const cell = { flex: `1 1 calc((100% - ${(cols - 1) * gap}px) / ${cols} - 1px)`, height: `calc((100% - ${(rows - 1) * gap}px) / ${rows})` };
   return (
-    <div ref={ref} style={{ flex: 1, minHeight: 0, display: "flex", flexWrap: "wrap", alignContent: "flex-start", gap }}>
-      {orders.map((o) => <PdvKdsTicket key={o.id} d={d} o={o} style={{ flex: `1 1 calc((100% - ${(cols - 1) * gap}px) / ${cols} - 1px)`, height: `calc((100% - ${(rows - 1) * gap}px) / ${rows})` }} />)}
-      {n === 0 && <div style={{ flex: 1, height: "100%", display: "flex" }}><PdvCalm d={d} fill times title="Cozinha livre">O próximo pedido aparece aqui e toca um aviso.</PdvCalm></div>}
+    <div ref={ref} style={{ flex: 1, minHeight: 0, overflowY: slots ? "auto" : undefined }}>
+      <div style={{ height: "100%", minHeight: slots && rows > 1 ? rows * Math.min(440, need + 20) : undefined, display: "flex", flexWrap: "wrap", alignContent: "flex-start", gap }}>
+        {orders.map((o) => <PdvKdsTicket key={o.id} d={d} o={o} detail={!!slots} photos={!!slots && rows === 1} style={cell} />)}
+        {Array.from({ length: free }, (_, i) => <div key={i} style={{ ...cell, boxSizing: "border-box", display: "grid", placeItems: "center", padding: 16, fontSize: 18, color: "var(--fg-3)", border: "1.5px dashed var(--line-strong)", borderRadius: 20 }}>Vaga livre</div>)}
+        {n === 0 && <div style={{ flex: 1, height: "100%", display: "flex" }}><PdvCalm d={d} fill times title="Cozinha livre">O próximo pedido aparece aqui e toca um aviso.</PdvCalm></div>}
+      </div>
     </div>
   );
 }
@@ -1501,7 +1507,9 @@ const PdvMoved = ({ i, style }) => (i.moved_to || i.moved_from)
 const _pdvReady = { background: "#a5c715", borderColor: "#a5c715", color: "#1d1d1b" }; // o verde de "Prato pronto" do salão
 
 // Cartão da tela da cozinha: a letra é a maior que cabe; só encolhe quando o pedido é longo.
-function PdvKdsTicket({ d, o, style }) {
+// detail (aba Cozinha): mostra também número, hora, quem pediu e o botão de imprimir.
+// photos: só com uma linha de cartões, e pedido longo fica sem foto, para a letra não encolher.
+function PdvKdsTicket({ d, o, detail, photos, style }) {
   const body = useRef(null);
   const [more, setMore] = useState(false);
   const text = JSON.stringify(o.items.map((i) => [i.qty, i.name, i.options, i.notes, i.cancelled_at, i.moved_to]));
@@ -1526,12 +1534,13 @@ function PdvKdsTicket({ d, o, style }) {
   return (
     <article className="pdv-paper" style={{ containerType: "size", minWidth: 0, boxSizing: "border-box", overflow: "hidden", borderRadius: 20, background: "var(--bg-1)", border: `2px solid ${late ? "var(--crit)" : "var(--line-strong)"}`, display: "flex", flexDirection: "column", ...style }}>
       <div style={{ flex: "none", display: "flex", alignItems: "center", gap: 10, padding: "clamp(8px, 2cqh, 18px) clamp(12px, 4cqw, 26px)", background: late ? "var(--crit)" : slow ? "var(--attn)" : "var(--bg-3)", color: late ? "var(--on-tone)" : slow ? "var(--attn-fg)" : "var(--fg-0)" }}>
-        <h3 style={{ margin: 0, flex: 1, minWidth: 0, fontSize: "clamp(22px, min(11cqw, 11cqh), 60px)", fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.1, overflowWrap: "break-word" }}>{o.tab?.label}{_pdvAhead(o) && <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: "clamp(14px, 0.42em, 24px)", letterSpacing: 0 }}><PdvIc d="up" size={18} w={2.8} />Prioridade</span>}</h3>
+        <h3 style={{ margin: 0, flex: 1, minWidth: 0, fontSize: "clamp(22px, min(11cqw, 11cqh), 60px)", fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.1, overflowWrap: "break-word" }}>{o.tab?.label}{_pdvAhead(o) && <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: "clamp(14px, 0.42em, 24px)", letterSpacing: 0 }}><PdvIc d="up" size={18} w={2.8} />Prioridade</span>}{detail && <span className="tnum" style={{ display: "block", fontSize: "clamp(12.5px, 3.4cqw, 18px)", fontWeight: 400, letterSpacing: 0, lineHeight: 1.3 }}>Nº {o.number} · {_pdvTime(o.created_at)} · {o.sector} · {o.by_name || PDV_ORIGIN[o.origin]}</span>}</h3>
         <span className="tnum" style={{ fontSize: "clamp(28px, min(13cqw, 13cqh), 76px)", fontWeight: 700, letterSpacing: "-0.04em", lineHeight: 1, whiteSpace: "nowrap" }}>{time[0]}{time[1] && <span style={{ fontSize: "0.42em", fontWeight: 500, letterSpacing: 0 }}> {time[1]}</span>}</span>
       </div>
       <div ref={body} style={{ flex: 1, minHeight: 0, overflow: "auto", display: "grid", alignContent: "start", gap: "0.55em", padding: "clamp(8px, 2.5cqh, 22px) clamp(12px, 4cqw, 26px)" }}>
         {o.items.map((i) => (
           <div key={i.id} style={{ display: "flex", gap: "0.5em", lineHeight: 1.22, color: i.cancelled_at ? "var(--fg-3)" : "var(--fg-0)", textDecoration: i.cancelled_at ? "line-through" : undefined }}>
+            {photos && o.items.length <= 5 && <PdvImg path={d.photoOf[i.item_id]} name={i.name} style={{ width: "2em", height: "2em", marginTop: "-0.35em", borderRadius: "50%", border: "3px solid #fff", opacity: i.cancelled_at ? 0.4 : 1 }} />}
             <b className="tnum" style={{ flex: "none" }}>{i.qty}x</b>
             <span style={{ flex: 1, minWidth: 0 }}>
               <span style={{ fontWeight: 600 }}>{i.name}</span>
@@ -1542,15 +1551,16 @@ function PdvKdsTicket({ d, o, style }) {
           </div>
         ))}
       </div>
-      <div style={{ position: "relative", flex: "none", display: "flex", padding: "clamp(6px, 1.5cqh, 14px) clamp(10px, 3cqw, 20px) clamp(8px, 2cqh, 20px)" }}>
+      <div style={{ position: "relative", flex: "none", display: "flex", gap: 8, padding: "clamp(6px, 1.5cqh, 14px) clamp(10px, 3cqw, 20px) clamp(8px, 2cqh, 20px)" }}>
         <CkBusyButton variant="primary" style={{ flex: 1, height: "clamp(44px, 12cqh, 92px)", justifyContent: "center", fontSize: "clamp(17px, min(6cqw, 5cqh), 32px)", fontWeight: 700, borderRadius: 14, ..._pdvReady }} onClick={() => d.run("status", { order: o.id, status: "ready" })}>Marcar pronto</CkBusyButton>
+        {detail && <button type="button" className="btn" aria-label="Imprimir pedido" title="Imprimir pedido" style={{ width: "clamp(52px, 12cqh, 92px)", height: "clamp(44px, 12cqh, 92px)", padding: 0, justifyContent: "center", borderRadius: 14 }} onClick={() => pdvPrintOrder(o)}><PdvIc d="print" size={22} /></button>}
         {more && <span style={{ position: "absolute", right: 10, bottom: "100%", display: "inline-flex", alignItems: "center", height: 26, padding: "0 10px", borderRadius: 9, background: "var(--fg-0)", color: "var(--bg-1)", fontSize: 13.5, fontWeight: 700, pointerEvents: "none" }}>Tem mais: role ↓</span>}
       </div>
     </article>
   );
 }
 
-// Pedido em produção: cartão grande com o tempo de espera do cliente e o botão de pronto.
+// Pedido em produção no celular: cartão grande com o tempo de espera do cliente e o botão de pronto.
 function PdvTicket({ d, o }) {
   const min = _pdvMin(o.created_at), late = min >= PDV_LATE, slow = !late && min >= PDV_SLOW;
   const time = min < 100 ? [min, "min"] : [_pdvAgo(o.created_at), ""];
@@ -1608,7 +1618,6 @@ function PdvKitchen({ d, mobile, full, onFull }) {
   const ready = orders.filter((o) => o.status === "ready").sort(by("ready_at"));
   const queue = pdvQueue(orders);
   const slots = d.settings.kds_slots, one = sectors.length <= 1 || current !== "all"; // vagas são por setor
-  const free = one ? Math.max(0, slots - making.length) : 0;
 
   // Apito quando um pedido entra em produção com a tela aberta.
   const seen = useRef(null);
@@ -1626,20 +1635,15 @@ function PdvKitchen({ d, mobile, full, onFull }) {
   const empty = (t) => <div style={{ padding: "26px 16px", textAlign: "center", fontSize: 14, color: "var(--fg-3)", border: "1.5px dashed var(--line-strong)", borderRadius: 16 }}>{t}</div>;
   const lines = (o) => o.items.filter((i) => !i.cancelled_at).map((i) => <div key={i.id} style={{ fontSize: 14.5, lineHeight: 1.4, color: "var(--fg-0)" }}><b className="tnum">{i.qty}x</b> {i.name}<PdvOptionText options={i.options} />{i.notes && <span style={{ display: "block", fontSize: 13, fontWeight: 600, color: "var(--warn)" }}>{i.notes}</span>}</div>);
 
-  const makingView = full ? (
+  const makingView = !mobile ? (
     <section aria-label="Em produção" style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", gap: 10 }}>
       {title("Em produção", making.length, one ? `${making.length} de ${slots}` : `${making.length} · até ${slots} por setor`)}
-      <PdvKdsGrid d={d} orders={making} />
+      <PdvKdsGrid d={d} orders={making} slots={full ? 0 : one ? slots : 1} />
     </section>
   ) : (
-    <section aria-label="Em produção" style={{ display: "grid", gap: 12, minWidth: 0, alignContent: "start" }}>
-      {!mobile && title("Em produção", making.length, one ? `${making.length} de ${slots}` : `${making.length} · até ${slots} por setor`)}
-      <div style={{ display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(min(270px, 100%), 1fr))`, gap: 14 }}>
-        {making.map((o) => <PdvTicket key={o.id} d={d} o={o} />)}
-        {making.length === 0 && queue.length === 0 && <div style={{ gridColumn: "1 / -1" }}><PdvCalm d={d} mobile={mobile} times title="Cozinha livre">O próximo pedido aparece aqui e toca um aviso.</PdvCalm></div>}
-        {making.length > 0 && !mobile && Array.from({ length: free }, (_, n) => <div key={n} style={{ minHeight: 150, display: "grid", placeItems: "center", padding: 16, textAlign: "center", fontSize: 15, color: "var(--fg-3)", border: "1.5px dashed var(--line-strong)", borderRadius: 20 }}>Vaga livre</div>)}
-        {making.length === 0 && queue.length > 0 && empty("Nada em produção")}
-      </div>
+    <section aria-label="Em produção" style={{ display: "grid", gap: 14, minWidth: 0, alignContent: "start" }}>
+      {making.map((o) => <PdvTicket key={o.id} d={d} o={o} />)}
+      {making.length === 0 && (queue.length > 0 ? empty("Nada em produção") : <PdvCalm d={d} mobile times title="Cozinha livre">O próximo pedido aparece aqui e toca um aviso.</PdvCalm>)}
     </section>
   );
   const queueView = (
@@ -1677,7 +1681,7 @@ function PdvKitchen({ d, mobile, full, onFull }) {
   );
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: full ? 12 : 16, ...(full ? { flex: 1, minHeight: 0 } : {}) }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: full ? 12 : 16, ...(full ? { flex: 1, minHeight: 0 } : mobile ? {} : { height: "100%", minHeight: 560 }) }}>
       {!full && (
         <div style={{ ..._pdvCard, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, padding: "10px 14px" }}>
           <span style={{ flex: "1 1 190px", lineHeight: 1.35 }}><b style={{ display: "block", fontSize: 16, fontWeight: 700, color: "var(--fg-0)" }}>Pedidos ao mesmo tempo</b><span style={{ fontSize: 13, color: "var(--fg-3)" }}>{sectors.length > 1 ? "Por setor. " : ""}Quando um fica pronto, o próximo da fila começa sozinho.</span></span>
@@ -1693,25 +1697,21 @@ function PdvKitchen({ d, mobile, full, onFull }) {
           {sum.map((s) => <span key={s.name} style={{ flex: "none", display: "inline-flex", alignItems: "center", gap: 7, height: 34, padding: "0 12px", borderRadius: 9, background: "var(--bg-1)", border: "1px solid var(--line)", fontSize: 14, color: "var(--fg-1)", whiteSpace: "nowrap" }}><b className="tnum">{s.qty}x</b>{s.name}</span>)}
         </section>
       )}
-      {mobile ? { making: makingView, queue: queueView, ready: readyView }[col] : full ? (
+      {mobile ? { making: makingView, queue: queueView, ready: readyView }[col] : (
         <div className="pdv-kds">{makingView}<div className="pdv-kds-side">{queueView}{readyView}</div></div>
-      ) : (
-        <div style={{ display: "flex", alignItems: "flex-start", gap: 20 }}>
-          <div style={{ flex: 1, minWidth: 0 }}>{makingView}</div>
-          <div style={{ flex: "none", width: 290, display: "grid", gap: 22 }}>{queueView}{readyView}</div>
-        </div>
       )}
     </div>
   );
 }
 
-// Quantos pedidos a cozinha faz ao mesmo tempo.
+// Quantos pedidos a cozinha faz ao mesmo tempo. No máximo 4: é o que cabe grande na tela (o banco também recusa mais).
+const PDV_MAX_SLOTS = 4;
 function PdvSlots({ d }) {
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const n = d.settings.kds_slots;
   const change = async (v) => {
-    if (lock.current || v < 1 || v > 20) return;
+    if (lock.current || v < 1 || v > PDV_MAX_SLOTS) return;
     lock.current = true; setBusy(true);
     try { if (await d.run("kds_slots", { slots: v }, `A cozinha faz ${v} ${v === 1 ? "pedido" : "pedidos"} ao mesmo tempo`)) await d.reloadCatalog(); }
     finally { lock.current = false; setBusy(false); }
@@ -1721,7 +1721,7 @@ function PdvSlots({ d }) {
     <span role="group" aria-label="Pedidos ao mesmo tempo" aria-busy={busy} style={{ flex: "none", display: "inline-flex", alignItems: "center", border: "1px solid var(--line-strong)", borderRadius: 11, background: "var(--bg-1)" }}>
       {btn("Fazer um a menos", "minus", n - 1, n <= 1)}
       <b className="tnum" style={{ minWidth: busy ? 92 : 30, textAlign: "center", fontSize: busy ? 13 : 19, color: "var(--fg-0)" }}>{busy ? "Carregando…" : n}</b>
-      {btn("Fazer um a mais", "plus", n + 1, n >= 20)}
+      {btn("Fazer um a mais", "plus", n + 1, n >= PDV_MAX_SLOTS)}
     </span>
   );
 }
