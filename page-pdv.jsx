@@ -11,6 +11,7 @@
 
 import qrcode from "qrcode-generator";
 import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvPlaces, pdvTimes, pdvRoute } from "./lib-pdv.js";
+import { PDV_CANCEL_REASONS } from "./lib-pdv-sales.js";
 import { PDV_LOGOS } from "./lib-pdv-logos.js";
 
 const PDV_POLL_MS = 5000;
@@ -470,7 +471,7 @@ async function pdvQrPdf(d, tables) {
 // =====================================================================
 const PDV_LATE = 20, PDV_SLOW = 12; // minutos na cozinha: vermelho e amarelo
 const PDV_D = {
-  up: "M12 20V5M5 12L12 5L19 12", pan: "M4 11H16V14a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5ZM16 12H21M8 4V7M12 4V7", list: "M4 6H20M4 12H14M4 18H10", down: "M5 12H19", full: "M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15",
+  up: "M12 20V5M5 12L12 5L19 12", fall: "M12 4V19M5 12L12 19L19 12", chart: "M4 20V11M10 20V5M16 20V13M3 20H21", abc: "M3 4V20H21M3 20C6 9 11 5 21 4", grow: "M3 17L9 11L13 15L21 6M15 6H21V12", join: "M9 7a5 5 0 1 0 .01 0M15 7a5 5 0 1 0 .01 0", ban: "M12 3a9 9 0 1 0 .01 0M6 6L18 18", cal: "M4 6H20V20H4ZM4 10H20M8 3V7M16 3V7", pan: "M4 11H16V14a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5ZM16 12H21M8 4V7M12 4V7", list: "M4 6H20M4 12H14M4 18H10", down: "M5 12H19", full: "M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15",
   plus: "M12 5V19M5 12H19", minus: "M5 12H19", x: "M6 6L18 18M18 6L6 18", check: "M5 12L10 17L19 7", back: "M15 5L8 12L15 19", go: "M9 6L15 12L9 18",
   print: "M7 9V3H17V9M7 18H4V9H20V18H17M7 14H17V21H7Z", move: "M4 8H18L14 4M20 16H6L10 20", pct: "M6 18L18 6M7.5 5.5a2 2 0 1 0 .01 0M16.5 14.5a2 2 0 1 0 .01 0",
   call: "M6 16V11a6 6 0 0 1 12 0V16L19.5 18H4.5ZM10 21H14", bill: "M6 3H18V21L15 19L12 21L9 19L6 21ZM9 8H15M9 12H15", clock: "M12 7V12L15 14M12 3a9 9 0 1 0 .01 0",
@@ -1011,7 +1012,9 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
 function PdvRemoveItem({ d, tab, item, mobile, last, onClose, onEmptied }) {
   const [move, setMove] = useState(false);
   const [to, setTo] = useState(null); // { table } ou { tab } (comanda sem mesa), com o nome
-  const [reason, setReason] = useState("");
+  const [typed, setTyped] = useState("");
+  const [why, setWhy] = useState(null); // motivo pronto do cancelamento; "" = outro, escrito à mão
+  const reason = move || why === "" ? typed : why || "";
   const places = [
     ...d.tables.filter((t) => t.id !== tab.table_id).map((t) => ({ id: t.id, label: t.label, open: !!t.tab, send: { table: t.id } })),
     ...d.loose.filter((t) => t.id !== tab.id).map((t) => ({ id: t.id, label: t.label, open: true, send: { tab: t.id } })),
@@ -1045,7 +1048,15 @@ function PdvRemoveItem({ d, tab, item, mobile, last, onClose, onEmptied }) {
         </div>
       )}
       {last && <div style={{ fontSize: 14, color: "var(--fg-2)" }}>É o único item: a conta de {tab.label} fecha sozinha.</div>}
-      <FormRow label="Motivo (obrigatório)"><input className="input" autoFocus maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={move ? "Ex.: cliente mudou de mesa" : "Ex.: lançado errado"} style={{ height: 44 }} /></FormRow>
+      {!move && (
+        <div role="group" aria-label="Motivo do cancelamento" style={{ display: "grid", gap: 8 }}>
+          <span style={{ fontSize: 13, color: "var(--fg-2)" }}>Motivo (obrigatório)</span>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            {[...PDV_CANCEL_REASONS, ""].map((r) => <button key={r} type="button" className="btn" aria-pressed={why === r} onClick={() => setWhy(r)} style={{ height: 46, padding: "0 8px", justifyContent: "center", fontWeight: 600, ...(why === r ? chosen : {}) }}>{r || "Outro motivo"}</button>)}
+          </div>
+        </div>
+      )}
+      {(move || why === "") && <FormRow label={move ? "Motivo (obrigatório)" : "Qual motivo?"}><input key={String(move)} className="input" autoFocus maxLength={200} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={move ? "Ex.: cliente mudou de mesa" : "Ex.: veio errado da cozinha"} style={{ height: 44 }} /></FormRow>}
     </PdvForm>
   );
 }
@@ -2674,6 +2685,7 @@ const pdvTabsOf = (d) => [
   { id: "floor", label: "Mesas", count: d.open.length || undefined, tone: d.tables.some((t) => t.call_at) ? "crit" : undefined },
   { id: "kitchen", label: "Cozinha", count: d.kitchen.filter((o) => o.status !== "ready").length || undefined },
   { id: "cash", label: "Caixa" },
+  ...(d.isAdmin ? [{ id: "sales", label: "Vendas" }] : []), // como no Caixa, operador não vê resultado
   { id: "menu", label: "Cardápio" },
   { id: "setup", label: "Configurar" },
 ];
@@ -2746,6 +2758,7 @@ function Pdv({ user, onLogout }) {
         {tab !== "floor" && tab !== "requests" && <div key={tab} className="pdv-dark" style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: "20px 28px 32px" }}>
           {tab === "cash" && <PdvCash d={d} onOpen={open} />}
           {tab === "kitchen" && !kds && <PdvKitchen d={d} onFull={() => setKds(true)} />}
+          {tab === "sales" && d.isAdmin && <window.PdvSales d={d} onMenu={() => setTab("menu")} />}
           {tab === "menu" && <PdvMenu d={d} />}
           {tab === "setup" && <PdvSetup d={d} user={user} onLogout={onLogout} />}
         </div>}
@@ -2757,4 +2770,5 @@ function Pdv({ user, onLogout }) {
   );
 }
 
+export { PdvIc, PdvH2, PdvDialog, _pdvCard, _pdvBRL }; // usados em page-pdv-sales.jsx
 Object.assign(window, { Pdv, usePdvData, pdvTabsOf, PdvFloor, PdvTab, PdvKitchen, PdvCash, PdvMenu, PdvSetup });

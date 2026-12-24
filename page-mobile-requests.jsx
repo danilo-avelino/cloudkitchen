@@ -44,6 +44,7 @@ function MobileRequests({ user, onLogout, canOpenApp = true }) {
   const [query, setQuery]         = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [menuOpen, setMenuOpen]   = useState(false);
+  const [mineOpen, setMineOpen]   = useState(false); // "Minhas requisições" por cima do lançamento
   const [qtyItem, setQtyItem]     = useState(null);  // item em edição no modal de qtd
   const [cartOpen, setCartOpen]   = useState(false);
   const [revenueEntries, setRevenueEntries] = useState(null); // p/ rateio "Uso compartilhado"
@@ -236,6 +237,13 @@ function MobileRequests({ user, onLogout, canOpenApp = true }) {
               </div>
               <div style={{ fontSize: 18, fontWeight: 600, color: "var(--fg-0)", letterSpacing: "-0.01em" }}>Nova requisição</div>
             </div>
+            <span style={{ flex: 1 }} />
+            {window.requestsOwnOnly(user) && (
+              <button onClick={() => setMineOpen(true)} style={{
+                height: 40, padding: "0 14px", borderRadius: 8, flexShrink: 0, whiteSpace: "nowrap",
+                background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-0)", fontSize: 14, fontWeight: 600,
+              }}>Enviadas</button>
+            )}
             <button onClick={() => setMenuOpen((v) => !v)} aria-label="Menu" style={{
               width: 40, height: 40, borderRadius: 8, flexShrink: 0,
               background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)",
@@ -332,6 +340,21 @@ function MobileRequests({ user, onLogout, canOpenApp = true }) {
           </button>
         </div>
       </div>
+
+      {mineOpen && (
+        <div style={{ ...screen, zIndex: 200 }}>
+          <div style={inner}>
+            <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", gap: 12 }}>
+              <button onClick={() => setMineOpen(false)} aria-label="Voltar" style={{
+                width: 40, height: 40, borderRadius: 8, flexShrink: 0, fontSize: 18,
+                background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)", display: "grid", placeItems: "center",
+              }}>←</button>
+              <div style={{ fontSize: 18, fontWeight: 600, color: "var(--fg-0)" }}>Minhas requisições</div>
+            </div>
+            <div style={{ flex: 1, minHeight: 0 }}><window.MobileRequestsBoard onNew={() => setMineOpen(false)} /></div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de quantidade */}
       {qtyItem && (

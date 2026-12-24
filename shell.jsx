@@ -52,7 +52,15 @@ function getAllowedModules(user) {
   return isSuper ? [...mods, ...SUPERADMIN_MODULES] : mods;
 }
 
+// Tem Requisições mas não tem Estoque: vê e edita só as próprias requisições, sem
+// separar nem entregar (a mesma regra está na RLS: app.requests_own_only_tenants).
+function requestsOwnOnly(user = getSession()) {
+  const mods = getAllowedModules(user);
+  return mods.includes("requests") && !mods.includes("stock");
+}
+
 window.getAllowedModules = getAllowedModules;
+window.requestsOwnOnly = requestsOwnOnly;
 window.loyaltyEnabled = loyaltyEnabled;
 window.pdvEnabled = pdvEnabled;
 window.APP_MODULES = APP_MODULES;

@@ -28,6 +28,9 @@ const PRINTED_KEY = "stockkitchen.requests.printed.v1";
 
 // pdv: dentro do PDV do Windows, que não tem a tela de Estoque para onde o alerta de pendências manda.
 function Requests({ scope, pdv }) {
+  // Sem o módulo Estoque: só as próprias requisições (a RLS já filtra), sem
+  // separar, entregar, voltar, imprimir a separação ou excluir.
+  const ownOnly = window.requestsOwnOnly();
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
   // Lançamentos existentes com status "approved" são tratados como "pending" no novo fluxo
   const [items, setItems] = useState(() =>
@@ -198,6 +201,7 @@ function Requests({ scope, pdv }) {
   // que corresponde a entregue. Elas não têm operação, então ignoram o `scope`
   // (a produção é da casa toda, não de uma marca).
   const prodCards = useMemo(() => {
+    if (ownOnly) return [];
     const todayStr = new Date().toDateString();
     // Draft não tem custo no banco: unit_cost/line_cost só são gravados no
     // snapshot da entrega. Até lá, estima pelo custo atual do insumo.
@@ -229,7 +233,7 @@ function Requests({ scope, pdv }) {
       })
       .filter(Boolean)
       .sort((a, b) => new Date(a.requestedAt) - new Date(b.requestedAt));
-  }, [prodOrders, stockItems]);
+  }, [prodOrders, stockItems, ownOnly]);
 
   const advance = async (id) => {
     // Guard síncrono (ref) contra duplo clique — o state ainda não re-renderizou
@@ -538,7 +542,7 @@ function Requests({ scope, pdv }) {
         <header style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: 16 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
             <span className="h-eyebrow">{pendingCount} {pendingCount === 1 ? "pendente" : "pendentes"} · {todayCount} hoje</span>
-            <h1 className="h-title" style={{ margin: 0 }}>Requisições</h1>
+            <h1 className="h-title" style={{ margin: 0 }}>{ownOnly ? "Minhas requisições" : "Requisições"}</h1>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <button className="btn" onClick={() => setShowHistory(true)} title="Requisições por mês × operação">
@@ -618,12 +622,12 @@ function Requests({ scope, pdv }) {
                         r={r}
                         userName={memberNames[r.requestedBy] || null}
                         onAdvance={() => advance(r.id)}
-                        canAdvance={col.id !== "delivered"}
+                        canAdvance={!ownOnly && col.id !== "delivered"}
                         advancing={advancingIds.has(r.id)}
-                        onRevert={col.id === "separated" ? () => setConfirmRevert(r) : null}
+                        onRevert={!ownOnly && col.id === "separated" ? () => setConfirmRevert(r) : null}
                         reverting={revertingIds.has(r.id)}
                         onEdit={col.id === "pending" ? () => setEditingReq(r) : null}
-                        onPrint={col.id === "pending" ? () => setPrintingReq(r) : null}
+                        onPrint={!ownOnly && col.id === "pending" ? () => setPrintingReq(r) : null}
                         printed={printedIds.has(r.id)}
                       />
                     ))}
@@ -724,16 +728,16 @@ function Requests({ scope, pdv }) {
                       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
                         {r.status === "pending" && (
                           <>
-                            <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setPrintingReq(r)}
+                            {!ownOnly && <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setPrintingReq(r)}
                                     title={printedIds.has(r.id) ? "Reimprimir (já impresso)" : "Imprimir"}>
                               {printedIds.has(r.id) ? <span aria-label="já impresso">✅</span> : <I.Print size={11} />}
-                            </button>
+                            </button>}
                             <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setEditingReq(r)}>
                               <I.Edit size={11} />Editar
                             </button>
                           </>
                         )}
-                        {r.status !== "delivered" && (
+                        {!ownOnly && r.status !== "delivered" && (
                           <button className="btn" data-variant="ghost" data-size="sm" disabled={advancingIds.has(r.id)} onClick={() => advance(r.id)}>Avançar <I.ChevronR size={11} /></button>
                         )}
                       </div>
@@ -749,7 +753,7 @@ function Requests({ scope, pdv }) {
 
       {/* Alerta de pendências de lançamento (saldo negativo) — abre ao entrar.
           Só no desktop: a tela mobile de requisição (MobileRequests) não usa este componente. */}
-      {!pdv && <PendingEntryAlert stockItems={source === "db" ? stockItems : []} />}
+      {!pdv && !ownOnly && <PendingEntryAlert stockItems={source === "db" ? stockItems : []} />}
 
       {creating && (
         <NewRequestModal
@@ -765,6 +769,7 @@ function Requests({ scope, pdv }) {
           request={editingReq}
           userName={memberNames[editingReq.requestedBy] || null}
           stockItems={stockItems}
+          ownOnly={ownOnly}
           onCancel={() => setEditingReq(null)}
           onSubmit={(draft) => handleEditSave(editingReq.id, draft)}
           onDelete={() => handleEditDelete(editingReq.id)}
@@ -1466,7 +1471,10 @@ function PrintTicket({ request, userName, tenantName }) {
 // ===== Modal de edição da requisição (somente em status pendente) =====
 // Itens são travados ao catálogo de estoque · usuário pode editar qty ou
 // remover linhas, mas o insumo (nome+unidade+custo) sai do MOCK.STOCK_ITEMS.
-function EditRequestModal({ request, userName, onCancel, onSubmit, onDelete, stockItems = MOCK.STOCK_ITEMS }) {
+function EditRequestModal({ request, userName, onCancel, onSubmit, onDelete, ownOnly, stockItems = MOCK.STOCK_ITEMS }) {
+  // Quem só edita as próprias requisições: depois de separada vira consulta, e
+  // zerar todos os itens não exclui (excluir é de quem tem o Estoque).
+  const readOnly = !!ownOnly && request.status !== "pending";
   const [lines, setLines] = useState(() =>
     request.items.map((entry) => {
       const [name, qtyText, stockId] = entry;
@@ -1489,9 +1497,11 @@ function EditRequestModal({ request, userName, onCancel, onSubmit, onDelete, sto
   const isShared = !!(request.isShared || (request.splits && request.splits.length > 1));
   const op = MOCK.opById(request.op);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false); // dois cliques no mesmo instante ainda leem o state antigo
 
   const handleSubmitClick = async () => {
-    if (submitting) return;
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       if (isEmpty) {
@@ -1503,26 +1513,30 @@ function EditRequestModal({ request, userName, onCancel, onSubmit, onDelete, sto
         });
       }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
   return (
     <Modal
-      title={`Editar requisição ${request.code || request.id}`}
-      subtitle="Ajuste quantidades ou remova itens · insumos vêm do catálogo do estoque."
+      title={`${readOnly ? "Requisição" : "Editar requisição"} ${request.code || request.id}`}
+      subtitle={readOnly
+        ? "Já foi separada pelo estoque: não pode mais ser editada."
+        : "Ajuste quantidades ou remova itens · insumos vêm do catálogo do estoque."}
       onClose={onCancel}
       width={820}
-      minHeight="92vh"
-      footer={<>
+      minHeight={readOnly ? undefined : "92vh"}
+      footer={readOnly ? <button className="btn" data-size="sm" onClick={onCancel}>Fechar</button> : <>
+        {ownOnly && isEmpty && <span style={{ fontSize: 12.5, color: "var(--fg-3)", marginRight: "auto" }}>Deixe ao menos um item na requisição.</span>}
         <button className="btn" data-size="sm" onClick={onCancel} disabled={submitting}>Cancelar</button>
         <button className="btn" data-size="sm"
-                data-variant={isEmpty ? "danger" : "primary"}
-                disabled={submitting}
+                data-variant={isEmpty && !ownOnly ? "danger" : "primary"}
+                disabled={submitting || (ownOnly && isEmpty)}
                 onClick={handleSubmitClick}>
           {submitting
             ? (isEmpty ? "Excluindo…" : "Salvando…")
-            : (isEmpty ? "Excluir requisição" : "Salvar alterações")}
+            : (isEmpty && !ownOnly ? "Excluir requisição" : "Salvar alterações")}
         </button>
       </>}
     >
@@ -1538,25 +1552,37 @@ function EditRequestModal({ request, userName, onCancel, onSubmit, onDelete, sto
         <span className="tnum" style={{ color: "var(--fg-0)" }}>{request.total}</span>
       </div>
 
-      <StockLinesEditor
-        lines={lines} setLines={setLines}
-        allowAdd /* permite adicionar novo item na edição */
-        emptyHint="Nenhum item · selecione um insumo ou cancele"
-        stockItems={stockItems}
-      />
+      {readOnly ? (
+        <div style={{ fontSize: 13.5 }}>
+          {request.items.map(([name, qty], i) => (
+            <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "9px 0", borderTop: "1px solid var(--line)" }}>
+              <span style={{ color: "var(--fg-0)" }}>{name}</span>
+              <span className="tnum" style={{ color: "var(--fg-2)", whiteSpace: "nowrap" }}>{qty}</span>
+            </div>
+          ))}
+          {request.notes && <p style={{ margin: "12px 0 0", color: "var(--fg-2)", whiteSpace: "pre-wrap" }}>{request.notes}</p>}
+        </div>
+      ) : <>
+        <StockLinesEditor
+          lines={lines} setLines={setLines}
+          allowAdd /* permite adicionar novo item na edição */
+          emptyHint="Nenhum item · selecione um insumo ou cancele"
+          stockItems={stockItems}
+        />
 
-      <div style={{ marginTop: 14 }}>
-        <FormRow label="Observação">
-          <textarea
-            className="input"
-            placeholder="Ex.: urgente para o jantar, entregar embalado, etc."
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            rows={3}
-            style={{ resize: "vertical", minHeight: 60, fontFamily: "inherit" }}
-          />
-        </FormRow>
-      </div>
+        <div style={{ marginTop: 14 }}>
+          <FormRow label="Observação">
+            <textarea
+              className="input"
+              placeholder="Ex.: urgente para o jantar, entregar embalado, etc."
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              rows={3}
+              style={{ resize: "vertical", minHeight: 60, fontFamily: "inherit" }}
+            />
+          </FormRow>
+        </div>
+      </>}
     </Modal>
   );
 }

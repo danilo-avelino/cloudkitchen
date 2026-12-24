@@ -9,7 +9,7 @@ function MobilePdv() {
   if (d.loading) return <PageLoading label="Carregando o PDV…" variant="cards" />;
   if (!d.ready) return <MobilePage><div style={{ padding: 16 }}><PendingFeature variant="block" label="PDV" hint="Disponível só nas unidades com o PDV ligado e com o banco de dados online." /></div></MobilePage>;
 
-  const { PdvFloor, PdvTab, PdvKitchen, PdvCash, PdvMenu, PdvSetup } = window;
+  const { PdvFloor, PdvTab, PdvKitchen, PdvCash, PdvMenu, PdvSetup, PdvSales } = window;
   const current = d.tabs.find((t) => t.id === sel?.id);
   const open = (id, pay) => setSel({ id, pay: !!pay });
 
@@ -22,6 +22,7 @@ function MobilePdv() {
           {tab === "floor" && <PdvFloor d={d} mobile onOpen={open} />}
           {tab === "kitchen" && <PdvKitchen d={d} mobile />}
           {tab === "cash" && <PdvCash d={d} mobile onOpen={open} />}
+          {tab === "sales" && d.isAdmin && <PdvSales d={d} mobile onMenu={() => setTab("menu")} />}
           {tab === "menu" && <PdvMenu d={d} mobile />}
           {tab === "setup" && <PdvSetup d={d} mobile />}
         </div>

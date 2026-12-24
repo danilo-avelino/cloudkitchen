@@ -77,6 +77,7 @@ async function bootstrap() {
   await import("../page-crm.jsx");
   await import("../page-fidelidade.jsx");
   await import("../page-pdv.jsx");
+  await import("../page-pdv-sales.jsx");
   await import("../page-escala.jsx");
   await import("../page-boletos.jsx");
   await import("../page-bonus-nippon.jsx");

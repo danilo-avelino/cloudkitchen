@@ -4,7 +4,11 @@
 // botão do rodapé. Reaproveita as funções db* e a mesma regra de baixa na entrega
 // do desktop (page-requests.jsx): a baixa acontece na entrega (trigger no DB).
 
-function MobileRequestsBoard({ scope = "all" }) {
+// `onNew`: usado quando o quadro abre por cima da tela de lançamento (#/mobile).
+function MobileRequestsBoard({ scope = "all", onNew }) {
+  // Sem o módulo Estoque: só as próprias requisições (a RLS já filtra), só editar.
+  const ownOnly = window.requestsOwnOnly();
+  const [editing, setEditing] = useState(null);
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
   const [items, setItems] = useState(() => (MOCK.REQUESTS || []).map((r) => r.status === "approved" ? { ...r, status: "pending" } : r));
   const [stockItems, setStockItems] = useState(MOCK.STOCK_ITEMS || []);
@@ -67,6 +71,7 @@ function MobileRequestsBoard({ scope = "all" }) {
 
   // Produção não pertence a uma marca — aparece em qualquer escopo.
   const prodCards = useMemo(() => {
+    if (ownOnly) return [];
     const todayStr = new Date().toDateString();
     // Draft não tem custo no banco (o snapshot só sai na entrega) — estima pelo
     // custo atual do insumo.
@@ -89,7 +94,7 @@ function MobileRequestsBoard({ scope = "all" }) {
         notes: o.notes, requestedAt: o.createdAt, separatedAt: o.separatedAt, deliveredAt: o.issuedAt,
       };
     }).filter(Boolean);
-  }, [prodOrders, stockItems]);
+  }, [prodOrders, stockItems, ownOnly]);
 
   const counts = useMemo(() => ({
     pending: filtered.filter((r) => r.status === "pending").length + prodCards.filter((c) => c.status === "pending").length,
@@ -253,7 +258,7 @@ function MobileRequestsBoard({ scope = "all" }) {
       </MobileScroll>
 
       <MobileBottomBar>
-        <MPrimaryButton onClick={() => { window.location.hash = "#/mobile"; }}>
+        <MPrimaryButton onClick={onNew || (() => { window.location.hash = "#/mobile"; })}>
           <I.Plus size={16} />Nova requisição
         </MPrimaryButton>
       </MobileBottomBar>
@@ -267,6 +272,19 @@ function MobileRequestsBoard({ scope = "all" }) {
             setEditingProd(null);
             const { data } = await dbListProductionOrders(tenantId);
             if (data) setProdOrders(data);
+          }}
+        />
+      )}
+
+      {editing && (
+        <RequestEditSheet
+          r={editing}
+          stockItems={stockItems}
+          onClose={() => setEditing(null)}
+          onSaved={async () => {
+            setEditing(null);
+            const { data } = await dbListKitchenRequests(tenantId, { limit: 100 });
+            if (data) setItems(data);
           }}
         />
       )}
@@ -285,8 +303,10 @@ function MobileRequestsBoard({ scope = "all" }) {
           r={items.find((x) => x.id === detail.id) || detail}
           busy={advancing.has(detail.id)}
           onClose={() => setDetail(null)}
+          ownOnly={ownOnly}
           onAdvance={() => advance(detail.id)}
           onRevert={() => revert(detail.id)}
+          onEdit={ownOnly ? () => { setEditing(items.find((x) => x.id === detail.id) || detail); setDetail(null); } : undefined}
         />
       ))}
     </MobilePage>
@@ -412,9 +432,78 @@ function ProdRequestEditSheet({ card, stockItems, onClose, onSaved }) {
   );
 }
 
-function RequestDetailSheet({ r, busy, onClose, onAdvance, onRevert, onEdit }) {
+// Edição da própria requisição (quem não tem o Estoque) enquanto está pendente.
+function RequestEditSheet({ r, stockItems, onClose, onSaved }) {
+  const byId = {}; (stockItems || []).forEach((i) => { byId[i.id] = i; });
+  const [lines, setLines] = useState(() => (r.items || []).map(([name, qtyText, itemId]) => {
+    const { qty, unit } = parseQtyText(qtyText);
+    return { itemId, name, unit, qty: String(qty || "").replace(".", ",") };
+  }));
+  const [notes, setNotes] = useState(r.notes || "");
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const num = (s) => parseFloat(String(s ?? "").trim().replace(",", ".")) || 0;
+  const valid = lines.filter((l) => (l.itemId || l.name) && num(l.qty) > 0);
+  const setLine = (i, patch) => setLines((cur) => cur.map((x, k) => (k === i ? { ...x, ...patch } : x)));
+
+  const save = async () => {
+    if (savingRef.current || valid.length === 0) return;
+    savingRef.current = true;
+    setSaving(true);
+    const { error } = await dbReplaceKitchenRequestItems(r.id, valid.map((l) => {
+      const item = byId[l.itemId];
+      return { name: item?.name || l.name, stock_item_id: l.itemId || null, qty: String(num(l.qty)), unit: item?.unit || l.unit || "un", unitCost: item?.cost || 0 };
+    }), { notes: notes.trim() || null });
+    savingRef.current = false;
+    setSaving(false);
+    if (error) { window.showToast?.(`Erro ao salvar: ${error.message}`, { tone: "crit", ttl: 5000 }); return; }
+    window.showToast?.(`Requisição ${r.code || r.id} atualizada`, { tone: "ok" });
+    onSaved();
+  };
+
+  return (
+    <FullSheet
+      title={`Editar ${r.code || r.id}`}
+      subtitle={_reqOpName(r)}
+      onBack={saving ? undefined : onClose}
+      footer={<MPrimaryButton onClick={save} disabled={valid.length === 0} loading={saving}><I.Check size={15} />{valid.length === 0 ? "Deixe ao menos um item" : "Salvar alterações"}</MPrimaryButton>}
+    >
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {lines.map((l, i) => (
+          <div key={i} style={{ padding: "10px 12px", borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+              <div style={{ flex: 1, minWidth: 0, fontSize: 14, color: "var(--fg-0)" }}>
+                {l.itemId || l.name
+                  ? byId[l.itemId]?.name || l.name
+                  : <MStockPicker items={stockItems} value={null} disabledIds={lines.map((x) => x.itemId).filter(Boolean)} onChange={(id) => setLine(i, { itemId: id })} />}
+              </div>
+              <button onClick={() => setLines((cur) => cur.filter((_, k) => k !== i))} aria-label={`Remover ${byId[l.itemId]?.name || l.name || "item"}`}
+                style={{ width: 44, height: 44, borderRadius: 8, flexShrink: 0, background: "transparent", border: "1px solid var(--line)", color: "var(--fg-3)", display: "grid", placeItems: "center" }}>
+                <I.X size={14} />
+              </button>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <input value={l.qty} inputMode="decimal" aria-label="Quantidade" placeholder="Quantidade"
+                onChange={(e) => setLine(i, { qty: e.target.value })}
+                style={{ ...mInput, textAlign: "right" }} />
+              <span style={{ fontSize: 13, color: "var(--fg-3)", width: 40, flexShrink: 0 }}>{byId[l.itemId]?.unit || l.unit || ""}</span>
+            </div>
+          </div>
+        ))}
+        <button onClick={() => setLines((cur) => [...cur, { itemId: null, name: "", unit: "", qty: "" }])}
+          style={{ height: 46, borderRadius: 10, background: "transparent", border: "1px dashed var(--line-strong)", color: "var(--fg-1)", fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
+          <I.Plus size={14} />Adicionar item
+        </button>
+        <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Observação (opcional)" aria-label="Observação" rows={3}
+          style={{ ...mInput, height: "auto", padding: "10px 12px", fontFamily: "inherit", resize: "vertical" }} />
+      </div>
+    </FullSheet>
+  );
+}
+
+function RequestDetailSheet({ r, busy, ownOnly, onClose, onAdvance, onRevert, onEdit }) {
   const m = _reqStatusMeta[r.status] || _reqStatusMeta.pending;
-  const advanceLabel = r.status === "pending" ? "Marcar como separada" : r.status === "separated" ? "Confirmar entrega" : null;
+  const advanceLabel = ownOnly ? null : r.status === "pending" ? "Marcar como separada" : r.status === "separated" ? "Confirmar entrega" : null;
   return (
     <BottomSheet
       title={`${r.code || r.id}`}
@@ -422,7 +511,7 @@ function RequestDetailSheet({ r, busy, onClose, onAdvance, onRevert, onEdit }) {
         ? `🏭 Produção · ${r.itemsCount} insumo(s) · ${r.total}`
         : `${_reqOpName(r)} · ${r.by || "—"} · ${_reqTime(r)}`}
       onClose={onClose}
-      footer={
+      footer={ownOnly && r.status !== "pending" ? null :
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {advanceLabel && (
             <MPrimaryButton onClick={onAdvance} loading={busy}>
@@ -432,10 +521,10 @@ function RequestDetailSheet({ r, busy, onClose, onAdvance, onRevert, onEdit }) {
           {/* Faltou insumo? O separador corrige antes de marcar como separada. */}
           {onEdit && r.status === "pending" && (
             <button onClick={onEdit} style={{ width: "100%", height: 46, borderRadius: 10, background: "transparent", border: "1px solid var(--line)", color: "var(--fg-2)", fontSize: 14, fontWeight: 600 }}>
-              Ajustar quantidades
+              {ownOnly ? "Editar requisição" : "Ajustar quantidades"}
             </button>
           )}
-          {r.status === "separated" && (
+          {!ownOnly && r.status === "separated" && (
             <button onClick={onRevert} style={{ width: "100%", height: 46, borderRadius: 10, background: "transparent", border: "1px solid var(--line)", color: "var(--fg-2)", fontSize: 14, fontWeight: 600 }}>
               Voltar para pendente
             </button>
@@ -449,6 +538,9 @@ function RequestDetailSheet({ r, busy, onClose, onAdvance, onRevert, onEdit }) {
           <span style={{ fontSize: 11.5, color: "var(--fg-3)" }}>
             {r.isProduction ? "Baixado · aguardando devolução na Produção" : "Estoque já baixado"}
           </span>
+        )}
+        {ownOnly && r.status === "separated" && (
+          <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Já foi separada: não pode mais ser editada</span>
         )}
       </div>
       {r.notes && <div style={{ fontSize: 12.5, color: "var(--fg-2)", marginBottom: 12, padding: "8px 10px", background: "var(--bg-2)", borderRadius: 8 }}>{r.notes}</div>}

@@ -1151,6 +1151,8 @@ async function dbReplaceKitchenRequestItems(requestId, items, header = {}) {
     };
   });
   const { error: insErr } = await _client.from("kitchen_request_items").insert(itemRows);
+  // Quem só edita as próprias requisições perde a edição quando o estoque separa.
+  if (insErr?.code === "42501") return { error: new Error("esta requisição já foi separada e não pode mais ser editada") };
   return { error: insErr || null };
 }
 
@@ -3880,6 +3882,31 @@ async function dbPdvPastTimes(tenantId, sessionId) {
   }
 }
 
+// Pedidos com itens desde uma data, mais o cardápio inteiro (com os itens excluídos): aba Vendas.
+async function dbPdvSales(tenantId, since) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const all = async (build) => {
+    const PAGE = 1000, out = [];
+    for (let off = 0; ; off += PAGE) {
+      const { data, error } = await build().range(off, off + PAGE - 1);
+      if (error) throw error;
+      out.push(...data);
+      if (data.length < PAGE) return out;
+    }
+  };
+  try {
+    const [orders, catalog] = await Promise.all([
+      all(() => _client.from("pdv_orders")
+        .select("tab_id, number, sector, origin, by_name, created_at, started_at, ready_at, kds, tab:pdv_tabs(people), items:pdv_order_items(item_id, name, price, qty, line_total, cancelled_at, cancel_reason, moved_to)")
+        .eq("tenant_id", tenantId).gte("created_at", since).order("created_at").order("id")),
+      all(() => _client.from("pdv_items").select("id, name, category, price, created_at, archived_at").eq("tenant_id", tenantId).order("id")),
+    ]);
+    return { data: { orders, catalog }, error: null };
+  } catch (e) {
+    return { data: null, error: e };
+  }
+}
+
 async function dbPdvClosedSessions(tenantId) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   return _client.from("pdv_cash_sessions").select("id, business_date, opened_at, closed_at, expected_cash, counted_cash, summary")
@@ -5267,7 +5294,7 @@ Object.assign(window, {
   dbCrmGetOrCreateDefaultPipeline, dbCrmListDeals, dbCrmInsertDeal, dbCrmUpdateDeal, dbCrmDeleteDeal,
   dbCrmWhatsappStatus,
   dbLoyaltyLoad, dbLoyaltyCall, dbLoyaltySetTagActive, dbLoyaltyDeleteCustomer,
-  dbPdvCatalog, dbPdvLive, dbPdvPastTimes, dbPdvClosedSessions, dbPdvCall, dbPdvSave, dbPdvSaveSettings, dbPdvUploadPhoto,
+  dbPdvCatalog, dbPdvLive, dbPdvPastTimes, dbPdvSales, dbPdvClosedSessions, dbPdvCall, dbPdvSave, dbPdvSaveSettings, dbPdvUploadPhoto,
   dbStaffList, dbStaffInsert, dbStaffUpdate, dbStaffDelete,
   dbStaffListDays, dbStaffSetDay,
   dbStaffListSectors, dbStaffInsertSector, dbStaffUpdateSector, dbStaffDeleteSector,
