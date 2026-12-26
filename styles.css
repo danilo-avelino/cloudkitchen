@@ -578,6 +578,8 @@ input, select, textarea { font-family: inherit; }
   .pdv-kds-side { width: auto; height: 27%; grid-template-columns: 1fr 1fr; }
 }
 @media (max-height: 640px) { .pdv-kds-sum { display: none !important; } }
+.pdv-no-photo [data-photo] { display: none; }
+.pdv-tight { row-gap: 0.2em !important; }
 
 /* PDV · mesma madeira escura do salão em Cozinha, Caixa e Cardápio, nos dois temas do sistema.
    pdv-paper = comanda clara e pdv-lime = pedido pronto, por cima da madeira. */

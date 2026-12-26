@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute } from "./lib-pdv.js";
+import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute, pdvBig, pdvWide, pdvHeld } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -112,6 +112,26 @@ test("fila: prioridade primeiro, depois chegada", () => {
   // categoria com prioridade: na frente dos outros, por ordem de chegada, e atrás da prioridade dada à mão
   const fast = [...list, { ...o(7, "10:07"), fast: true }, { ...o(6, "10:06"), fast: true }];
   assert.deepEqual(pdvQueue(fast).map((x) => x.number), [5, 4, 6, 7, 1, 2, 3]);
+});
+
+test("comanda grande abre em 2 vagas quando sobra espaço", () => {
+  const o = (id, n, cancelled = 0) => ({ id, items: Array.from({ length: n }, (_, i) => ({ cancelled_at: i < cancelled ? "x" : null })) });
+  assert.deepEqual([o("a", 12), o("b", 13), o("c", 13, 1)].map(pdvBig), [false, true, false]);
+  const wide = (list, slots) => [...pdvWide(list, slots)];
+  assert.deepEqual(wide([o("g", 13)], 3), ["g"]);
+  assert.deepEqual(wide([o("a", 1), o("g", 13)], 3), ["g"]);
+  assert.deepEqual(wide([o("a", 1), o("b", 1), o("g", 13)], 3), []); // espera uma ficar pronta
+  assert.deepEqual(wide([o("g", 13), o("h", 14)], 3), ["g"]); // só uma cabe aberta
+  assert.deepEqual(wide([o("g", 13)], 1), []);
+});
+
+test("aviso: comanda grande segurando a fila", () => {
+  const o = (id, status, n, sector = "Cozinha") => ({ id, number: 1, sector, status, created_at: "10:00", items: Array.from({ length: n }, () => ({})) });
+  const held = (...list) => pdvHeld(list, 3).map((h) => [h.big.map((x) => x.id).join(), h.waiting]);
+  assert.deepEqual(held(o("a", "preparing", 1), o("g", "preparing", 13), o("n", "new", 1)), [["g", 1]]);
+  assert.deepEqual(held(o("a", "preparing", 1), o("g", "preparing", 13)), []); // ninguém na fila
+  assert.deepEqual(held(o("a", "preparing", 1), o("b", "preparing", 1), o("g", "preparing", 13), o("n", "new", 1)), []); // tela cheia de qualquer jeito
+  assert.deepEqual(held(o("a", "preparing", 1), o("g", "preparing", 13), o("n", "new", 1, "Bar")), []); // fila de outro setor
 });
 
 test("lugar na cozinha conta os que estão em produção", () => {

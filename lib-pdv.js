@@ -134,6 +134,23 @@ export function pdvQueue(orders) {
   return orders.filter((o) => o.status === "new").sort((a, b) => ahead(a, b) || a.created_at.localeCompare(b.created_at) || a.number - b.number);
 }
 
+// Comanda grande (mais de 12 itens): vale por 2 vagas na cozinha (mesmo limite de app.pdv_kds_fill).
+export const pdvBig = (o) => o.items.filter((i) => !i.cancelled_at).length > 12;
+
+// Comandas grandes que já cabem abertas em 2 vagas, por ordem na tela. Sem vaga sobrando, a grande espera (e rola).
+export function pdvWide(orders, slots) {
+  let spare = slots - orders.length;
+  return new Set(orders.filter((o) => pdvBig(o) && spare-- > 0).map((o) => o.id));
+}
+
+// Setores em que há pedido na fila e lugar na tela, mas a comanda grande ocupa a vaga: [{ big: [pedidos], waiting }].
+export function pdvHeld(orders, slots) {
+  return [...new Set(orders.map((o) => o.sector))].map((sector) => {
+    const own = orders.filter((o) => o.sector === sector), making = pdvMaking(own);
+    return { big: making.filter(pdvBig), waiting: making.length < slots ? pdvQueue(own).length : 0 };
+  }).filter((h) => h.big.length && h.waiting);
+}
+
 // Pedidos em produção: prioridade primeiro, depois quem começou antes.
 export function pdvMaking(orders) {
   return orders.filter((o) => o.status === "preparing").sort((a, b) => ahead(a, b) || (a.started_at || a.created_at).localeCompare(b.started_at || b.created_at) || a.number - b.number);
