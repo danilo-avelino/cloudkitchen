@@ -1756,7 +1756,7 @@ function PdvKitchen({ d, mobile, full, onFull, link }) {
         {!full && slotsView}
         {!full && <button type="button" className="btn" data-variant="primary" onClick={onFull} style={{ height: 46, borderRadius: 13 }}><PdvIc d="full" size={16} w={2} /> Tela da cozinha</button>}
       </div>
-      <PdvKdsGrid d={d} orders={making} slots={full ? 0 : one ? slots : 1} />
+      <PdvKdsGrid d={d} orders={making} slots={full && !link ? 0 : one ? slots : 1} />
     </section>
   ) : (
     <section aria-label="Em produção" style={{ display: "grid", gap: 14, minWidth: 0, alignContent: "start" }}>
@@ -1876,7 +1876,8 @@ function PdvKds({ d, mobile, onClose }) {
 // Endereço próprio da cozinha (#/cozinha): só esta tela, sem o resto do PDV nem o menu do sistema.
 function PdvKitchenLink() {
   const d = usePdvData();
-  const mobile = window.useIsMobile();
+  // Só celular: o useIsMobile também pega tablet, e o da cozinha usa a tela do computador. Decide uma vez, para girar ou imprimir não trocar a tela.
+  const [mobile] = useState(() => Math.min(window.screen.width, window.screen.height, window.innerWidth) <= 480);
   if (d.loading) return <PageLoading label="Carregando a cozinha…" />;
   if (!d.ready) return <div style={{ padding: 32 }}><PendingFeature variant="block" label="Tela da cozinha" hint="Disponível só nas unidades com o PDV ligado e com o banco de dados online." /></div>;
   return <PdvKds d={d} mobile={mobile} />;
