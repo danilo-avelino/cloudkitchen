@@ -176,7 +176,7 @@ dialog.photo > .close { position: absolute; top: 12px; right: 12px; width: 46px;
 .login .join input { height: 54px; border: 0; background: #fff; color: #1d1d1b; font-size: 17px; }
 .login .join .primary { background: #fff; border-color: #fff; color: var(--top); }
 .login .join .ghost { background: transparent; border-color: #8a8780; color: #fff; }
-.login .join .err:empty { display: none; }
+.login .join .err:empty, .login .join [hidden] { display: none; }
 .login .join .small { font-size: 13.5px; }
 .dots { display: flex; gap: 18px; }
 .dots i { width: 18px; height: 18px; border: 2px solid #fff; border-radius: 50%; }

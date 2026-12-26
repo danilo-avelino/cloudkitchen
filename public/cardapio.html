@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer" />
 <meta name="theme-color" content="#1d1d1b" />
 <title>Cardápio</title>
-<!-- Cardápio digital por link (?u=nome), para pedir e retirar. Nome e telefone na entrada; depois é o
+<!-- Cardápio digital por link (?u=nome), para pedir e retirar. Telefone na entrada (e nome, na primeira vez); depois é o
      mesmo cardápio do QR code da mesa (pdv-celular.js). Regras no banco (pdv_online_*). -->
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" />
@@ -26,6 +26,8 @@
   var cart = P.Cart(), menu = [], state = null, view = me.phone ? "menu" : "join", last = "", offline = false;
 
   function save() { try { localStorage.setItem(KEY, JSON.stringify(me)); } catch (e) {} }
+  // O cadastro não expira. Pede ao navegador para não apagar quando faltar espaço no celular.
+  function keep() { try { navigator.storage.persist().catch(function () {}); } catch (e) {} }
   function load(withMenu) {
     return P.call("online.state", { u: link, menu: withMenu, tabs: me.tabs }).then(function (s) {
       if (s.menu) menu = s.menu;
@@ -46,18 +48,24 @@
     return d.length < 3 ? d : "(" + d.slice(0, 2) + ") " + d.slice(2, cut) + (d.length > cut ? "-" + d.slice(cut) : "");
   }
 
-  function join() {
-    var name = h("input", { maxlength: 60, autocomplete: "name", value: me.name }), err = h("p", { class: "err", role: "alert" });
+  // Entrada: só o telefone. O nome aparece para quem não tem cadastro ou em "Meus dados".
+  function join(askName) {
+    var editing = !!me.phone, err = h("p", { class: "err", role: "alert" });
     var phone = h("input", { type: "tel", inputmode: "numeric", autocomplete: "tel-national", placeholder: "(00) 00000-0000", value: mask(me.phone), oninput: function () { this.value = mask(this.value); } });
-    var send = P.button(me.phone ? "Salvar" : "Ver cardápio", "primary full", function () {
+    var name = h("input", { maxlength: 60, autocomplete: "name", value: me.name, placeholder: editing && !me.name ? "Já cadastrado" : "" });
+    var nameRow = h("label", { hidden: !askName }, h("span", {}, "Seu nome"), name), hint = h("p", {}, "Peça pelo celular e retire no balcão.");
+    var send = P.button(editing ? "Salvar" : "Continuar", "primary full", function () {
       err.textContent = "";
-      return P.call("online.join", { u: link, name: name.value, phone: phone.value })
-        .then(function (r) { me.name = r.name; me.phone = r.phone; save(); go("menu"); }, function (e) { err.textContent = e.message; });
+      if (!nameRow.hidden && !editing && !name.value.trim()) { err.textContent = "Informe seu nome."; name.focus(); return; }
+      return P.call("online.join", { u: link, name: nameRow.hidden ? "" : name.value, phone: phone.value }).then(function (r) {
+        if (!r.known) { nameRow.hidden = false; name.value = ""; name.placeholder = ""; hint.textContent = "Primeira vez por aqui? Diga seu nome."; editing = false; name.focus(); return; }
+        me.name = r.name || (me.phone === r.phone ? me.name : ""); me.phone = r.phone; save(); keep(); go("menu");
+      }, function (e) { err.textContent = e.message; });
     });
     send.type = "submit"; // o "Ir" do teclado do celular também envia
     app.replaceChildren(h("div", { class: "login" }, h("form", { class: "join", novalidate: true, onsubmit: function (e) { e.preventDefault(); } },
-      h("div", {}, P.brandMark(state.brand, state.title), h("p", {}, "Peça pelo celular e retire no balcão.")),
-      h("label", {}, h("span", {}, "Seu nome"), name), h("label", {}, h("span", {}, "Telefone com DDD"), phone), err, send,
+      h("div", {}, P.brandMark(state.brand, state.title), hint),
+      h("label", {}, h("span", {}, "Telefone com DDD"), phone), nameRow, err, send,
       me.phone && h("button", { type: "button", class: "ghost full", onclick: function () { go("menu"); } }, "Voltar"),
       h("p", { class: "small" }, "Usamos seu telefone só para falar sobre o pedido."))));
     bar.hidden = true;
@@ -65,7 +73,7 @@
 
   function top() {
     return h("header", { class: "top" }, P.brandMark(state.brand, state.title), h("span", {}),
-      h("button", { type: "button", "aria-label": "Seus dados: " + me.name, onclick: function () { go("join"); } }, me.name.split(" ")[0].slice(0, 14)));
+      h("button", { type: "button", "aria-label": "Meus dados", onclick: function () { go("join"); } }, me.name.split(" ")[0].slice(0, 14) || "Meus dados"));
   }
 
   function notice() {
@@ -102,7 +110,7 @@
   }
 
   function render() {
-    if (view === "join") return join();
+    if (view === "join") return join(!!me.phone);
     if (view === "orders" && !state.tabs.length) view = "menu";
     if (!canOrder()) cart.lines = {};
     var y = scrollY;
