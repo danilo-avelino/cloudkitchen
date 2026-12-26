@@ -1714,7 +1714,7 @@ const PdvPriority = ({ d, o }) => (
 
 // Cozinha (KDS): no máximo kds_slots pedidos em produção por setor. O banco inicia o próximo
 // da fila quando abre uma vaga; aqui só se marca pronto e entregue.
-// link: aberta pelo endereço próprio da cozinha, sem nenhum controle do caixa.
+// link: aberta pelo endereço próprio da cozinha, sem nenhum controle do caixa. No tablet, a largura toda é das comandas: fila e prontos ficam no PDV.
 function PdvKitchen({ d, mobile, full, onFull, link }) {
   const [sector, setSector] = useState(() => { try { return localStorage.getItem("sk_pdv_sector") || "all"; } catch { return "all"; } });
   const [col, setCol] = useState("making"); // celular mostra uma parte por vez
@@ -1752,7 +1752,7 @@ function PdvKitchen({ d, mobile, full, onFull, link }) {
   const makingView = !mobile ? (
     <section aria-label="Em produção" style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", gap: 10 }}>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
-        <div style={{ flex: 1, minWidth: 0 }}>{title("Em produção", making.length, one ? `${making.length} de ${slots}` : `${making.length} · até ${slots} por setor`)}</div>
+        <div style={{ flex: 1, minWidth: 0 }}>{title("Em produção", making.length, (one ? `${making.length} de ${slots}` : `${making.length} · até ${slots} por setor`) + (link && queue.length ? ` · ${queue.length} na fila` : ""))}</div>
         {!full && slotsView}
         {!full && <button type="button" className="btn" data-variant="primary" onClick={onFull} style={{ height: 46, borderRadius: 13 }}><PdvIc d="full" size={16} w={2} /> Tela da cozinha</button>}
       </div>
@@ -1819,7 +1819,7 @@ function PdvKitchen({ d, mobile, full, onFull, link }) {
         </section>
       )}
       {mobile ? { making: makingView, queue: queueView, ready: readyView }[col] : (
-        <div className="pdv-kds">{makingView}<div className="pdv-kds-side">{queueView}{readyView}</div></div>
+        <div className="pdv-kds">{makingView}{!link && <div className="pdv-kds-side">{queueView}{readyView}</div>}</div>
       )}
     </div>
   );
