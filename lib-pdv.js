@@ -126,6 +126,17 @@ export function pdvToPrint(orders, printed) {
   return orders.filter((o) => o.print !== false && (o.origin === "neemo" ? o.status === "ready" || o.status === "delivered" : o.status === "new" || o.status === "preparing" || (o.kds === false && o.status === "delivered")) && !printed.has(o.id) && o.items.some((i) => !i.cancelled_at));
 }
 
+// A equipe já pediu a conta (caixa ou garçom)? Se só o cliente pediu, ou se entrou pedido novo depois, não.
+export const pdvBillAsked = (t) => !!t.bill_requested_at && !!t.bill_staff_at && t.bill_staff_at >= t.bill_requested_at;
+
+// Papéis de conta pedida que ainda vão sair: "bill" = a conta com os valores; "call" = aviso de que o cliente pediu.
+export function pdvBillsToPrint(tabs, printed) {
+  return tabs.filter((t) => t.status === "open" && t.bill_requested_at).map((t) => {
+    const kind = pdvBillAsked(t) ? "bill" : "call";
+    return { kind, tab: t, key: `${kind}:${t.id}:${kind === "bill" ? t.bill_staff_at : t.bill_requested_at}` };
+  }).filter((b) => !printed.has(b.key));
+}
+
 // Quem passa na frente: a prioridade dada à mão mais recente, depois as categorias com prioridade.
 const ahead = (a, b) => (b.priority_at || "").localeCompare(a.priority_at || "") || Number(!!b.fast) - Number(!!a.fast);
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute, pdvBig, pdvWide, pdvHeld } from "./lib-pdv.js";
+import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvBillAsked, pdvBillsToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute, pdvBig, pdvWide, pdvHeld } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -44,6 +44,15 @@ test("impressão automática: só pedido em aberto, ainda não impresso e com it
   assert.deepEqual(pdvToPrint(list, new Set(["a"])).map((x) => x.id), ["b", "e"]);
   const off = [{ ...o("f", "delivered"), kds: false, print: true }, { ...o("g", "delivered"), kds: false, print: false }, { ...o("h", "new"), kds: true, print: false }, { ...o("i", "delivered"), kds: true, print: true }];
   assert.deepEqual(pdvToPrint(off, new Set()).map((x) => x.id), ["f"]); // só imprime; os outros não têm cupom a sair
+});
+
+test("conta pedida: equipe imprime a conta, cliente imprime só o aviso, cada um uma vez", () => {
+  const t = (id, asked, staff, status = "open") => ({ id, status, bill_requested_at: asked, bill_staff_at: staff });
+  const T1 = "2026-12-26T18:00:00.5+00:00", T2 = "2026-12-26T18:05:00+00:00";
+  const list = [t("a", null, null), t("b", T1, null), t("c", T1, T1), t("d", T1, T2), t("e", T2, T1), t("f", null, T1), t("g", T1, T1, "closed")];
+  assert.deepEqual(pdvBillsToPrint(list, new Set()).map((b) => b.key), [`call:b:${T1}`, `bill:c:${T1}`, `bill:d:${T2}`, `call:e:${T2}`]);
+  assert.deepEqual(pdvBillsToPrint(list, new Set([`call:b:${T1}`, `bill:c:${T1}`, `call:d:${T1}`])).map((b) => b.tab.id), ["d", "e"]);
+  assert.deepEqual(list.map(pdvBillAsked), [false, false, true, true, false, false, true]);
 });
 
 test("destino da categoria", () => {

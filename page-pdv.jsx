@@ -10,7 +10,7 @@
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvBig, pdvWide, pdvHeld, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater, pdvNeemoMethod } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvBig, pdvWide, pdvHeld, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater, pdvBillAsked, pdvBillsToPrint, pdvNeemoMethod } from "./lib-pdv.js";
 import { PDV_CANCEL_REASONS } from "./lib-pdv-sales.js";
 import { PDV_LOGOS } from "./lib-pdv-logos.js";
 
@@ -188,7 +188,7 @@ function usePdvData() {
 
   const times = useMemo(() => ({ today: pdvTimes(live.orders), all: pdvTimes(past ? [...past, ...live.orders] : []) }), [live, past]);
 
-  usePdvAutoPrint(tid, live);
+  usePdvAutoPrint(tid, live, view.tabs, cat?.settings);
   usePdvPrinters(tid, cat?.settings);
   useEffect(() => {
     if (!PDV_AUTO_PRINT || loading) return;
@@ -301,23 +301,34 @@ function usePdvPrinters(tid, settings) {
   }, [tid, ready]);
 }
 
-function usePdvAutoPrint(tid, live) {
+function usePdvAutoPrint(tid, live, tabs, settings) {
   const busy = useRef(false);
-  const latest = useRef(live);
-  latest.current = live;
+  const latest = useRef(null);
+  latest.current = { orders: live.orders, tabs }; // tabs já com os pedidos e os totais
   useEffect(() => {
-    if (!PDV_AUTO_PRINT || !tid || live.loading || busy.current) return;
-    const key = `sk_pdv_printed_${tid}`;
+    if (!PDV_AUTO_PRINT || !tid || !settings || live.loading || busy.current) return;
+    const key = `sk_pdv_printed_${tid}`, billKey = `sk_pdv_bills_${tid}`;
     const write = (ids) => localStorage.setItem(key, JSON.stringify(ids));
+    const writeBills = (keys) => localStorage.setItem(billKey, JSON.stringify(keys));
     const saved = localStorage.getItem(key);
+    // Primeira vez: a conta que já estava pedida não sai de novo.
+    if (!localStorage.getItem(billKey)) writeBills(pdvBillsToPrint(tabs, new Set()).map((b) => b.key));
     // Primeira vez: o que já estava na cozinha não sai de novo.
     if (!saved) { write(live.orders.filter((o) => !pdvPrintLater(o)).map((o) => o.id)); return; }
-    const printed = new Set(JSON.parse(saved));
+    const printed = new Set(JSON.parse(saved)), bills = new Set(JSON.parse(localStorage.getItem(billKey)));
     busy.current = true;
     _pdvPrintingNow = true;
     (async () => {
       try {
-        for (let o; (o = pdvToPrint(latest.current.orders, printed)[0]);) {
+        for (let o, b; (o = pdvToPrint(latest.current.orders, printed)[0]) || (b = pdvBillsToPrint(latest.current.tabs, bills)[0]);) {
+          if (!o) {
+            bills.add(b.key);
+            const open = new Set(latest.current.tabs.map((t) => t.id));
+            writeBills([...bills].filter((k) => open.has(k.split(":")[1])));
+            document.title = `${PDV_PRINTING}-CUPOM`;
+            await (b.kind === "bill" ? pdvPrintBill({ settings }, b.tab) : pdvPrintBillCall(b.tab));
+            continue;
+          }
           // Marca antes de imprimir: se algo falhar, não fica repetindo cupom.
           printed.add(o.id);
           const ids = new Set(latest.current.orders.map((x) => x.id));
@@ -333,7 +344,7 @@ function usePdvAutoPrint(tid, live) {
         if (document.title.endsWith("-CUPOM")) document.title = PDV_PRINTING;
       }
     })();
-  }, [tid, live]);
+  }, [tid, live, !!settings]);
 }
 
 function _pdvDownload(blob, name) {
@@ -427,12 +438,15 @@ function pdvPrintNeemo(n) {
 function pdvPrintBill(d, tab) {
   const lines = tab.orders.flatMap((o) => o.items).filter((i) => !i.cancelled_at);
   const row = (a, v, cls = "") => `<div class="r ${cls}"><span>${_pdvEsc(a)}</span><span>${_pdvBRL(v)}</span></div>`;
-  pdvPrint(`<h1>${_pdvEsc(d.settings.title)}</h1><div class="c">Conferência da conta · ${_pdvEsc(tab.label)}</div><div class="c">${_pdvDateTime(new Date())}</div><hr>
+  return pdvPrint(`<h1>${_pdvEsc(d.settings.title)}</h1><div class="c">Conferência da conta · ${_pdvEsc(tab.label)}</div><div class="c">${_pdvDateTime(new Date())}</div><hr>
     ${lines.map((i) => row(`${i.qty}x ${i.name}`, i.line_total) + _pdvOptHtml(i)).join("")}<hr>
     ${row("Consumo", tab.subtotal)}${tab.discount ? row("Desconto", -tab.discount) : ""}${tab.service ? row(`Serviço opcional (${Number(tab.service_pct)}%)`, tab.service) : ""}
     ${row("TOTAL", tab.total, "b big")}${tab.paid ? row("Já pago", tab.paid) + row("Falta pagar", tab.due, "b") : ""}
     <hr><div class="c">Não é documento fiscal</div>`);
 }
+
+// O cliente pediu a conta pelo QR code: aviso para a equipe, sem valores.
+const pdvPrintBillCall = (tab) => pdvPrint(`<h1>${_pdvEsc(tab.label)} pediu a conta</h1><div class="c">${_pdvDateTime(tab.bill_requested_at)}</div>`);
 
 // inverted: código branco sobre fundo preto.
 function pdvQrSvg(text, inverted) {
@@ -995,7 +1009,10 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
   const act = (icon, label, onClick) => (
     <button key={label} type="button" className="btn" onClick={onClick} style={{ flexDirection: "column", justifyContent: "center", gap: 5, height: 60, padding: "0 4px", borderRadius: 12, fontSize: 12.5, color: "var(--fg-2)" }}><PdvIc d={icon} />{label}</button>
   );
-  const actions = [act("print", "Imprimir", () => pdvPrintBill(d, tab)), isOpen && act("move", "Mudar mesa", () => setDialog("move")), isOpen && d.isAdmin && act("pct", "Taxa e desconto", () => setDialog("bill"))].filter(Boolean);
+  const askBill = isOpen && tab.subtotal > 0 && !pdvBillAsked(tab) && (
+    <CkBusyButton key="ask" style={{ flexDirection: "column", justifyContent: "center", gap: 5, height: 60, padding: "0 4px", borderRadius: 12, fontSize: 12.5, color: "var(--fg-2)" }}
+      onClick={() => d.run("request_bill", { tab: tab.id }, "A conta vai sair na impressora do caixa")}><PdvIc d="bill" />Pedir a conta</CkBusyButton>);
+  const actions = [askBill, act("print", "Imprimir", () => pdvPrintBill(d, tab)), isOpen && act("move", "Mudar mesa", () => setDialog("move")), isOpen && d.isAdmin && act("pct", "Taxa e desconto", () => setDialog("bill"))].filter(Boolean);
   const big = { height: 54, justifyContent: "center", fontSize: 16, fontWeight: 600, borderRadius: 12 };
   const priorityBtn = isOpen && cooking.length > 0 && (
     <CkBusyButton style={{ width: "100%", height: 48, justifyContent: "center", borderRadius: 12, fontSize: 15, fontWeight: 600, ...(urgent ? { color: "var(--fg-2)" } : { borderColor: "var(--attn)", color: "var(--attn)" }) }}
