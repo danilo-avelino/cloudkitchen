@@ -10,7 +10,7 @@
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvPlaces, pdvTimes, pdvRoute } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater } from "./lib-pdv.js";
 import { PDV_CANCEL_REASONS } from "./lib-pdv-sales.js";
 import { PDV_LOGOS } from "./lib-pdv-logos.js";
 
@@ -50,7 +50,10 @@ const PDV_STATUS = {
   delivered: { label: "Entregue",    tone: "neutral" },
   cancelled: { label: "Cancelado",   tone: "crit" },
 };
-const PDV_ORIGIN = { qr: "Cliente (QR)", waiter: "Garçom", cashier: "Caixa" };
+const PDV_ORIGIN = { qr: "Cliente (QR)", waiter: "Garçom", cashier: "Caixa", neemo: "Neemo" };
+const PDV_NEEMO_MS = 60000; // intervalo que a Neemo pede; o banco deixa só uma das telas abertas buscar
+const PDV_NEEMO_KIND = { delivery: "Entrega", pickup: "Retirada", table: "Na mesa" };
+const _pdvShortNeemo = (tab) => tab.label.replace("Pedido ", ""); // "57 · Entrega", onde o espaço é pouco
 
 // =====================================================================
 // Dados
@@ -118,6 +121,24 @@ function usePdvData() {
     return () => { cancelled = true; };
   }, [ready, tid, cashId]);
 
+  // Pedidos da Neemo: a edge fn busca e grava; aqui só se chama de tempos em tempos.
+  const [neemo, setNeemo] = useState(null); // { on, ok_at, error }
+  const neemoOn = !!cat?.settings?.neemo_on;
+  const neemoSync = async (force) => {
+    const { data, error } = await dbPdvCall(tid, "neemo_sync", { force: !!force });
+    if (error) { if (force) window.showToast?.(error.message, { tone: "crit" }); return null; } // sem internet já tem aviso próprio
+    setNeemo(data);
+    if (data.added) await reload();
+    return data;
+  };
+  useEffect(() => {
+    setNeemo(null);
+    if (!ready || !neemoOn || !cashId) return;
+    neemoSync();
+    const id = setInterval(() => neemoSync(), PDV_NEEMO_MS);
+    return () => clearInterval(id);
+  }, [ready, tid, neemoOn, cashId]);
+
   // Ação do caixa. Devolve os dados ou null (o erro já aparece no toast).
   const run = async (action, payload, okMsg) => {
     const { data, error } = await dbPdvCall(tid, action, payload);
@@ -173,7 +194,7 @@ function usePdvData() {
     return () => { clearTimeout(id); document.title = "PDV-SEM-LOGIN"; };
   }, [loading, ready, stale, live.loading]);
 
-  return { loading, ready, tid, isAdmin, stale, ...(cat || {}), cash: live.cash, moves: live.moves, times, ...view, run, save, reload, reloadCatalog };
+  return { loading, ready, tid, isAdmin, stale, ...(cat || {}), cash: live.cash, moves: live.moves, times, neemo, neemoSync, ...view, run, save, reload, reloadCatalog };
 }
 
 // Programa do Windows: quando sai versão nova (da tela ou do próprio programa), aparece uma janela com
@@ -286,7 +307,7 @@ function usePdvAutoPrint(tid, live) {
     const write = (ids) => localStorage.setItem(key, JSON.stringify(ids));
     const saved = localStorage.getItem(key);
     // Primeira vez: o que já estava na cozinha não sai de novo.
-    if (!saved) { write(live.orders.map((o) => o.id)); return; }
+    if (!saved) { write(live.orders.filter((o) => !pdvPrintLater(o)).map((o) => o.id)); return; }
     const printed = new Set(JSON.parse(saved));
     busy.current = true;
     _pdvPrintingNow = true;
@@ -372,9 +393,31 @@ function pdvOrderLines(o) {
 
 // missed = impressora da categoria que não respondeu.
 function pdvPrintOrder(o, missed) {
+  if (o.tab?.neemo) return pdvPrintNeemo(o.tab.neemo);
   return pdvPrint(`${missed ? `<div class="c">Não saiu em ${_pdvEsc(missed)}</div>` : ""}<h1>${_pdvEsc(o.tab?.label)}</h1><div class="c">Pedido nº ${o.number} · ${_pdvEsc(o.sector)} · ${_pdvTime(o.created_at)}</div>
     <div class="c">${_pdvEsc(o.by_name || PDV_ORIGIN[o.origin])}</div><hr>
     ${o.items.filter((i) => !i.cancelled_at).map((i) => `<div class="big b">${i.qty}x ${_pdvEsc(i.name)}</div>${_pdvOptHtml(i)}${i.notes ? `<div class="n">&gt;&gt; ${_pdvEsc(i.notes)}</div>` : ""}`).join("")}`);
+}
+
+const _pdvAddress = (n) => [[n.street, n.house].filter(Boolean).join(", "), n.complement, n.neighborhood, [n.city, n.cep && `CEP ${n.cep}`].filter(Boolean).join(" · ")].filter(Boolean);
+const _pdvNeemoPay = (n) => (n.online ? "Pago pelo aplicativo" : n.kind === "delivery" ? "Cobrar na entrega" : n.kind === "pickup" ? "Cobrar na retirada" : "Cobrar do cliente");
+const _pdvNeemoChange = (n) => (n.change >= n.total ? "Troco para" : "Troco de"); // menor que o total só pode ser o troco em si
+const _pdvNeemoSums = (n) => [["Subtotal", n.subtotal], n.kind === "delivery" || n.fee ? ["Taxa de entrega", n.fee] : null, n.extra ? [n.extraTitle || "Taxa extra", n.extra] : null,
+  n.discount ? [`Desconto${n.coupon ? ` (${n.coupon})` : ""}`, -n.discount] : null].filter(Boolean);
+
+// Comanda completa do pedido da Neemo: vai com o entregador ou no balcão.
+function pdvPrintNeemo(n) {
+  const row = (a, v, cls = "") => `<div class="r ${cls}"><span>${_pdvEsc(a)}</span><span>${_pdvBRL(v)}</span></div>`;
+  const div = (t, cls = "") => (t ? `<div class="${cls}">${_pdvEsc(t)}</div>` : "");
+  return pdvPrint(`<h1>${_pdvEsc((PDV_NEEMO_KIND[n.kind] || "").toUpperCase())}</h1><h1>Pedido nº ${_pdvEsc(n.number)}</h1><div class="c">Neemo${n.date ? ` · ${_pdvEsc(n.date)}` : ""}</div>
+    ${n.scheduled ? div(`AGENDADO: ${n.scheduled}`, "c big") : ""}<hr>
+    ${div(n.name, "big")}${div(n.phone && `Tel.: ${n.phone}`)}${div(n.cpf && `CPF na nota: ${n.cpf}`)}
+    ${n.kind === "delivery" ? `<hr>${_pdvAddress(n).map((t) => div(t)).join("")}${div(n.reference && `Referência: ${n.reference}`)}` : ""}<hr>
+    ${n.items.map((i) => row(`${i.qty}x ${i.name}`, i.total) + _pdvOptHtml(i) + div(i.notes && `>> ${i.notes}`, "n")).join("")}
+    ${n.notes ? `<hr>${div(`Observação: ${n.notes}`)}` : ""}<hr>
+    ${_pdvNeemoSums(n).map(([l, v]) => row(l, v)).join("")}${row("TOTAL", n.total, "b big")}<hr>
+    ${div(_pdvNeemoPay(n), "big")}${div(n.payment)}${n.change ? row(_pdvNeemoChange(n), n.change) : ""}
+    <hr><div class="c">Não é documento fiscal</div>`);
 }
 
 function pdvPrintBill(d, tab) {
@@ -720,8 +763,8 @@ function PdvTable({ d, title, tab, st, round, selected, mobile, onClick }) {
               {photos.map((p) => <PdvImg key={p} path={p} name="" style={{ width: round ? size * 0.66 : plate, height: round ? size * 0.66 : plate, borderRadius: "50%", border: "3px solid #fff", ...(round && p !== photos[0] ? { display: "none" } : {}) }} />)}
               {!photos.length && <span style={{ fontSize: mobile ? 12.5 : 14, fontWeight: 700, lineHeight: 1.2, textAlign: "center" }}>{count ? `${count} ${count === 1 ? "item" : "itens"}` : <>Aguardando<br />pedido</>}</span>}
             </span>
-            <span className="tnum" style={{ ...tag, ...(round ? { left: "50%", transform: "translateX(-50%)", maxWidth: size + 34, height: 32, padding: "0 12px", fontSize: 14.5 } : { left: -10, minWidth: mobile ? 34 : 40, height: mobile ? 34 : 40, padding: "0 8px", fontSize: num ? (mobile ? 17 : 20) : 13 }), background: "#fff" }}>
-              <span style={{ maxWidth: size + 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{round ? title : num || word}</span>
+            <span className="tnum" style={{ ...tag, ...(round ? { left: "50%", transform: "translateX(-50%)", width: "max-content", maxWidth: size + 34, height: 32, padding: "0 12px", fontSize: 14.5 } : { left: -10, minWidth: mobile ? 34 : 40, height: mobile ? 34 : 40, padding: "0 8px", fontSize: num ? (mobile ? 17 : 20) : 13 }), background: "#fff" }}>
+              <span style={{ maxWidth: size + 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tab.neemo ? _pdvShortNeemo(tab) : round ? title : num || word}</span>
             </span>
             {st.place && st.key !== "queue" && <span className="tnum" title={`Outro pedido desta mesa está em ${st.place}º na fila`} style={{ ...tag, right: -12, minWidth: 36, height: 34, padding: "0 7px", fontSize: 15, background: W.ink }}>{st.place}º</span>}
           </>
@@ -818,7 +861,7 @@ function PdvFloor({ d, mobile, selected, onOpen, panel }) {
         <div style={{ display: "flex", gap: 7, overflowX: "auto", scrollbarWidth: "none" }}>
           {list.map((o) => { const on = o.status === "preparing"; return (
             <button key={o.id} type="button" className="tnum" onClick={() => d.open.some((t) => t.id === o.tab_id) && onOpen(o.tab_id)} aria-label={`${places[o.id]}º ${on ? "em produção" : "na fila"}: ${o.tab?.label}`} style={{ flex: "none", minWidth: 74, maxWidth: 130, height: 56, padding: "0 11px", borderRadius: 14, fontFamily: "inherit", textAlign: "left", lineHeight: 1.2, cursor: "pointer", border: `1.5px solid ${on ? "#f7d9c4" : _pdvAhead(o) ? W.gold : W.edge}`, background: on ? "#f7d9c4" : "transparent", color: on ? "#5e2410" : W.ink }}>
-              <b style={{ display: "block", fontSize: 18, fontWeight: 800, letterSpacing: "-0.03em" }}>{places[o.id]}º</b><span style={{ display: "block", fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{o.tab?.label}</span>
+              <b style={{ display: "block", fontSize: 18, fontWeight: 800, letterSpacing: "-0.03em" }}>{places[o.id]}º</b><span style={{ display: "block", fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{o.tab?.neemo ? _pdvShortNeemo(o.tab) : o.tab?.label}</span>
             </button>); })}
         </div>
       </section>
@@ -872,7 +915,7 @@ function PdvFloor({ d, mobile, selected, onOpen, panel }) {
           <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 18px", display: "flex", flexDirection: "column", gap: 10 }}>{counts}<PdvTimes d={d} />{alerts}{accounts}</div>
           {belts}
           <div className="tnum" style={{ margin: "14px 18px 18px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            {[d.isAdmin && ["Recebido", received], ["Nas mesas", d.open.reduce((s, t) => s + t.due, 0)]].filter(Boolean).map(([l, v]) => <div key={l} className="pdv-tall" style={{ gridColumn: d.isAdmin ? undefined : "1 / -1", minWidth: 0, padding: "13px 14px", borderRadius: 18, background: W.box }}><span style={{ fontSize: 13.5, color: W.dim }}>{l}</span><b style={{ display: "block", fontSize: 20, fontWeight: 700, letterSpacing: "-0.035em", whiteSpace: "nowrap" }}>{_pdvBRL(v)}</b></div>)}
+            {[d.isAdmin && ["Recebido", received], ["Em aberto", d.open.reduce((s, t) => s + t.due, 0)]].filter(Boolean).map(([l, v]) => <div key={l} className="pdv-tall" style={{ gridColumn: d.isAdmin ? undefined : "1 / -1", minWidth: 0, padding: "13px 14px", borderRadius: 18, background: W.box }}><span style={{ fontSize: 13.5, color: W.dim }}>{l}</span><b style={{ display: "block", fontSize: 20, fontWeight: 700, letterSpacing: "-0.035em", whiteSpace: "nowrap" }}>{_pdvBRL(v)}</b></div>)}
             <button type="button" className="btn" onClick={newTab} style={{ ...gold, gridColumn: "1 / -1" }}>Nova comanda no balcão</button>
           </div>
         </aside>
@@ -882,6 +925,37 @@ function PdvFloor({ d, mobile, selected, onOpen, panel }) {
   );
 }
 const _pdvDark = { flex: "none", height: 46, padding: "0 17px", borderRadius: 13, border: 0, background: "#1d1d1b", color: "#fff", fontWeight: 700 };
+
+// Pedido da Neemo: só consulta, impressão e entrega. Mudar ou cancelar é na Neemo.
+function PdvNeemoTab({ d, tab, mobile, onClose }) {
+  const n = tab.neemo, o = tab.orders[0], big = { height: 54, justifyContent: "center", fontSize: 16, fontWeight: 600, borderRadius: 12 };
+  const paid = tab.payments.find((p) => !p.voided_at), sent = n.kind === "delivery" ? "Saiu para entrega" : "Entregue";
+  const note = paid ? `Entrou no caixa como ${d.methodById[paid.payment_method_id]?.label || "pagamento"}.` : tab.status === "open" ? `Entra no caixa ao tocar em “${sent}”.` : "Não entrou no caixa.";
+  const part = (title, rows) => rows.some(Boolean) && <section style={{ display: "grid", gap: 3, fontSize: 14.5, lineHeight: 1.45, color: "var(--fg-1)", overflowWrap: "anywhere" }}><PdvH2>{title}</PdvH2>{rows.filter(Boolean).map((t, k) => <span key={k}>{t}</span>)}</section>;
+  return (
+    <PdvFrame mobile={mobile} title={tab.label} sub={`Neemo · chegou às ${_pdvTime(tab.opened_at)}`} onClose={onClose} footer={<>
+      <div style={{ display: "grid", gap: 4 }}>
+        {_pdvNeemoSums(n).map(([l, v]) => <PdvLine key={l} label={l} value={_pdvBRL(v)} />)}
+        <PdvLine label="Total" value={_pdvBRL(n.total)} strong big />
+      </div>
+      <div style={{ display: "flex", gap: 8 }}>
+        <CkBusyButton style={{ ...big, flex: 1 }} onClick={() => pdvPrintNeemo(n)}><PdvIc d="print" /> Imprimir comanda</CkBusyButton>
+        {o?.status === "ready" && <CkBusyButton variant="primary" style={{ ...big, flex: 1 }} onClick={async () => { if (await d.run("status", { order: o.id, status: "delivered" }, `${tab.label}: concluído`)) onClose(); }}>{sent}</CkBusyButton>}
+      </div>
+    </>}>
+      {o && <div><CkPill tone={PDV_STATUS[o.status].tone}>{PDV_STATUS[o.status].label}</CkPill></div>}
+      <PdvNeemoNote tab={tab} />
+      {part("Cliente", [n.name, n.phone, n.cpf && `CPF na nota: ${n.cpf}`])}
+      {n.kind === "delivery" && part("Endereço", [..._pdvAddress(n), n.reference && `Referência: ${n.reference}`])}
+      {part("Pagamento", [_pdvNeemoPay(n), n.payment, n.change > 0 && `${_pdvNeemoChange(n)} ${_pdvBRL(n.change)}`])}
+      <section style={{ display: "grid", gap: 10 }}>
+        <PdvH2>Itens</PdvH2>
+        {n.items.map((i, k) => <div key={k} style={{ ..._pdvRow, fontSize: 14.5, color: "var(--fg-0)" }}><span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b className="tnum">{i.qty}x</b> {i.name}<PdvOptionText options={i.options} />{i.notes && <span style={{ display: "block", fontSize: 13, fontWeight: 600, color: "var(--warn)" }}>{i.notes}</span>}</span><span className="tnum" style={{ whiteSpace: "nowrap" }}>{_pdvBRL(i.total)}</span></div>)}
+      </section>
+      <span style={{ fontSize: 13, lineHeight: 1.4, color: "var(--fg-3)" }}>{note} Para mudar ou cancelar, use a Neemo.</span>
+    </PdvFrame>
+  );
+}
 
 // Conta aberta (ou fechada, só para consulta): pedidos, ajustes e pagamento.
 function PdvTab({ d, tab, mobile, startPay, onClose }) {
@@ -899,6 +973,7 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
   const isEmpty = active === 0 && !payments.length; // sem nada para cobrar: qualquer um fecha
   const close = () => setDialog(null);
 
+  if (tab.neemo) return <PdvNeemoTab d={d} tab={tab} mobile={mobile} onClose={onClose} />;
   if (paying && isOpen && tab.due > 0) return <PdvPay d={d} tab={tab} mobile={mobile} onBack={() => setPaying(false)} onPaid={onClose} />;
 
   const act = (icon, label, onClick) => (
@@ -1024,7 +1099,7 @@ function PdvRemoveItem({ d, tab, item, mobile, last, onClose, onEmptied }) {
   const reason = move || why === "" ? typed : why || "";
   const places = [
     ...d.tables.filter((t) => t.id !== tab.table_id).map((t) => ({ id: t.id, label: t.label, open: !!t.tab, send: { table: t.id } })),
-    ...d.loose.filter((t) => t.id !== tab.id).map((t) => ({ id: t.id, label: t.label, open: true, send: { tab: t.id } })),
+    ...d.loose.filter((t) => t.id !== tab.id && !t.neemo).map((t) => ({ id: t.id, label: t.label, open: true, send: { tab: t.id } })),
   ];
   const chosen = { background: "var(--fg-0)", borderColor: "var(--fg-0)", color: "var(--bg-1)" };
   const submit = async () => { // o banco fecha a conta que ficou sem nenhum item
@@ -1504,6 +1579,12 @@ function PdvKdsGrid({ d, orders, slots = 0 }) {
 const PdvMoved = ({ i, style }) => (i.moved_to || i.moved_from)
   ? <span style={{ display: "block", fontWeight: 700, ...style }}><span style={{ display: "inline-block" /* não herda o riscado */ }}>{i.moved_to ? `Foi para ${i.moved_to}` : `Veio de ${i.moved_from}`}</span></span> : null;
 
+// Horário marcado e observação geral do pedido da Neemo (as do item já aparecem no item).
+const PdvNeemoNote = ({ tab }) => {
+  const n = tab?.neemo, rows = n ? [n.scheduled && `Agendado: ${n.scheduled}`, n.notes].filter(Boolean) : [];
+  return rows.length > 0 && <div style={{ padding: "0.35em 0.6em", borderRadius: "0.4em", background: "var(--attn)", color: "var(--attn-fg)", fontSize: "0.85em", fontWeight: 700, lineHeight: 1.3, overflowWrap: "anywhere" }}>{rows.map((t) => <span key={t} style={{ display: "block" }}>{t}</span>)}</div>;
+};
+
 const _pdvReady = { background: "#a5c715", borderColor: "#a5c715", color: "#1d1d1b" }; // o verde de "Prato pronto" do salão
 
 // Cartão da tela da cozinha: a letra é a maior que cabe; só encolhe quando o pedido é longo.
@@ -1538,6 +1619,7 @@ function PdvKdsTicket({ d, o, detail, photos, style }) {
         <span className="tnum" style={{ fontSize: "clamp(28px, min(13cqw, 13cqh), 76px)", fontWeight: 700, letterSpacing: "-0.04em", lineHeight: 1, whiteSpace: "nowrap" }}>{time[0]}{time[1] && <span style={{ fontSize: "0.42em", fontWeight: 500, letterSpacing: 0 }}> {time[1]}</span>}</span>
       </div>
       <div ref={body} style={{ flex: 1, minHeight: 0, overflow: "auto", display: "grid", alignContent: "start", gap: "0.55em", padding: "clamp(8px, 2.5cqh, 22px) clamp(12px, 4cqw, 26px)" }}>
+        <PdvNeemoNote tab={o.tab} />
         {o.items.map((i) => (
           <div key={i.id} style={{ display: "flex", gap: "0.5em", lineHeight: 1.22, color: i.cancelled_at ? "var(--fg-3)" : "var(--fg-0)", textDecoration: i.cancelled_at ? "line-through" : undefined }}>
             {photos && o.items.length <= 5 && <PdvImg path={d.photoOf[i.item_id]} name={i.name} style={{ width: "2em", height: "2em", marginTop: "-0.35em", borderRadius: "50%", border: "3px solid #fff", opacity: i.cancelled_at ? 0.4 : 1 }} />}
@@ -1575,6 +1657,7 @@ function PdvTicket({ d, o }) {
         <span className="tnum" style={{ fontSize: 36, fontWeight: 800, letterSpacing: "-0.045em", lineHeight: 1, whiteSpace: "nowrap" }}>{time[0]}{time[1] && <span style={{ fontSize: 14, fontWeight: 500, letterSpacing: 0 }}> {time[1]}</span>}</span>
       </div>
       <div style={{ flex: 1, display: "grid", alignContent: "start", gap: 10, padding: 14 }}>
+        <PdvNeemoNote tab={o.tab} />
         {o.items.map((i) => (
           <div key={i.id} style={{ display: "flex", gap: 10, fontSize: 17, lineHeight: 1.3, color: i.cancelled_at ? "var(--fg-3)" : "var(--fg-0)", textDecoration: i.cancelled_at ? "line-through" : undefined }}>
             <PdvImg path={d.photoOf[i.item_id]} name={i.name} style={{ width: 44, height: 44, borderRadius: "50%", border: "3px solid #fff", opacity: i.cancelled_at ? 0.4 : 1 }} />
@@ -1664,6 +1747,7 @@ function PdvKitchen({ d, mobile, full, onFull }) {
             <div style={{ flex: 1, minWidth: 0, lineHeight: 1.3 }}><b style={{ display: "block", fontSize: 18, fontWeight: 700, letterSpacing: "-0.02em", color: "var(--fg-0)", overflowWrap: "anywhere" }}>{o.tab?.label}</b><span className="tnum" style={{ fontSize: 13, color: "var(--fg-3)" }}>Nº {o.number}{one ? "" : ` · ${o.sector}`} · há {_pdvAgo(o.created_at)}</span></div>
             {_pdvAhead(o) && <CkPill tone="warn" style={{ height: 24, borderRadius: 8 }}>Prioridade</CkPill>}
           </div>
+          <PdvNeemoNote tab={o.tab} />
           <div style={{ display: "grid", gap: 4 }}>{lines(o)}</div>
           {!full && <PdvPriority d={d} o={o} />}
         </article>
@@ -1865,7 +1949,7 @@ function PdvCash({ d, mobile, onOpen }) {
       <div style={{ flex: "999 1 500px", minWidth: 0, maxWidth: "100%", display: "grid", gap: mobile ? 14 : 18 }}>
         <section style={{ ..._pdvCard, borderRadius: 24, padding: mobile ? "20px 18px 18px" : "24px 26px 22px", display: "grid", gridTemplateColumns: mobile || !d.isAdmin ? "repeat(2, minmax(0, 1fr))" : "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
           <div style={{ gridColumn: "1 / -1", marginBottom: 6 }}><div style={{ fontSize: 16, color: "var(--fg-2)" }}>{d.isAdmin ? "Recebido neste caixa" : "Contas fechadas"}</div><div className="tnum" style={{ color: "var(--fg-0)", fontSize: mobile ? 48 : "clamp(48px, 5vw, 76px)", fontWeight: 800, letterSpacing: "-0.055em", lineHeight: 1.05 }}>{d.isAdmin ? _pdvBRL(received) : served}</div></div>
-          {hero("Em aberto nas mesas", _pdvBRL(sum(d.open, "due")))}
+          {hero("Em aberto", _pdvBRL(sum(d.open, "due")))}
           {d.isAdmin && hero("Contas fechadas", String(served))}
           {hero("Pessoas atendidas", String(ticket.people))}
           {d.isAdmin && hero("Ticket médio por pessoa", ticket.avg == null ? "—" : _pdvBRL(ticket.avg))}
@@ -2452,6 +2536,45 @@ function PdvKitchenSetup({ d, mobile, card, onEdit }) {
   );
 }
 
+// Token da Neemo. Ele só vai: depois de salvo, a tela nunca o recebe de volta.
+function PdvNeemoSetup({ d, mobile, card }) {
+  const [token, setToken] = useState("");
+  const [ask, setAsk] = useState(false);
+  const s = d.settings, on = s.neemo_on, ok = d.neemo?.ok_at || s.neemo_ok_at, error = d.neemo ? d.neemo.error : s.neemo_error;
+  const h = { height: mobile ? 48 : 44, justifyContent: "center" };
+  const call = async (action, payload, msg) => { const done = await d.run(action, payload, msg); if (done) await d.reloadCatalog(); return done; };
+  return (
+    <>
+      <section style={{ ...card, display: "grid", gap: 14, fontSize: 14, lineHeight: 1.5, color: "var(--fg-2)" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}><PdvH2 style={{ flex: 1 }}>Conexão</PdvH2><CkPill tone={!on ? "neutral" : error ? "crit" : "ok"}>{!on ? "Desligada" : error ? "Com problema" : "Ligada"}</CkPill></div>
+        {on && error && <span role="alert" style={{ fontWeight: 600, color: "var(--crit)" }}>{error}</span>}
+        {on && <span className="tnum">{d.cash ? `Última busca: ${ok ? _pdvDateTime(ok) : "ainda não"}. Busca de novo a cada minuto, com o PDV aberto.` : "O caixa está fechado: os pedidos entram quando ele abrir."}</span>}
+        {d.isAdmin ? <>
+          <FormRow label={on ? "Trocar o token" : "Token da Neemo"} hint="No painel da Neemo: Configurações > Integração > Nova integração. Copie a coluna Token_account.">
+            <input className="input" type="password" autoComplete="off" spellCheck={false} value={token} onChange={(e) => setToken(e.target.value)} placeholder="Cole aqui" style={{ height: 46, fontSize: 15 }} />
+          </FormRow>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <CkBusyButton variant="primary" busyLabel="Carregando…" style={h} disabled={!token.trim()} onClick={async () => { if (await call("neemo_connect", { token: token.trim() }, "Neemo conectada")) setToken(""); }}>{on ? "Trocar token" : "Conectar"}</CkBusyButton>
+            {on && d.cash && <CkBusyButton busyLabel="Carregando…" style={h} onClick={async () => { const r = await d.neemoSync(true); if (r && !r.error) window.showToast?.(r.added ? `${r.added} ${r.added === 1 ? "pedido novo" : "pedidos novos"}` : "Nenhum pedido novo", { tone: "ok" }); }}>Buscar agora</CkBusyButton>}
+            {on && <button type="button" className="btn" style={h} onClick={() => setAsk(true)}>Desconectar</button>}
+          </div>
+        </> : <span>Só um administrador muda a conexão.</span>}
+      </section>
+      <section style={{ ...card, display: "grid", gap: 8, fontSize: 14, lineHeight: 1.5, color: "var(--fg-2)" }}>
+        <PdvH2>Como funciona</PdvH2>
+        <span>Com o caixa aberto, o pedido novo é aceito sozinho e aparece na Cozinha como “Pedido 123 · Entrega” ou “Retirada”. Com o caixa fechado, aceite na Neemo.</span>
+        <span>Ao marcar pronto, a comanda completa sai na impressora padrão, com endereço, itens, valores e pagamento.</span>
+        <span>Ao marcar “Saiu para entrega” ou “Entregue”, o total com a taxa de entrega entra no caixa na forma de pagamento do pedido. Pago pelo aplicativo entra como Online.</span>
+        <span>No fechamento do caixa, vai para o Faturamento junto com as mesas. Não lance essas vendas à mão.</span>
+        <span>Cancelou na Neemo antes de sair, ele some da Cozinha e não entra no caixa.</span>
+      </section>
+      {ask && <PdvForm mobile={mobile} title="Desconectar a Neemo?" label="Desconectar" danger onClose={() => setAsk(false)} onSubmit={() => call("neemo_disconnect", {}, "Neemo desconectada")}>
+        <span>Os pedidos novos param de chegar na Cozinha. Os que já estão nela continuam.</span>
+      </PdvForm>}
+    </>
+  );
+}
+
 function PdvSetup({ d, mobile, user, onLogout }) {
   const [sec, setSec] = useState(mobile ? null : "tables"); // no celular, null = a lista de assuntos
   const top = useRef(null), moved = useRef(false);
@@ -2599,6 +2722,7 @@ function PdvSetup({ d, mobile, user, onLogout }) {
     { id: "waiters", icon: "people", label: "Garçons", now: `${nWait} ${nWait === 1 ? "ativo" : "ativos"}`, about: "Entram pelo celular com o link e o PIN.", body: () => narrow(waiters) },
     { id: "kitchen", icon: "fire", label: "Cozinha e impressão", now: nFast ? `${nFast} com prioridade` : "Por categoria", about: "Para onde vai cada categoria do cardápio e quais passam na frente. Vale para os próximos pedidos.", body: () => <PdvKitchenSetup d={d} mobile={mobile} card={card} onEdit={(route) => open({ route })} /> },
     { id: "service", icon: "pct", label: "Atendimento", now: `Taxa de ${String(Number(s.service_pct)).replace(".", ",")}%`, about: "Taxa de serviço e pedido pelo QR code.", body: () => narrow(settings) },
+    { id: "neemo", icon: "link", label: "Neemo", now: !s.neemo_on ? "Desligada" : (d.neemo ? d.neemo.error : s.neemo_error) ? "Com problema" : "Ligada", about: "Pedidos de entrega e retirada do aplicativo, direto na Cozinha.", body: () => narrow(<PdvNeemoSetup d={d} mobile={mobile} card={card} />) },
     { id: "brand", icon: "brand", label: "Marca", now: s.title, about: "O que o cliente vê no cardápio, no QR code e na conta impressa.", body: () => brand },
     { id: "pc", icon: "pc", label: "Computador do caixa", now: account ? "Programa e conta" : "Programa para Windows", about: account ? "Programa para Windows e a conta usada nele." : "Programa que abre o PDV e imprime os pedidos.", body: () => narrow(<>{printing}{account}</>) },
   ];
@@ -2763,6 +2887,7 @@ function Pdv({ user, onLogout }) {
           <span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: "50%", background: d.stale ? "#ff5a4a" : d.cash ? "#a5c715" : PDV_WOOD.edge }} />
           {d.stale ? "Sem conexão: os dados podem estar desatualizados" : d.cash ? `Caixa aberto às ${_pdvTime(d.cash.opened_at)}` : "Caixa fechado"}
         </span>
+        {d.neemo?.error && <span role="alert" style={{ fontSize: 14, fontWeight: 700, color: "#ff9d92" }}>Neemo: {d.neemo.error}</span>}
         {PDV_AUTO_PRINT && <CkPill tone="ok">Impressão automática ligada: deixe esta janela no PDV</CkPill>}
         {PDV_APP && full && <CkBusyButton onClick={pdvMinimize} style={{ ..._pdvBar, color: PDV_WOOD.dim }}><PdvIc d="down" size={18} /> Minimizar</CkBusyButton>}
       </header>

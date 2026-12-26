@@ -3800,7 +3800,7 @@ async function dbPdvCatalog(tenantId) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   const q = (table, cols) => _client.from(table).select(cols).eq("tenant_id", tenantId);
   const [settings, items, tables, waiters, methods, ops] = await Promise.all([
-    q("pdv_settings", "tenant_id, title, service_pct, qr_ordering, waiter_link, operation_id, button_color, logo_path, qr_dark, kds_slots, routes, printers").maybeSingle(),
+    q("pdv_settings", "tenant_id, title, service_pct, qr_ordering, waiter_link, operation_id, button_color, logo_path, qr_dark, kds_slots, routes, printers, neemo_on, neemo_ok_at, neemo_error").maybeSingle(),
     q("pdv_items", "id, operation_id, category, name, description, price, sector, photo_path, sort_order, available, options, featured").is("archived_at", null).order("sort_order").order("name"),
     q("pdv_tables", "id, label, sort_order, token, call_at").eq("active", true).order("sort_order").order("label"),
     q("pdv_waiters", "id, name, active").order("name"),
@@ -3849,7 +3849,7 @@ async function dbPdvSales(tenantId, since) {
     const [orders, catalog] = await Promise.all([
       all(() => _client.from("pdv_orders")
         .select("tab_id, number, sector, origin, by_name, created_at, started_at, ready_at, kds, tab:pdv_tabs(people), items:pdv_order_items(item_id, name, price, qty, line_total, cancelled_at, cancel_reason, moved_to)")
-        .eq("tenant_id", tenantId).gte("created_at", since).order("created_at").order("id")),
+        .eq("tenant_id", tenantId).neq("origin", "neemo").gte("created_at", since).order("created_at").order("id")), // itens da Neemo vêm com preço 0: aqui só contam as vendas por item do cardápio
       all(() => _client.from("pdv_items").select("id, name, category, price, created_at, archived_at").eq("tenant_id", tenantId).order("id")),
     ]);
     return { data: { orders, catalog }, error: null };

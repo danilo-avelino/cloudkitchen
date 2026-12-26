@@ -3,9 +3,11 @@
 
 const cents = (v) => Math.round((Number(v) || 0) * 100);
 
-// tab = { service_pct, discount }, lines = [{ line_total, cancelled_at }], payments = [{ amount, voided_at }]
+// Pedido da Neemo vale o total de lá (itens têm preço 0); cancelado inteiro vale 0.
+// tab = { service_pct, discount, neemo }, lines = [{ line_total, cancelled_at }], payments = [{ amount, voided_at }]
 export function pdvTotals(tab, lines, payments = []) {
-  const subtotal = lines.reduce((s, l) => s + (l.cancelled_at ? 0 : cents(l.line_total)), 0);
+  const subtotal = tab.neemo ? (lines.some((l) => !l.cancelled_at) ? cents(tab.neemo.total) : 0)
+    : lines.reduce((s, l) => s + (l.cancelled_at ? 0 : cents(l.line_total)), 0);
   const discount = Math.min(cents(tab.discount), subtotal);
   const service = Math.round(((subtotal - discount) * cents(tab.service_pct)) / 10000);
   const total = subtotal - discount + service;
@@ -118,8 +120,10 @@ export function pdvRoute(routes, category) {
 }
 
 // Pedidos que ainda precisam sair na impressora (mais antigo primeiro). Fora da tela da cozinha, o pedido já nasce entregue.
+// Pedido da Neemo é o contrário: a comanda completa só sai quando ele fica pronto.
+export const pdvPrintLater = (o) => o.origin === "neemo" && (o.status === "new" || o.status === "preparing");
 export function pdvToPrint(orders, printed) {
-  return orders.filter((o) => o.print !== false && (o.status === "new" || o.status === "preparing" || (o.kds === false && o.status === "delivered")) && !printed.has(o.id) && o.items.some((i) => !i.cancelled_at));
+  return orders.filter((o) => o.print !== false && (o.origin === "neemo" ? o.status === "ready" || o.status === "delivered" : o.status === "new" || o.status === "preparing" || (o.kds === false && o.status === "delivered")) && !printed.has(o.id) && o.items.some((i) => !i.cancelled_at));
 }
 
 // Quem passa na frente: a prioridade dada à mão mais recente, depois as categorias com prioridade.
