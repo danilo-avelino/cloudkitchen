@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { neemoOrder, neemoNum, neemoTime } from "./supabase/functions/pdv/neemo.js";
-import { pdvToPrint, pdvPrintLater, pdvTotals } from "./lib-pdv.js";
+import { neemoOrder, neemoNum, neemoSteps, neemoTarget, neemoTime } from "./supabase/functions/pdv/neemo.js";
+import { pdvToPrint, pdvPrintLater, pdvTotals, pdvNeemoMethod } from "./lib-pdv.js";
 
 const base = { id: 9001, order_number: 57, forma_entrega: 1, name: "Ana", street: "Rua A", number: "10", neighborhood: "Aldeota", payment_method: "Dinheiro", troco: "100.00",
   sub_total: "80.00", tax: 8, total_discount: 5, total: "83.00",
@@ -60,4 +60,23 @@ test("a conta vale o total da Neemo; cancelada inteira vale 0", () => {
   const tab = { neemo: { total: 83 }, discount: 0, service_pct: 0 };
   assert.deepEqual(pdvTotals(tab, [{ line_total: 0 }], [{ amount: 83 }]), { subtotal: 83, discount: 0, service: 0, total: 83, paid: 83, due: 0 });
   assert.equal(pdvTotals(tab, [{ line_total: 0, cancelled_at: "x" }]).total, 0);
+});
+
+test("situação enviada para a Neemo", () => {
+  assert.deepEqual(["preparing", "ready", "delivered"].map((s) => neemoTarget("pickup", s)), [1, 4, 2]);
+  assert.deepEqual(["preparing", "ready", "delivered"].map((s) => neemoTarget("delivery", s)), [1, 1, 4]);
+  assert.deepEqual(neemoSteps(1, 4), [4]);
+  assert.deepEqual(neemoSteps(0, 4), [1, 4]);
+  for (const now of [2, 4, 3]) assert.deepEqual(neemoSteps(now, 4), []);
+});
+
+test("variação e combo aparecem no item", () => {
+  const names = (o) => neemoOrder({ ...base, ...o }).items.map((i) => i.name);
+  assert.deepEqual(names({ ItemOrder: [{ title: "Hot", name: "4 und." }, { title: "Hot (4 Unidades)", name: "4 unidades" }] }), ["Hot · 4 und.", "Hot (4 Unidades)"]);
+  assert.deepEqual(names({ ItemOrder: [], ComboOrders: [{ title: "Combo casal" }] }), ["Combo casal"]);
+});
+
+test("forma de pagamento sugerida; bandeira do cartão não diz débito ou crédito", () => {
+  const of = (payment, online = false) => pdvNeemoMethod({ payment, online });
+  assert.deepEqual([of("Visa", true), of("Dinheiro"), of("Pix"), of("Alelo Refeição"), of("Cartão de débito"), of("Visa"), of("")], ["online", "dinheiro", "pix", "voucher", "debito", null, null]);
 });

@@ -10,7 +10,7 @@
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater, pdvNeemoMethod } from "./lib-pdv.js";
 import { PDV_CANCEL_REASONS } from "./lib-pdv-sales.js";
 import { PDV_LOGOS } from "./lib-pdv-logos.js";
 
@@ -175,7 +175,8 @@ function usePdvData() {
       closed: tabs.filter((t) => t.status === "closed" && t.orders.length).reverse(), // sem a mesa que abriu e não pediu nada
       tables: (cat?.tables || []).map((t) => ({ ...t, call_at: callAt[t.id] || null, tab: byTable[t.id] || null })),
       loose: open.filter((t) => !t.table_id),
-      kitchen: live.orders.filter((o) => ["new", "preparing", "ready"].includes(o.status)).map((o) => ({ ...o, tab: tabs.find((t) => t.id === o.tab_id) })),
+      // pronto da Neemo sai da Cozinha: quem finaliza e recebe é o caixa, em Mesas
+      kitchen: live.orders.filter((o) => ["new", "preparing", "ready"].includes(o.status) && !(o.origin === "neemo" && o.status === "ready")).map((o) => ({ ...o, tab: tabs.find((t) => t.id === o.tab_id) })),
       photoOf: Object.fromEntries((cat?.items || []).map((i) => [i.id, i.photo_path])),
       opById: Object.fromEntries((cat?.ops || []).map((o) => [o.id, o])),
       methodById: Object.fromEntries((cat?.methods || []).map((m) => [m.id, m])),
@@ -526,7 +527,7 @@ const PDV_D = {
   print: "M7 9V3H17V9M7 18H4V9H20V18H17M7 14H17V21H7Z", move: "M4 8H18L14 4M20 16H6L10 20", pct: "M6 18L18 6M7.5 5.5a2 2 0 1 0 .01 0M16.5 14.5a2 2 0 1 0 .01 0",
   call: "M6 16V11a6 6 0 0 1 12 0V16L19.5 18H4.5ZM10 21H14", bill: "M6 3H18V21L15 19L12 21L9 19L6 21ZM9 8H15M9 12H15", clock: "M12 7V12L15 14M12 3a9 9 0 1 0 .01 0",
   download: "M12 4V15M7 11L12 16L17 11M5 20H19", upload: "M12 16V4M7 9L12 4L17 9M5 20H19", link: "M10 14a4 4 0 0 0 6 0L19 11a4 4 0 0 0-6-6L12 6M14 10a4 4 0 0 0-6 0L5 13a4 4 0 0 0 6 6L12 18",
-  table: "M3 9H21M5 9V20M19 9V20M7 5H17", people: "M12 11a4 4 0 1 0-.01 0M4 21a8 7 0 0 1 16 0", fire: "M12 3C13 8 18 9 18 14.5A6 6 0 0 1 6 14.5C6 12 7.5 11 8.5 9C9.5 11 10.5 11 11 11C11 8 11 6 12 3Z", brand: "M4 4H13L21 12L12 21L4 13ZM8.5 8.5H8.51", pc: "M3 4H21V16H3ZM8 20H16M12 16V20",
+  out: "M14 4H5V20H14M10 12H21M17 8L21 12L17 16", table: "M3 9H21M5 9V20M19 9V20M7 5H17", people: "M12 11a4 4 0 1 0-.01 0M4 21a8 7 0 0 1 16 0", fire: "M12 3C13 8 18 9 18 14.5A6 6 0 0 1 6 14.5C6 12 7.5 11 8.5 9C9.5 11 10.5 11 11 11C11 8 11 6 12 3Z", brand: "M4 4H13L21 12L12 21L4 13ZM8.5 8.5H8.51", pc: "M3 4H21V16H3ZM8 20H16M12 16V20",
   pix: "M12 3L21 12L12 21L3 12ZM8 12L12 8L16 12L12 16Z", card: "M3 6H21V18H3ZM3 10H21M6 15H10", cash: "M3 6H21V18H3ZM12 9.5a2.5 2.5 0 1 0 .01 0", food: "M7 3V9a2.5 2.5 0 0 0 5 0V3M9.5 11.5V21M17 3C15 5 15 10 17 12V21",
 };
 const PdvIc = ({ d, size = 18, w = 1.8 }) => (
@@ -693,10 +694,11 @@ function PdvOpenCash({ d, mobile }) {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
   const amount = value.trim() === "" ? 0 : pdvMoney(value);
+  const waiting = d.open.length; // pedidos do QR code entram mesmo com o caixa fechado
   return (
     <>
-      <PdvCalm mobile={mobile} title="O caixa está fechado">
-        <div style={{ marginBottom: 18 }}>Abra o caixa para liberar as mesas, os garçons e os pedidos pelo QR code.</div>
+      <PdvCalm mobile={mobile} title={waiting ? "Abra o caixa: já tem pedido" : "O caixa está fechado"}>
+        <div style={{ marginBottom: 18 }}>{waiting ? `${waiting === 1 ? "1 mesa já pediu" : `${waiting} mesas já pediram`} pelo QR code. Abra o caixa para atender e receber.` : "Abra o caixa para liberar as mesas e os garçons. O QR code das mesas recebe pedidos mesmo assim."}</div>
         <button className="btn" onClick={() => setOpen(true)} style={{ height: 54, padding: "0 26px", border: 0, borderRadius: 16, background: "#ffdb70", color: "#1d1d1b", fontSize: 17, fontWeight: 700 }}>Abrir caixa</button>
       </PdvCalm>
       {open && (
@@ -834,6 +836,7 @@ function PdvFloor({ d, mobile, selected, onOpen, panel }) {
         <b style={{ display: "block", fontSize: 18, fontWeight: 800, letterSpacing: "-0.02em", overflowWrap: "anywhere" }}>{x.label}</b><span className="tnum" style={{ fontSize: 14 }}>{x.st.label}{x.st.since ? ` · ${_pdvAgo(x.st.since)}` : ""}</span>
       </button>
       {x.st.key === "call" ? <CkBusyButton style={_pdvDark} onClick={() => d.run("clear_call", { table: x.table.id })}>Já atendi</CkBusyButton>
+        : x.st.key === "ready" && x.tab.neemo ? <button type="button" className="btn" style={_pdvDark} onClick={() => onOpen(x.tab.id)}>Finalizar</button>
         : x.st.key === "ready" ? <CkBusyButton style={_pdvDark} onClick={() => d.run("status", { order: x.st.ready.id, status: "delivered" })}>Entregar</CkBusyButton>
         : <button type="button" className="btn" style={_pdvDark} onClick={() => onOpen(x.tab.id, x.st.key === "bill")}>{x.st.key === "bill" ? "Receber" : "Ver"}</button>}
     </div>
@@ -926,11 +929,15 @@ function PdvFloor({ d, mobile, selected, onOpen, panel }) {
 }
 const _pdvDark = { flex: "none", height: 46, padding: "0 17px", borderRadius: 13, border: 0, background: "#1d1d1b", color: "#fff", fontWeight: 700 };
 
-// Pedido da Neemo: só consulta, impressão e entrega. Mudar ou cancelar é na Neemo.
+// Pedido da Neemo: consulta, impressão e, quando pronto, forma de pagamento e saída. Mudar ou cancelar é na Neemo.
 function PdvNeemoTab({ d, tab, mobile, onClose }) {
   const n = tab.neemo, o = tab.orders[0], big = { height: 54, justifyContent: "center", fontSize: 16, fontWeight: 600, borderRadius: 12 };
   const paid = tab.payments.find((p) => !p.voided_at), sent = n.kind === "delivery" ? "Saiu para entrega" : "Entregue";
-  const note = paid ? `Entrou no caixa como ${d.methodById[paid.payment_method_id]?.label || "pagamento"}.` : tab.status === "open" ? `Entra no caixa ao tocar em “${sent}”.` : "Não entrou no caixa.";
+  const canEnd = tab.status === "open" && o?.status === "ready", guess = pdvNeemoMethod(n);
+  const [method, setMethod] = useState(d.methods.find((m) => m.slug === guess)?.id || null);
+  const asking = canEnd && tab.due > 0, noPay = asking && !method;
+  const payInfo = [_pdvNeemoPay(n), n.payment, n.change > 0 && `${_pdvNeemoChange(n)} ${_pdvBRL(n.change)}`];
+  const note = paid ? `Entrou no caixa como ${d.methodById[paid.payment_method_id]?.label || "pagamento"}.` : tab.status === "open" ? `Entra no caixa ao tocar em “${sent}”${canEnd ? "" : ", depois que a Cozinha marcar pronto"}.` : "Não entrou no caixa.";
   const part = (title, rows) => rows.some(Boolean) && <section style={{ display: "grid", gap: 3, fontSize: 14.5, lineHeight: 1.45, color: "var(--fg-1)", overflowWrap: "anywhere" }}><PdvH2>{title}</PdvH2>{rows.filter(Boolean).map((t, k) => <span key={k}>{t}</span>)}</section>;
   return (
     <PdvFrame mobile={mobile} title={tab.label} sub={`Neemo · chegou às ${_pdvTime(tab.opened_at)}`} onClose={onClose} footer={<>
@@ -939,20 +946,26 @@ function PdvNeemoTab({ d, tab, mobile, onClose }) {
         <PdvLine label="Total" value={_pdvBRL(n.total)} strong big />
       </div>
       <div style={{ display: "flex", gap: 8 }}>
-        <CkBusyButton style={{ ...big, flex: 1 }} onClick={() => pdvPrintNeemo(n)}><PdvIc d="print" /> Imprimir comanda</CkBusyButton>
-        {o?.status === "ready" && <CkBusyButton variant="primary" style={{ ...big, flex: 1 }} onClick={async () => { if (await d.run("status", { order: o.id, status: "delivered" }, `${tab.label}: concluído`)) onClose(); }}>{sent}</CkBusyButton>}
+        <CkBusyButton style={{ ...big, flex: 1 }} onClick={() => pdvPrintNeemo(n)}><PdvIc d="print" /> {canEnd ? "Imprimir" : "Imprimir comanda"}</CkBusyButton>
+        {canEnd && <CkBusyButton variant="primary" busyLabel="Carregando…" disabled={noPay} style={{ ...big, flex: 1.5 }} onClick={async () => { if (await d.run("status", { order: o.id, status: "delivered", method }, `${tab.label}: concluído`)) onClose(); }}>{noPay ? "Escolha o pagamento" : sent}</CkBusyButton>}
       </div>
     </>}>
       {o && <div><CkPill tone={PDV_STATUS[o.status].tone}>{PDV_STATUS[o.status].label}</CkPill></div>}
       <PdvNeemoNote tab={tab} />
+      {asking && <section style={{ display: "grid", gap: 10 }}>
+        <PdvH2>Forma de pagamento</PdvH2>
+        <span style={{ fontSize: 14, color: "var(--fg-2)" }}>{payInfo.filter(Boolean).join(" · ")}</span>
+        <PdvMethods d={d} value={method} onChange={setMethod} mobile={mobile} />
+      </section>}
       {part("Cliente", [n.name, n.phone, n.cpf && `CPF na nota: ${n.cpf}`])}
       {n.kind === "delivery" && part("Endereço", [..._pdvAddress(n), n.reference && `Referência: ${n.reference}`])}
-      {part("Pagamento", [_pdvNeemoPay(n), n.payment, n.change > 0 && `${_pdvNeemoChange(n)} ${_pdvBRL(n.change)}`])}
+      {!asking && part("Pagamento", payInfo)}
       <section style={{ display: "grid", gap: 10 }}>
         <PdvH2>Itens</PdvH2>
         {n.items.map((i, k) => <div key={k} style={{ ..._pdvRow, fontSize: 14.5, color: "var(--fg-0)" }}><span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b className="tnum">{i.qty}x</b> {i.name}<PdvOptionText options={i.options} />{i.notes && <span style={{ display: "block", fontSize: 13, fontWeight: 600, color: "var(--warn)" }}>{i.notes}</span>}</span><span className="tnum" style={{ whiteSpace: "nowrap" }}>{_pdvBRL(i.total)}</span></div>)}
       </section>
       <span style={{ fontSize: 13, lineHeight: 1.4, color: "var(--fg-3)" }}>{note} Para mudar ou cancelar, use a Neemo.</span>
+      {canEnd && <CkBusyButton busyLabel="Carregando…" style={{ height: 46, justifyContent: "center" }} title="Marcado como pronto sem querer" onClick={() => d.run("status", { order: o.id, status: "preparing" }, `${tab.label} voltou para a Cozinha`)}>Voltar para a Cozinha</CkBusyButton>}
     </PdvFrame>
   );
 }
@@ -973,7 +986,7 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
   const isEmpty = active === 0 && !payments.length; // sem nada para cobrar: qualquer um fecha
   const close = () => setDialog(null);
 
-  if (tab.neemo) return <PdvNeemoTab d={d} tab={tab} mobile={mobile} onClose={onClose} />;
+  if (tab.neemo) return <PdvNeemoTab key={tab.id} d={d} tab={tab} mobile={mobile} onClose={onClose} />;
   if (paying && isOpen && tab.due > 0) return <PdvPay d={d} tab={tab} mobile={mobile} onBack={() => setPaying(false)} onPaid={onClose} />;
 
   const act = (icon, label, onClick) => (
@@ -1159,6 +1172,20 @@ function PdvBillEdit({ d, tab, mobile, onClose }) {
 }
 
 const PDV_METHOD_ICON = { pix: "pix", dinheiro: "cash", voucher: "food", vale: "food" };
+const PdvMethods = ({ d, value, onChange, mobile }) => (
+  <div role="radiogroup" aria-label="Forma de pagamento" style={{ display: "grid", gridTemplateColumns: `repeat(${mobile ? 2 : 3}, minmax(0, 1fr))`, gap: 8 }}>
+    {d.methods.map((m) => {
+      const on = value === m.id;
+      return (
+        <button key={m.id} type="button" role="radio" aria-checked={on} onClick={() => onChange(m.id)} style={{
+          display: "flex", flexDirection: mobile ? "row" : "column", alignItems: mobile ? "center" : "flex-start", justifyContent: mobile ? "flex-start" : "space-between", gap: 10, minHeight: mobile ? 56 : 78, padding: 11, minWidth: 0,
+          borderRadius: 12, fontFamily: "inherit", fontSize: 13.5, fontWeight: 600, textAlign: "left", cursor: "pointer",
+          border: `1.5px solid ${on ? "var(--accent-bright)" : "var(--line)"}`, background: on ? "var(--accent-soft)" : "var(--bg-1)", color: on ? "var(--accent-bright)" : "var(--fg-0)",
+        }}><PdvIc d={PDV_METHOD_ICON[m.slug] || "card"} size={21} w={1.7} /><span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{m.label}</span></button>
+      );
+    })}
+  </div>
+);
 
 // Pessoas que estavam na mesa: obrigatório para fechar, só para o ticket médio. Nada a ver com a divisão.
 function PdvPeople({ tab, value, onChange, style }) {
@@ -1249,18 +1276,7 @@ function PdvPay({ d, tab, mobile, onBack, onPaid }) {
 
       <div style={{ display: "grid", gap: 10 }}>
         <PdvH2 style={{ fontSize: 14 }}>Forma de pagamento</PdvH2>
-        <div role="radiogroup" aria-label="Forma de pagamento" style={{ display: "grid", gridTemplateColumns: `repeat(${mobile ? 2 : 3}, minmax(0, 1fr))`, gap: 8 }}>
-          {d.methods.map((m) => {
-            const on = method === m.id;
-            return (
-              <button key={m.id} type="button" role="radio" aria-checked={on} onClick={() => change(setMethod)(m.id)} style={{
-                display: "flex", flexDirection: mobile ? "row" : "column", alignItems: mobile ? "center" : "flex-start", justifyContent: mobile ? "flex-start" : "space-between", gap: 10, minHeight: mobile ? 56 : 78, padding: 11, minWidth: 0,
-                borderRadius: 12, fontFamily: "inherit", fontSize: 13.5, fontWeight: 600, textAlign: "left", cursor: "pointer",
-                border: `1.5px solid ${on ? "var(--accent-bright)" : "var(--line)"}`, background: on ? "var(--accent-soft)" : "var(--bg-1)", color: on ? "var(--accent-bright)" : "var(--fg-0)",
-              }}><PdvIc d={PDV_METHOD_ICON[m.slug] || "card"} size={21} w={1.7} /><span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{m.label}</span></button>
-            );
-          })}
-        </div>
+        <PdvMethods d={d} value={method} onChange={change(setMethod)} mobile={mobile} />
       </div>
       {isCash && (
         <div style={{ display: "grid", gap: 10 }}>
@@ -1711,7 +1727,8 @@ function PdvKitchen({ d, mobile, full, onFull }) {
     seen.current = new Set([...(seen.current || []), ...now]);
   }, [ids]);
 
-  if (!d.cash) return <PdvOpenCash d={d} mobile={mobile} />;
+  // Caixa fechado com pedido do QR code: a cozinha trabalha, com o aviso para abrir o caixa em cima (menos na tela cheia).
+  if (!d.cash && !d.kitchen.length) return <PdvOpenCash d={d} mobile={mobile} />;
   const sum = pdvKitchenSum(orders), total = sum.reduce((n, s) => n + s.qty, 0);
   const pos = pdvPlaces(d.kitchen); // o mesmo lugar que aparece na mesa: conta os que estão em produção
   const title = (label, n, sub) => <div style={{ display: "flex", alignItems: "baseline", gap: 9 }}><PdvH2 style={{ fontSize: 22, fontWeight: 800, letterSpacing: "-0.035em" }}>{label}</PdvH2><span className="tnum" style={{ fontSize: 14.5, color: "var(--fg-3)" }}>{sub || n}</span></div>;
@@ -1773,6 +1790,7 @@ function PdvKitchen({ d, mobile, full, onFull }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: full ? 12 : 16, ...(full ? { flex: 1, minHeight: 0 } : mobile ? {} : { height: "100%", minHeight: 560 }) }}>
+      {!d.cash && !full && <div style={{ flex: "none" }}><PdvOpenCash d={d} mobile={mobile} /></div>}
       {sectors.length > 1 && <CkChips style={{ padding: 0, borderBottom: 0 }} value={current} onChange={pick} tabs={[{ id: "all", label: "Todos os setores" }, ...sectors.map((s) => ({ id: s, label: s }))]} />}
       {mobile && <CkSeg full ariaLabel="Situação" value={col} onChange={setCol} options={[{ id: "making", label: "Em produção", count: making.length }, { id: "queue", label: "Fila", count: queue.length }, { id: "ready", label: "Prontos", count: ready.length }]} />}
       {(sum.length > 0 || !mobile) && (
@@ -1834,7 +1852,7 @@ function PdvKds({ d, onClose }) {
         {d.stale && <span role="status" style={{ fontSize: 15, fontWeight: 600, color: "var(--crit)" }}>Sem conexão: a fila pode estar desatualizada</span>}
         <button type="button" className="btn" onClick={onClose} style={{ height: 46 }}><PdvIc d="x" size={16} w={2} /> Sair da tela da cozinha</button>
       </header>
-      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: d.cash ? "hidden" : "auto", padding: "12px 16px 16px" }}><PdvKitchen d={d} full /></div>
+      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: d.cash || d.kitchen.length ? "hidden" : "auto", padding: "12px 16px 16px" }}><PdvKitchen d={d} full /></div>
     </PdvFull>
   );
 }
@@ -2563,8 +2581,9 @@ function PdvNeemoSetup({ d, mobile, card }) {
       <section style={{ ...card, display: "grid", gap: 8, fontSize: 14, lineHeight: 1.5, color: "var(--fg-2)" }}>
         <PdvH2>Como funciona</PdvH2>
         <span>Com o caixa aberto, o pedido novo é aceito sozinho e aparece na Cozinha como “Pedido 123 · Entrega” ou “Retirada”. Com o caixa fechado, aceite na Neemo.</span>
-        <span>Ao marcar pronto, a comanda completa sai na impressora padrão, com endereço, itens, valores e pagamento.</span>
-        <span>Ao marcar “Saiu para entrega” ou “Entregue”, o total com a taxa de entrega entra no caixa na forma de pagamento do pedido. Pago pelo aplicativo entra como Online.</span>
+        <span>Ao marcar pronto, a comanda completa sai na impressora padrão, com endereço, itens, valores e pagamento. O pedido sai da Cozinha e espera em Mesas para ser finalizado.</span>
+        <span>A Neemo é avisada quando a retirada fica pronta ou é entregue e quando a entrega sai.</span>
+        <span>Em Mesas, confira a forma de pagamento e toque em “Saiu para entrega” ou “Entregue”: o total com a taxa de entrega entra no caixa. No cartão, escolha débito ou crédito.</span>
         <span>No fechamento do caixa, vai para o Faturamento junto com as mesas. Não lance essas vendas à mão.</span>
         <span>Cancelou na Neemo antes de sair, ele some da Cozinha e não entra no caixa.</span>
       </section>
@@ -2708,12 +2727,6 @@ function PdvSetup({ d, mobile, user, onLogout }) {
       <PendingFeature variant="block" label="Nota fiscal (NFC-e), maquininha e Pix integrados" hint="Por enquanto o PDV só registra a forma de pagamento. A nota continua no emissor atual." />
     </div>
   );
-  const account = onLogout && (
-    <section style={{ ...card, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, fontSize: 14 }}>
-      <div style={{ flex: "1 1 200px", minWidth: 0 }}><PdvH2>Conta neste computador</PdvH2><span style={{ color: "var(--fg-3)", overflowWrap: "anywhere" }}>{user?.name || user?.email}</span></div>
-      <button type="button" className="btn" style={h} onClick={() => open({ logout: true })}>Trocar de conta</button>
-    </section>
-  );
   const brand = <PdvBrandCard key={[s.operation_id, s.button_color, s.logo_path].join()} d={d} style={card} />;
   const narrow = (x) => <div style={{ display: "grid", gap: 14, maxWidth: 760 }}>{x}</div>;
   const nFast = pdvCategories(d.items).filter((c) => pdvRoute(s.routes, c.name).fast).length, nWait = d.waiters.filter((w) => w.active).length;
@@ -2724,7 +2737,7 @@ function PdvSetup({ d, mobile, user, onLogout }) {
     { id: "service", icon: "pct", label: "Atendimento", now: `Taxa de ${String(Number(s.service_pct)).replace(".", ",")}%`, about: "Taxa de serviço e pedido pelo QR code.", body: () => narrow(settings) },
     { id: "neemo", icon: "link", label: "Neemo", now: !s.neemo_on ? "Desligada" : (d.neemo ? d.neemo.error : s.neemo_error) ? "Com problema" : "Ligada", about: "Pedidos de entrega e retirada do aplicativo, direto na Cozinha.", body: () => narrow(<PdvNeemoSetup d={d} mobile={mobile} card={card} />) },
     { id: "brand", icon: "brand", label: "Marca", now: s.title, about: "O que o cliente vê no cardápio, no QR code e na conta impressa.", body: () => brand },
-    { id: "pc", icon: "pc", label: "Computador do caixa", now: account ? "Programa e conta" : "Programa para Windows", about: account ? "Programa para Windows e a conta usada nele." : "Programa que abre o PDV e imprime os pedidos.", body: () => narrow(<>{printing}{account}</>) },
+    { id: "pc", icon: "pc", label: "Computador do caixa", now: "Programa para Windows", about: "Programa que abre o PDV e imprime os pedidos.", body: () => narrow(printing) },
   ];
   const cur = sections.find((x) => x.id === sec);
   const head = cur && <div><h2 style={{ margin: 0, fontSize: mobile ? 22 : 30, fontWeight: 800, letterSpacing: "-0.04em", lineHeight: 1.1, color: "var(--fg-0)" }}>{cur.label}</h2><div style={{ marginTop: 5, fontSize: 14.5, lineHeight: 1.45, color: "var(--fg-3)" }}>{cur.about}</div></div>;
@@ -2755,13 +2768,19 @@ function PdvSetup({ d, mobile, user, onLogout }) {
                 <PdvIc d={x.icon} size={20} w={2} />
                 <span style={{ flex: 1, minWidth: 0, lineHeight: 1.3 }}><b style={{ display: "block", fontSize: 15.5, fontWeight: on ? 700 : 600 }}>{x.label}</b><span className="tnum" style={{ fontSize: 13.5, color: on ? "inherit" : "var(--fg-3)" }}>{x.now}</span></span>
               </button>); })}
+            {onLogout && (
+              <button type="button" onClick={() => open({ logout: true })} style={{ ...item, gap: 13, minHeight: 64, marginTop: 10, padding: "8px 14px", borderRadius: 16, border: "1px solid var(--line-strong)", background: "transparent", color: "var(--fg-0)" }}>
+                <PdvIc d="out" size={20} w={2} />
+                <span style={{ flex: 1, minWidth: 0, lineHeight: 1.3 }}><b style={{ display: "block", fontSize: 15.5, fontWeight: 600 }}>Sair da conta</b><span style={{ fontSize: 13.5, color: "var(--fg-3)", overflowWrap: "anywhere" }}>{user?.name || user?.email}</span></span>
+              </button>
+            )}
           </nav>
           <div style={{ flex: "999 1 520px", minWidth: 0, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 18 }}>{head}{cur.body()}</div>
         </div>
       )}
 
       {dialog?.logout && (
-        <PdvForm mobile={mobile} title="Trocar de conta?" label="Trocar de conta" onClose={close} onSubmit={() => { onLogout(); }}>
+        <PdvForm mobile={mobile} title="Sair da conta?" label="Sair da conta" onClose={close} onSubmit={() => { onLogout(); }}>
           <span>O PDV só volta a abrir neste computador quando alguém entrar com e-mail e senha.</span>
         </PdvForm>
       )}

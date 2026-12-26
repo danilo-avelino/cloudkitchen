@@ -1,14 +1,15 @@
 // API da Neemo (Delivery App) para o PDV. Sem dependências: testado em lib-pdv-neemo.test.js.
 //
-// POST /order            token_account, limit, status → { code, Orders: [...] }
+// POST /order            token_account, limit (até 50), status, sort → { code, Orders: [...] }; sem sort vem do mais antigo
 // POST /order/{id}       token_account                → { code, Order: {...} }
-// PUT  /order/{id}       token_account, status        → muda a situação (aceitar = 1)
+// PUT  /order/{id}       token_account, status        → muda a situação (aceitar = 1, pronto para retirada ou saiu = 4)
 // status: 0 novo · 1 confirmado · 2 entregue · 4 enviado · 3, 5, 6 e 7 cancelado · 8 e 9 pagamento online pendente/recusado
 // forma_entrega: 1 entrega · 2 retirada · 3 na mesa
 // A documentação oficial está fora do ar; os nomes dos campos vêm do cliente aberto henriquefelipe/marketplace.
 
 const URL_BASE = "https://deliveryapp.neemo.com.br/api/integration/v1/order";
-export const NEEMO_LIMIT = 100;
+export const NEEMO_SENT = 4;
+export const NEEMO_DELIVERED = 2;
 export const NEEMO_NEW = 0;
 export const NEEMO_CONFIRMED = 1;
 export const NEEMO_CANCELLED = [3, 5, 6, 7];
@@ -36,7 +37,20 @@ export async function neemoCall(token, id, params = {}, method = "POST") {
   return out;
 }
 
-export const neemoAccept = (token, id) => neemoCall(token, id, { status: String(NEEMO_CONFIRMED) }, "PUT");
+export const neemoList = (token, status) => neemoCall(token, null, { status: String(status), limit: "50", sort: "-id" });
+export const neemoSet = (token, id, status) => neemoCall(token, id, { status: String(status) }, "PUT");
+
+// Situação que a Neemo deve ter. Não existe "pronto" para entrega: 4 avisa o cliente que o pedido saiu, então só vai quando sai.
+export function neemoTarget(kind, status) {
+  if (status === "delivered") return kind === "delivery" ? NEEMO_SENT : NEEMO_DELIVERED;
+  return status === "ready" && kind !== "delivery" ? NEEMO_SENT : NEEMO_CONFIRMED;
+}
+// O que falta enviar para sair de `now` e chegar em `target`. Nunca volta atrás.
+export function neemoSteps(now, target) {
+  const order = [NEEMO_NEW, NEEMO_CONFIRMED, NEEMO_SENT, NEEMO_DELIVERED], at = order.indexOf(now), to = order.indexOf(target);
+  if (at < 0 || at >= to) return [];
+  return now === NEEMO_NEW && target !== NEEMO_CONFIRMED ? [NEEMO_CONFIRMED, target] : [target];
+}
 
 const text = (v) => String(v ?? "").trim();
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -66,8 +80,14 @@ function line(name, quantity, total, notes, options = []) {
   return { name: (ok ? "" : `${String(q).replace(".", ",")} x `) + (text(name) || "Item sem nome"), qty: ok ? q : 1, total: neemoNum(total), notes: text(notes), options };
 }
 
+// title é o produto e name a variação ("20 peças").
+function itemName({ title, name }) {
+  const t = text(title), v = text(name);
+  return !t || !v || t.toLowerCase().includes(v.toLowerCase()) ? t || v : `${t} · ${v}`;
+}
+
 function itemsOf(o) {
-  const out = list(o.ItemOrder).map((i) => line(i.title || i.name, i.quantity, i.total, i.notes, complements(i.ComplementCategories)));
+  const out = list(o.ItemOrder).map((i) => line(itemName(i), i.quantity, i.total, i.notes, complements(i.ComplementCategories)));
   for (const p of list(o.PizzaOrders)) {
     const parts = [...list(p.PizzaTamanho).map((x) => ["Tamanho", x]), ...list(p.PizzaSabor).map((x) => ["Sabor", x])];
     out.push(line(p.category || "Pizza", p.quantity, neemoNum(p.total_un) * (neemoNum(p.quantity) || 1), p.notes, parts.flatMap(([group, x]) => [
@@ -79,6 +99,7 @@ function itemsOf(o) {
       ...list(p.Options).map((x) => ({ group: text(p.name) || "Opções", name: text(x.title), qty: neemoNum(x.quantity) || 1, price: neemoNum(x.price_un) })),
       ...complements(p.ComplementCategories)])));
   }
+  for (const c of list(o.ComboOrders)) out.push(line(c.title || c.name || "Combo", c.quantity, c.total, [text(c.notes), "Confira os itens do combo na Neemo"].filter(Boolean).join(" · ")));
   for (const a of list(o.OrderAdditionals)) {
     const picks = list(a.Additionals ?? a.additionals).map((x) => ({ group: text(a.title) || "Adicionais", name: [text(x.title), text(x.text_input)].filter(Boolean).join(": "), qty: neemoNum(x.quantity) || 1, price: neemoNum(x.price_un) })).filter((x) => x.name);
     if (picks.length) out.push(line(text(a.title) || "Adicionais", 1, picks.reduce((s, x) => s + x.price * x.qty, 0), "", picks));

@@ -181,3 +181,11 @@ export function pdvTimes(orders) {
   };
   return { prep: avg("started_at"), wait: avg("created_at") };
 }
+
+// Forma de pagamento já marcada ao finalizar um pedido da Neemo. Cartão vem só com a bandeira: null = o caixa escolhe.
+export function pdvNeemoMethod(n) {
+  const t = String(n.payment || "").toLowerCase();
+  if (n.online) return "online";
+  if (/voucher|vale|refei|alimenta|alelo|sodexo|pluxee|ticket/.test(t)) return "voucher";
+  return [["dinheiro", /dinheiro/], ["pix", /pix/], ["debito", /d[eé]bito/], ["credito", /cr[eé]dito/]].find(([, re]) => re.test(t))?.[0] ?? null;
+}

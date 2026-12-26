@@ -12,7 +12,7 @@
 // As regras ficam no banco (funções pdv_*, só service_role). Erro P0001 = mensagem para o usuário.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { NEEMO_CANCELLED, NEEMO_CONFIRMED, NEEMO_LIMIT, NEEMO_NEW, NeemoError, neemoAccept, neemoCall, neemoOrder, neemoTime } from "./neemo.js";
+import { NEEMO_CANCELLED, NEEMO_CONFIRMED, NEEMO_NEW, NeemoError, neemoCall, neemoList, neemoOrder, neemoSet, neemoSteps, neemoTarget, neemoTime } from "./neemo.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const admin = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
@@ -29,6 +29,7 @@ class HttpError extends Error {
 }
 
 type Body = Record<string, unknown>;
+declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function uuid(v: unknown, what: string) {
@@ -119,6 +120,12 @@ async function addOrder(b: Body, tenant: string, by: string, origin: "waiter" | 
   return out;
 }
 
+async function orderStatus(tenant: string, order: string, status: string | null, method: string | null) { // method: só na saída do pedido da Neemo
+  const out = await rpc("pdv_order_status", { p_tenant: tenant, p_order: order, p_status: status, p_method: method });
+  if (status !== "preparing") EdgeRuntime.waitUntil(neemoAfter(tenant, order)); // a tela não espera a Neemo
+  return out;
+}
+
 // Ações do salão, iguais para garçom e caixa. undefined = não é daqui.
 function service(action: string, b: Body, tenant: string, by: string, origin: "waiter" | "cashier") {
   switch (action) {
@@ -127,7 +134,7 @@ function service(action: string, b: Body, tenant: string, by: string, origin: "w
     case "order":
       return addOrder(b, tenant, by, origin);
     case "status":
-      return rpc("pdv_order_status", { p_tenant: tenant, p_order: uuid(b.order, "Pedido inválido"), p_status: text(b.status) });
+      return orderStatus(tenant, uuid(b.order, "Pedido inválido"), text(b.status), b.method ? uuid(b.method, "Forma de pagamento inválida") : null);
     case "request_bill":
       return rpc("pdv_request_bill", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida") });
     case "clear_call":
@@ -142,11 +149,11 @@ async function setPeople(tenant: string, tab: string, people: unknown) {
   if (people != null) await rpc("pdv_set_people", { p_tenant: tenant, p_tab: tab, p_people: Number.isInteger(people) ? people : null });
 }
 
-// Neemo: busca os pedidos novos e confirmados, coloca na cozinha e aceita os novos por lá. É a única mudança feita na Neemo.
+// Neemo: busca os pedidos novos e confirmados, coloca na cozinha e avisa a Neemo do aceite, do pronto e da entrega.
 async function neemoConnect(tenant: string, token: string) {
   if (!/^\S{8,500}$/.test(token)) throw new HttpError(400, "Cole o token inteiro, sem espaços.");
   let orders;
-  try { orders = await neemoCall(token, null, { status: String(NEEMO_CONFIRMED), limit: String(NEEMO_LIMIT) }); }
+  try { orders = await neemoList(token, NEEMO_CONFIRMED); }
   catch (e) { if (e instanceof NeemoError) throw new HttpError(409, e.message); throw e; }
   // O que já estava confirmado antes de conectar não entra.
   const from = orders.reduce((m: number, o: Body) => Math.max(m, Number(o.id) || 0), 0);
@@ -156,6 +163,30 @@ async function neemoConnect(tenant: string, token: string) {
 async function neemoStatus(tenant: string) {
   const { data } = await admin.from("pdv_settings").select("neemo_on, neemo_ok_at, neemo_error").eq("tenant_id", tenant).maybeSingle();
   return { on: data?.neemo_on === true, ok_at: data?.neemo_ok_at ?? null, error: data?.neemo_error ?? null };
+}
+
+const NEEMO_TAB = "id, status, neemo_sent, order:neemo->>id, kind:neemo->>kind, orders:pdv_orders(status)";
+const neemoGoal = (t: Body) => neemoTarget(t.kind, (t.orders as Body[])[0]?.status);
+
+// Leva a situação do pedido daqui para a Neemo (ou o cancelamento de lá para cá). neemo_sent = última situação que ela já sabe.
+async function neemoTell(tenant: string, token: string, t: Body) {
+  const goal = neemoGoal(t), now = Number((await neemoCall(token, String(t.order))).status ?? NEEMO_CONFIRMED);
+  if (NEEMO_CANCELLED.includes(now)) { if (t.status === "open") return void await rpc("pdv_neemo_cancel", { p_tenant: tenant, p_tab: t.id }); }
+  else for (const status of neemoSteps(now, goal)) await neemoSet(token, String(t.order), status);
+  if (t.neemo_sent !== goal) await admin.from("pdv_tabs").update({ neemo_sent: goal }).eq("id", t.id);
+}
+
+// Logo depois de marcar pronto ou entregue. Se a Neemo falhar, o aviso aparece na tela e a próxima busca tenta de novo.
+async function neemoAfter(tenant: string, order: string) {
+  try {
+    const { data } = await admin.from("pdv_orders").select("origin, tab_id").eq("id", order).eq("tenant_id", tenant).maybeSingle();
+    if (data?.origin !== "neemo") return;
+    const [{ data: token }, { data: tab }] = await Promise.all([admin.rpc("pdv_neemo_token", { p_tenant: tenant }), admin.from("pdv_tabs").select(NEEMO_TAB).eq("id", data.tab_id).maybeSingle()]);
+    if (token && tab && tab.neemo_sent !== neemoGoal(tab)) await neemoTell(tenant, token, tab);
+  } catch (e) {
+    if (!(e instanceof NeemoError)) console.error("neemoAfter", e);
+    await admin.from("pdv_settings").update({ neemo_error: e instanceof NeemoError ? e.message : "Erro ao avisar a Neemo." }).eq("tenant_id", tenant).eq("neemo_on", true);
+  }
 }
 
 async function neemoSync(tenant: string, force: boolean) {
@@ -172,13 +203,11 @@ async function neemoSync(tenant: string, force: boolean) {
   };
   await guard(async () => {
     if (!turn.token) throw new NeemoError("Token da Neemo não encontrado. Cole de novo em Configurar.");
-    const list = (status: number) => neemoCall(turn.token, null, { status: String(status), limit: String(NEEMO_LIMIT) });
-    const [orders, waiting] = await Promise.all([list(NEEMO_CONFIRMED), list(NEEMO_NEW)]);
-    if (orders.length >= NEEMO_LIMIT) problem = `A Neemo tem ${NEEMO_LIMIT} ou mais pedidos confirmados sem finalizar. Finalize os antigos por lá, senão os novos podem não chegar.`;
+    const [orders, waiting] = await Promise.all([neemoList(turn.token, NEEMO_CONFIRMED), neemoList(turn.token, NEEMO_NEW)]);
     const recent = Date.now() - 12 * 3600000; // chegou com o caixa fechado há muito tempo: não é mais para fazer
-    const fresh = orders.filter((o: Body) => Number(o.id) > turn.from && (o.is_scheduled || (neemoTime(o.date) ?? Infinity) > recent));
-    // Esperando aceite: entra mesmo que tenha chegado antes de conectar, se for recente. Sem data legível, só os de depois.
-    fresh.push(...waiting.filter((o: Body) => Number(o.status ?? NEEMO_NEW) === NEEMO_NEW && (neemoTime(o.date) ?? (Number(o.id) > turn.from ? Infinity : 0)) > recent));
+    const time = (o: Body) => (o.is_scheduled ? neemoTime(o.scheduled_at) : null) ?? neemoTime(o.date) ?? (Number(o.id) > turn.from ? Infinity : 0);
+    // Esperando aceite entra mesmo que tenha chegado antes de conectar, se for recente.
+    const fresh = [...orders.filter((o: Body) => Number(o.id) > turn.from), ...waiting].filter((o: Body) => time(o) > recent);
     if (fresh.length) {
       const { data: known, error: e } = await admin.from("pdv_tabs").select("id:neemo->>id").eq("tenant_id", tenant).in("neemo->>id", fresh.map((o: Body) => String(o.id)));
       if (e) throw e;
@@ -192,14 +221,10 @@ async function neemoSync(tenant: string, force: boolean) {
         });
       }
     }
-    // Pedidos que estão aqui: cancelado lá sai da cozinha; ainda não aceito lá é aceito (se falhar, tenta de novo na próxima busca).
-    const { data: open, error: e } = await admin.from("pdv_tabs").select("id, order:neemo->>id").eq("tenant_id", tenant).eq("status", "open").not("neemo", "is", null);
+    // Pedidos que estão aqui: cancelado lá sai da cozinha; o que a Neemo ainda não sabe é enviado de novo.
+    const { data: here, error: e } = await admin.from("pdv_tabs").select(NEEMO_TAB).eq("tenant_id", tenant).not("neemo", "is", null).gte("opened_at", new Date(Date.now() - 86400000).toISOString());
     if (e) throw e;
-    await Promise.all(open.map((t: Body) => guard(async () => {
-      const status = Number((await neemoCall(turn.token, String(t.order))).status ?? NEEMO_CONFIRMED);
-      if (NEEMO_CANCELLED.includes(status)) await rpc("pdv_neemo_cancel", { p_tenant: tenant, p_tab: t.id });
-      else if (status === NEEMO_NEW) await neemoAccept(turn.token, String(t.order));
-    })));
+    await Promise.all(here.filter((t: Body) => t.status === "open" || t.neemo_sent !== neemoGoal(t)).map((t: Body) => guard(() => neemoTell(tenant, turn.token, t))));
   });
   await admin.from("pdv_settings").update(problem ? { neemo_error: problem } : { neemo_error: null, neemo_ok_at: new Date().toISOString() }).eq("tenant_id", tenant).eq("neemo_on", true);
   return { ...(await neemoStatus(tenant)), added };
