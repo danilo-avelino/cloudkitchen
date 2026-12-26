@@ -29,6 +29,7 @@ const pdvTableLink = (t) => _pdvPage("mesa.html", "m", t.token);
 const pdvOnlineLink = (s) => _pdvPage("cardapio.html", "u", s.online_link);
 const _pdvPhoneText = (p) => String(p).replace(/^(\d{2})(\d{4,5})(\d{4})$/, "($1) $2-$3");
 const pdvWaiterLink = (s) => _pdvPage("garcom.html", "u", s.waiter_link);
+const pdvKitchenLink = () => `${window.location.origin}${window.location.pathname}#/cozinha`; // rota em src/App.jsx
 // Janela oculta aberta pelo pdv-impressao.bat: imprime sozinha cada pedido novo.
 // O programa da bandeja lê o título dela (PDV-…) para saber se está funcionando.
 const PDV_AUTO_PRINT = new URLSearchParams(window.location.search).get("impressao") === "1";
@@ -1713,7 +1714,8 @@ const PdvPriority = ({ d, o }) => (
 
 // Cozinha (KDS): no máximo kds_slots pedidos em produção por setor. O banco inicia o próximo
 // da fila quando abre uma vaga; aqui só se marca pronto e entregue.
-function PdvKitchen({ d, mobile, full, onFull }) {
+// link: aberta pelo endereço próprio da cozinha, sem nenhum controle do caixa.
+function PdvKitchen({ d, mobile, full, onFull, link }) {
   const [sector, setSector] = useState(() => { try { return localStorage.getItem("sk_pdv_sector") || "all"; } catch { return "all"; } });
   const [col, setCol] = useState("making"); // celular mostra uma parte por vez
   const pick = (s) => { setSector(s); try { localStorage.setItem("sk_pdv_sector", s); } catch {} };
@@ -1736,7 +1738,9 @@ function PdvKitchen({ d, mobile, full, onFull }) {
   }, [ids]);
 
   // Caixa fechado com pedido do QR code: a cozinha trabalha, com o aviso para abrir o caixa em cima (menos na tela cheia).
-  if (!d.cash && !d.kitchen.length) return <PdvOpenCash d={d} mobile={mobile} />;
+  if (!d.cash && !d.kitchen.length) return link
+    ? <PdvCalm d={d} fill={!mobile} mobile={mobile} title="O caixa está fechado">Os pedidos aparecem aqui sozinhos e tocam um aviso.</PdvCalm>
+    : <PdvOpenCash d={d} mobile={mobile} />;
   const sum = pdvKitchenSum(orders), total = sum.reduce((n, s) => n + s.qty, 0);
   const pos = pdvPlaces(d.kitchen); // o mesmo lugar que aparece na mesa: conta os que estão em produção
   const title = (label, n, sub) => <div style={{ display: "flex", alignItems: "baseline", gap: 9 }}><PdvH2 style={{ fontSize: 22, fontWeight: 800, letterSpacing: "-0.035em" }}>{label}</PdvH2><span className="tnum" style={{ fontSize: 14.5, color: "var(--fg-3)" }}>{sub || n}</span></div>;
@@ -1756,7 +1760,7 @@ function PdvKitchen({ d, mobile, full, onFull }) {
     </section>
   ) : (
     <section aria-label="Em produção" style={{ display: "grid", gap: 14, minWidth: 0, alignContent: "start" }}>
-      {slotsView}
+      {!link && slotsView}
       {making.map((o) => <PdvTicket key={o.id} d={d} o={o} />)}
       {making.length === 0 && (queue.length > 0 ? empty("Nada em produção") : <PdvCalm d={d} mobile times title="Cozinha livre">O próximo pedido aparece aqui e toca um aviso.</PdvCalm>)}
     </section>
@@ -1774,7 +1778,7 @@ function PdvKitchen({ d, mobile, full, onFull }) {
           </div>
           <PdvNeemoNote tab={o.tab} />
           <div style={{ display: "grid", gap: 4 }}>{lines(o)}</div>
-          {!full && <PdvPriority d={d} o={o} />}
+          {!full && !link && <PdvPriority d={d} o={o} />}
         </article>
       ))}
     </section>
@@ -1798,7 +1802,7 @@ function PdvKitchen({ d, mobile, full, onFull }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: full ? 12 : 16, ...(full ? { flex: 1, minHeight: 0 } : mobile ? {} : { height: "100%", minHeight: 560 }) }}>
-      {!d.cash && !full && <div style={{ flex: "none" }}><PdvOpenCash d={d} mobile={mobile} /></div>}
+      {!d.cash && !full && !link && <div style={{ flex: "none" }}><PdvOpenCash d={d} mobile={mobile} /></div>}
       {sectors.length > 1 && <CkChips style={{ padding: 0, borderBottom: 0 }} value={current} onChange={pick} tabs={[{ id: "all", label: "Todos os setores" }, ...sectors.map((s) => ({ id: s, label: s }))]} />}
       {mobile && <CkSeg full ariaLabel="Situação" value={col} onChange={setCol} options={[{ id: "making", label: "Em produção", count: making.length }, { id: "queue", label: "Fila", count: queue.length }, { id: "ready", label: "Prontos", count: ready.length }]} />}
       {(sum.length > 0 || !mobile) && (
@@ -1844,11 +1848,13 @@ function PdvSlots({ d }) {
 }
 
 // Tela da cozinha para monitor ou tablet: tela cheia, sem os controles do caixa, e sem apagar.
-function PdvKds({ d, onClose }) {
+// Sem onClose (link da cozinha) não há para onde sair: no lugar fica o botão de tela cheia, que o navegador só libera com um toque.
+function PdvKds({ d, mobile, onClose }) {
+  const isFull = usePdvFull();
   useEffect(() => {
     let wake = null, off = false;
     const hold = () => { if (!document.hidden) navigator.wakeLock?.request("screen").then((w) => { if (off) w.release(); else wake = w; }).catch(() => {}); };
-    document.documentElement.requestFullscreen?.().catch(() => {}); // sem permissão, fica só por cima do sistema
+    if (onClose) document.documentElement.requestFullscreen?.().catch(() => {}); // sem permissão, fica só por cima do sistema
     hold();
     document.addEventListener("visibilitychange", hold); // o navegador solta a trava ao trocar de aba
     return () => { off = true; document.removeEventListener("visibilitychange", hold); wake?.release().catch(() => {}); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
@@ -1858,11 +1864,22 @@ function PdvKds({ d, onClose }) {
       <header style={{ flex: "none", display: "flex", alignItems: "center", gap: 14, padding: "8px 14px 8px 18px", background: "var(--bg-1)", borderBottom: "1px solid var(--line)" }}>
         <h1 style={{ margin: 0, flex: 1, fontSize: 24, fontWeight: 600, letterSpacing: "-0.03em", color: "var(--fg-0)" }}>Cozinha</h1>
         {d.stale && <span role="status" style={{ fontSize: 15, fontWeight: 600, color: "var(--crit)" }}>Sem conexão: a fila pode estar desatualizada</span>}
-        <button type="button" className="btn" onClick={onClose} style={{ height: 46 }}><PdvIc d="x" size={16} w={2} /> Sair da tela da cozinha</button>
+        {onClose
+          ? <button type="button" className="btn" onClick={onClose} style={{ height: 46 }}><PdvIc d="x" size={16} w={2} /> Sair da tela da cozinha</button>
+          : !isFull && document.fullscreenEnabled && <CkBusyButton style={{ height: 46 }} onClick={() => document.documentElement.requestFullscreen().catch(() => {})}><PdvIc d="full" size={16} w={2} /> Tela cheia</CkBusyButton>}
       </header>
-      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: d.cash || d.kitchen.length ? "hidden" : "auto", padding: "12px 16px 16px" }}><PdvKitchen d={d} full /></div>
+      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: !mobile && (d.cash || d.kitchen.length) ? "hidden" : "auto", padding: "12px 16px 16px" }}><PdvKitchen d={d} full={!mobile} mobile={mobile} link={!onClose} /></div>
     </PdvFull>
   );
+}
+
+// Endereço próprio da cozinha (#/cozinha): só esta tela, sem o resto do PDV nem o menu do sistema.
+function PdvKitchenLink() {
+  const d = usePdvData();
+  const mobile = window.useIsMobile();
+  if (d.loading) return <PageLoading label="Carregando a cozinha…" />;
+  if (!d.ready) return <div style={{ padding: 32 }}><PendingFeature variant="block" label="Tela da cozinha" hint="Disponível só nas unidades com o PDV ligado e com o banco de dados online." /></div>;
+  return <PdvKds d={d} mobile={mobile} />;
 }
 
 // =====================================================================
@@ -2754,13 +2771,24 @@ function PdvSetup({ d, mobile, user, onLogout }) {
       <PendingFeature variant="block" label="Entrega e pagamento pelo cardápio digital" hint="Por enquanto o cliente só retira e paga no balcão." />
     </>
   );
+  const kitchenLink = (
+    <section style={{ ...card, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 18 }}>
+      <PdvQr text={pdvKitchenLink()} size={150} />
+      <div style={{ flex: "1 1 240px", minWidth: 0, display: "grid", gap: 10 }}>
+        <PdvH2>Link da tela da cozinha</PdvH2>
+        <span style={{ fontSize: 13.5, lineHeight: 1.45, color: "var(--fg-3)" }}>Abra no tablet ou monitor da cozinha: mostra só os pedidos, sem o resto do PDV. Na primeira vez, entre com um login que tenha acesso ao PDV.</span>
+        <span style={{ fontSize: 14, color: "var(--fg-2)", overflowWrap: "anywhere" }}>{pdvKitchenLink()}</span>
+        <div><CkBusyButton variant="primary" style={h} onClick={() => _pdvCopy(pdvKitchenLink())}>Copiar link</CkBusyButton></div>
+      </div>
+    </section>
+  );
   const brand = <PdvBrandCard key={[s.operation_id, s.button_color, s.logo_path].join()} d={d} style={card} />;
   const narrow = (x) => <div style={{ display: "grid", gap: 14, maxWidth: 760 }}>{x}</div>;
   const nFast = pdvCategories(d.items).filter((c) => pdvRoute(s.routes, c.name).fast).length, nWait = d.waiters.filter((w) => w.active).length;
   const sections = [
     { id: "tables", icon: "table", label: "Mesas e QR codes", now: `${d.tables.length} ${d.tables.length === 1 ? "mesa" : "mesas"}`, about: "Cadastre as mesas e baixe a placa de cada uma.", body: () => tables },
     { id: "waiters", icon: "people", label: "Garçons", now: `${nWait} ${nWait === 1 ? "ativo" : "ativos"}`, about: "Entram pelo celular com o link e o PIN.", body: () => narrow(waiters) },
-    { id: "kitchen", icon: "fire", label: "Cozinha e impressão", now: nFast ? `${nFast} com prioridade` : "Por categoria", about: "Para onde vai cada categoria do cardápio e quais passam na frente. Vale para os próximos pedidos.", body: () => <PdvKitchenSetup d={d} mobile={mobile} card={card} onEdit={(route) => open({ route })} /> },
+    { id: "kitchen", icon: "fire", label: "Cozinha e impressão", now: nFast ? `${nFast} com prioridade` : "Por categoria", about: "Para onde vai cada categoria do cardápio e quais passam na frente. Vale para os próximos pedidos.", body: () => <>{kitchenLink}<PdvKitchenSetup d={d} mobile={mobile} card={card} onEdit={(route) => open({ route })} /></> },
     { id: "service", icon: "pct", label: "Atendimento", now: `Taxa de ${String(Number(s.service_pct)).replace(".", ",")}%`, about: "Taxa de serviço e pedido pelo QR code.", body: () => narrow(settings) },
     { id: "online", icon: "food", label: "Cardápio digital", now: s.online_ordering ? "Ligado" : "Desligado", about: "Pedido por link, para retirar. Usa o mesmo cardápio do QR code das mesas.", body: () => narrow(online) },
     { id: "neemo", icon: "link", label: "Neemo", now: !s.neemo_on ? "Desligada" : (d.neemo ? d.neemo.error : s.neemo_error) ? "Com problema" : "Ligada", about: "Pedidos de entrega e retirada do aplicativo, direto na Cozinha.", body: () => narrow(<PdvNeemoSetup d={d} mobile={mobile} card={card} />) },
@@ -2957,4 +2985,4 @@ function Pdv({ user, onLogout }) {
 }
 
 export { PdvIc, PdvH2, PdvDialog, _pdvCard, _pdvBRL }; // usados em page-pdv-sales.jsx
-Object.assign(window, { Pdv, usePdvData, pdvTabsOf, PdvFloor, PdvTab, PdvKitchen, PdvCash, PdvMenu, PdvSetup });
+Object.assign(window, { Pdv, PdvKitchenLink, usePdvData, pdvTabsOf, PdvFloor, PdvTab, PdvKitchen, PdvCash, PdvMenu, PdvSetup });

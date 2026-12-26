@@ -42,6 +42,8 @@ SLUG_TO_PAGE["transformados"] = "production";
 const MOBILE_SLUG = "mobile";
 // Rota standalone (tela cheia, sem shell): TV do Bônus CMV · Nippon. Exige o módulo CMV.
 const BONUS_SLUG = "bonus-nippon";
+// Rota standalone (tela cheia, sem shell): só a Tela da cozinha do PDV. Exige o módulo PDV.
+const KITCHEN_SLUG = "cozinha";
 // Link da TV sem login: #/bonus-nippon?k=<chave>. Quem confere a chave é a edge function bonus-tv.
 const bonusTvKey = () => (_hashSlug() === BONUS_SLUG && new URLSearchParams(window.location.hash.split("?")[1] || "").get("k")) || null;
 // Programa do Windows: só o PDV, em tela cheia. Os outros módulos não abrem nele, nem pelo endereço.
@@ -162,7 +164,7 @@ export function App() {
 
   useEffect(() => {
     if (!user) return;
-    if (rawHash === MOBILE_SLUG || rawHash === BONUS_SLUG || mobileOnly) return; // rota standalone — não força sync com a página do shell
+    if (rawHash === MOBILE_SLUG || rawHash === BONUS_SLUG || rawHash === KITCHEN_SLUG || mobileOnly) return; // rota standalone — não força sync com a página do shell
     const slug = PAGE_SLUGS[page] || page;
     if (_hashSlug() !== slug) window.history.replaceState(null, "", `#/${slug}`);
   }, [page, user, rawHash, mobileOnly]);
@@ -209,10 +211,19 @@ export function App() {
     );
   }
 
-  if (PDV_APP && !modules.includes("pdv")) {
+  if ((PDV_APP || rawHash === KITCHEN_SLUG) && !modules.includes("pdv")) {
     return (
       <>
         <PdvNoAccess user={user} onSwitchTenant={handleSwitchTenant} onLogout={handleLogout} />
+        <Toasts toasts={toasts} />
+      </>
+    );
+  }
+
+  if (rawHash === KITCHEN_SLUG) {
+    return (
+      <>
+        <window.PdvKitchenLink />
         <Toasts toasts={toasts} />
       </>
     );
