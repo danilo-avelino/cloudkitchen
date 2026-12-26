@@ -7,6 +7,9 @@
 // filtrado pela operação Nippon com rateio de uso compartilhado). Regras do bônus em
 // lib-bonus-nippon.js. Parâmetros e trava ficam no navegador (localStorage, por unidade),
 // decisão do usuário em 2026-12-17: configurar na própria TV.
+//
+// Com `tvKey` (link #/bonus-nippon?k=<chave>) abre sem login: os totais vêm prontos da edge
+// function bonus-tv, que confere a chave.
 
 import {
   BONUS_DEFAULTS, computeBonus, salmonAvgPrice, lastClosedWeeks,
@@ -41,8 +44,20 @@ function _bnLoadSettings(tenantId) {
   } catch { return { params: { ...BONUS_DEFAULTS }, lock: null }; }
 }
 
+async function _bnLoadTv(tvKey) {
+  const { supabaseUrl, supabaseAnonKey } = window.SK_CONFIG;
+  const res = await fetch(supabaseUrl + "/functions/v1/bonus-tv", {
+    method: "POST",
+    headers: { "content-type": "application/json", apikey: supabaseAnonKey },
+    body: JSON.stringify({ k: tvKey }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || "Falha ao carregar.");
+  return body;
+}
+
 // Carrega a janela (8 semanas fechadas + semana atual) e o salmão das 4 semanas fechadas.
-function useBonusNipponData() {
+function useBonusNipponData(tvKey) {
   const [state, setState] = useState({ loading: true, error: null, tenantId: null, opSlug: null, weeks: [], salmon: null, updatedAt: null });
   const [tick, setTick] = useState(0);
 
@@ -55,6 +70,11 @@ function useBonusNipponData() {
     let cancelled = false;
     (async () => {
       try {
+        if (tvKey) {
+          const tv = await _bnLoadTv(tvKey);
+          if (!cancelled) setState({ loading: false, error: null, tenantId: tv.tenantId, opSlug: null, weeks: tv.weeks, salmon: tv.salmon, updatedAt: new Date() });
+          return;
+        }
         const ctx = await window.dbGetCurrentContext?.();
         const tid = ctx?.tenant?.id;
         if (!tid) throw new Error("Sem unidade ativa.");
@@ -89,14 +109,14 @@ function useBonusNipponData() {
       }
     })();
     return () => { cancelled = true; };
-  }, [tick]);
+  }, [tick, tvKey]);
 
   return [state, () => setTick((t) => t + 1)];
 }
 
-function BonusNippon() {
+function BonusNippon({ tvKey = null }) {
   const isMobile = typeof window.useIsMobile === "function" ? window.useIsMobile() : false;
-  const [data, reload] = useBonusNipponData();
+  const [data, reload] = useBonusNipponData(tvKey);
   const [settings, setSettings] = useState(() => _bnLoadSettings(null));
   const [editing, setEditing] = useState(false);
 
@@ -151,7 +171,7 @@ function BonusNippon() {
           <BnButton onClick={reload} disabled={data.loading}>Atualizar</BnButton>
           {!isMobile && <BnButton onClick={toggleFullscreen}>Tela cheia</BnButton>}
           <BnButton onClick={() => setEditing(true)} disabled={!data.tenantId}>Ajustes</BnButton>
-          <BnButton onClick={() => { window.location.hash = "/cmv"; }}>Sair</BnButton>
+          {!tvKey && <BnButton onClick={() => { window.location.hash = "/cmv"; }}>Sair</BnButton>}
         </div>
       </div>
 

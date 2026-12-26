@@ -42,6 +42,8 @@ SLUG_TO_PAGE["transformados"] = "production";
 const MOBILE_SLUG = "mobile";
 // Rota standalone (tela cheia, sem shell): TV do Bônus CMV · Nippon. Exige o módulo CMV.
 const BONUS_SLUG = "bonus-nippon";
+// Link da TV sem login: #/bonus-nippon?k=<chave>. Quem confere a chave é a edge function bonus-tv.
+const bonusTvKey = () => (_hashSlug() === BONUS_SLUG && new URLSearchParams(window.location.hash.split("?")[1] || "").get("k")) || null;
 // Programa do Windows: só o PDV, em tela cheia. Os outros módulos não abrem nele, nem pelo endereço.
 const PDV_APP = new URLSearchParams(window.location.search).get("pdv") === "1";
 const _hashSlug = () => window.location.hash.replace(/^#\/?/, "").split(/[/?#]/)[0].trim();
@@ -154,7 +156,7 @@ export function App() {
   // (hash vazia no load, slug inválido, ou redirect por falta de módulo).
   // Usuário só-mobile: força a rota standalone #/mobile ao logar / no load.
   useEffect(() => {
-    if (!user || !mobileOnly) return;
+    if (!user || !mobileOnly || bonusTvKey()) return;
     if (rawHash !== MOBILE_SLUG) window.location.hash = `/${MOBILE_SLUG}`;
   }, [user, mobileOnly, rawHash]);
 
@@ -194,6 +196,9 @@ export function App() {
     } catch {}
     window.location.reload();
   };
+
+  const tvKey = bonusTvKey();
+  if (tvKey) return <window.BonusNippon tvKey={tvKey} />;
 
   if (!user) {
     return (
