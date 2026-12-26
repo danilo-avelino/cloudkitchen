@@ -1,14 +1,16 @@
 // bonus-tv · números da TV do Bônus CMV · Nippon, sem login (#/bonus-nippon?k=<chave>).
 //
 // POST { k }   (verify_jwt = false: quem autentica é a chave do link)
-// Só leitura e só esta operação. Devolve faturamento e custo somados por semana e o preço
-// médio do salmão; nunca itens, pedidos ou outras marcas.
+// Só leitura e só esta operação. Devolve faturamento e custo somados por semana, o preço médio
+// do salmão e o resumo da semana (CMV parcial e os 5 insumos que mais pesaram); nunca pedidos
+// ou outras marcas.
 // O repositório é público: aqui fica só o SHA-256 da chave. Para trocar o link, gere outra
 // chave aleatória, troque KEY_HASH e publique a função de novo.
 //
 // O cálculo do custo espelha buildWeeklyRows/cmvOutCost/cmvOpFrac de page-cmv.jsx.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { weekReport } from "./resumo.js";
 
 const KEY_HASH = "117db8a0f28cff86e2bbe3bb807174b147373a4a56c5eeb38f006daf7909985d";
 const TENANT_ID = "a20b1108-8227-448a-ba5b-9ea8e6261d54";
@@ -45,7 +47,7 @@ async function load() {
   const from = addDays(curMon, -56);
   const [rev, stock, salmon] = await Promise.all([
     admin.rpc("revenue_daily", { p_tenant: TENANT_ID, p_from: from, p_to: today }),
-    admin.rpc("stock_summary", { p_tenant: TENANT_ID, p_from: spMidnight(from), p_to: spMidnight(addDays(today, 1)), p_grain: "week" }),
+    admin.rpc("stock_summary", { p_tenant: TENANT_ID, p_from: spMidnight(from), p_to: spMidnight(addDays(today, 1)), p_grain: "day" }),
     admin.from("kitchen_request_items")
       .select("qty, line_cost, stock_item:stock_items!inner(name), request:kitchen_requests!inner(tenant_id, status, delivered_at)")
       .eq("stock_item.name", "SALMÃO")
@@ -60,11 +62,15 @@ async function load() {
 
   const acc: Record<string, { week: string; revenue: number; cogs: number }> = {};
   const ensure = (w: string) => acc[w] ||= { week: w, revenue: 0, cogs: 0 };
+  const revenueByDay: Record<string, number> = {};
   for (const [date, opId, , revenue] of rev.data) {
-    if (opId === OP_ID) ensure(monday(date)).revenue += Number(revenue) || 0;
+    if (opId !== OP_ID) continue;
+    ensure(monday(date)).revenue += Number(revenue) || 0;
+    revenueByDay[date] = (revenueByDay[date] || 0) + (Number(revenue) || 0);
   }
+  const byItem: Record<number, { id: string; name: string; unit: string; byKey: Record<string, { qty: number; cost: number }> }> = {};
   const { items, ops, splits, rows } = stock.data;
-  for (const [it, op, kind, referenceType, sp, at, , cost] of rows) {
+  for (const [it, op, kind, referenceType, sp, at, qty, cost] of rows) {
     if (!OUT_KINDS.includes(kind) || NON_CMV_REFERENCE_TYPES.includes(referenceType) || items[it]?.[3] === false) continue;
     let frac = ops[op]?.[0] === OP_ID ? 1 : 0;
     if (sp != null) {
@@ -73,7 +79,13 @@ async function load() {
       const mine = parts.find((x) => x.op === OP_ID || x.op === ops.find((o: string[]) => o[0] === OP_ID)?.[1]);
       frac = (Number(mine?.pct) || 0) / total;
     }
-    if (frac && cost) ensure(monday(spDay(at))).cogs += Number(cost) * frac;
+    if (!frac || !cost) continue;
+    const day = spDay(at);
+    ensure(monday(day)).cogs += Number(cost) * frac;
+    const item = byItem[it] ||= { id: items[it][0], name: items[it][1], unit: items[it][2], byKey: {} };
+    const cell = item.byKey[day] ||= { qty: 0, cost: 0 };
+    cell.qty += Math.abs(Number(qty) || 0) * frac;
+    cell.cost += Number(cost) * frac;
   }
   const weeks = Object.values(acc)
     .map((w) => ({ ...w, cmv: w.revenue > 0 ? (w.cogs / w.revenue) * 100 : null }))
@@ -81,7 +93,7 @@ async function load() {
 
   let kg = 0, spent = 0;
   for (const r of salmon.data ?? []) { kg += Number(r.qty) || 0; spent += Number(r.line_cost) || 0; }
-  return { tenantId: TENANT_ID, weeks, salmon: kg > 0 ? spent / kg : null };
+  return { tenantId: TENANT_ID, weeks, salmon: kg > 0 ? spent / kg : null, report: weekReport({ revenueByDay, items: Object.values(byItem), today, curMon }) };
 }
 
 Deno.serve(async (req) => {

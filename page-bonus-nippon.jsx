@@ -1,11 +1,11 @@
 // Bônus CMV · Nippon — tela de TV da cozinha para a equipe de sushimans (rota #/bonus-nippon,
-// tela cheia, sem o shell). Mostra o CMV das últimas 4 semanas fechadas do Nippon, a régua
-// (ponto de partida ajustado pelo preço do salmão → alvo 32%), o bônus por sushiman e o
-// gráfico das últimas 8 semanas + a semana em andamento (parcial, fora do cálculo).
+// tela cheia, sem o shell). Mostra o CMV das últimas 4 semanas fechadas do Nippon e o bônus por
+// sushiman, os 5 insumos que mais pesaram na semana atual, a meta de salmão em kg e os cards de
+// orientação (bonus-nippon-cards.jsx). Desenho aprovado no canvas "Bônus Nippon · TV", versão 4.
 //
 // CMV = mesma fonte e mesmo cálculo da aba Semanal de "CMV & margem" (window.buildWeeklyRows,
 // filtrado pela operação Nippon com rateio de uso compartilhado). Regras do bônus em
-// lib-bonus-nippon.js. Parâmetros e trava ficam no navegador (localStorage, por unidade),
+// lib-bonus-nippon.js. Parâmetros, gramas dos cards e trava ficam no navegador (localStorage, por unidade),
 // decisão do usuário em 2026-12-17: configurar na própria TV.
 //
 // Com `tvKey` (link #/bonus-nippon?k=<chave>) abre sem login: os totais vêm prontos da edge
@@ -14,6 +14,8 @@
 import {
   BONUS_DEFAULTS, computeBonus, salmonAvgPrice, lastClosedWeeks,
 } from "./lib-bonus-nippon.js";
+import { weekReport } from "./supabase/functions/bonus-tv/resumo.js";
+import { SALMON_CARDS, SalmonCards } from "./bonus-nippon-cards.jsx";
 
 const NIPPON_OP_ID = "acebeb92-0e47-423b-a0a0-ee2d50746145";
 const BN_REFRESH_MS = 5 * 60 * 1000;
@@ -22,11 +24,10 @@ const BN_LOCK_REASONS = [
   "Meta de detratoras não batida",
 ];
 
-// Paleta fixa escura (TV): legível de longe, independe do tema do app.
+// Paleta fixa: cores do sistema no tema claro, independe do tema do app.
 const BN = {
-  bg: "#0b0f14", card: "#131a22", line: "#243041", fg0: "#f4f7fb", fg1: "#c9d3df", fg2: "#8b99ab",
-  ok: "#34d399", okSoft: "rgba(52,211,153,0.14)", warn: "#fbbf24", crit: "#f87171", critSoft: "rgba(248,113,113,0.14)",
-  accent: "#60a5fa",
+  bg: "#f3f1ec", card: "#ffffff", paper: "#faf9f6", line: "#e5e1d9", strong: "#d2cdc3", fg0: "#16181b", fg2: "#474c53", fg3: "#646973",
+  accent: "#0b5670", blue: "#0f6c8c", blueSoft: "#9cc0cd", ok: "#1e7a4c", crit: "#b42318",
 };
 
 const _bnYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -40,8 +41,8 @@ function _bnStoreKey(tenantId) { return `ck.bonusNippon.v1.${tenantId || "anon"}
 function _bnLoadSettings(tenantId) {
   try {
     const raw = JSON.parse(localStorage.getItem(_bnStoreKey(tenantId)) || "{}");
-    return { params: { ...BONUS_DEFAULTS, ...(raw.params || {}) }, lock: raw.lock || null };
-  } catch { return { params: { ...BONUS_DEFAULTS }, lock: null }; }
+    return { params: { ...BONUS_DEFAULTS, ...(raw.params || {}) }, grams: raw.grams || {}, lock: raw.lock || null };
+  } catch { return { params: { ...BONUS_DEFAULTS }, grams: {}, lock: null }; }
 }
 
 async function _bnLoadTv(tvKey) {
@@ -56,9 +57,9 @@ async function _bnLoadTv(tvKey) {
   return body;
 }
 
-// Carrega a janela (8 semanas fechadas + semana atual) e o salmão das 4 semanas fechadas.
+// Carrega a janela (4 semanas fechadas + semana atual) e o salmão das 4 semanas fechadas.
 function useBonusNipponData(tvKey) {
-  const [state, setState] = useState({ loading: true, error: null, tenantId: null, opSlug: null, weeks: [], salmon: null, updatedAt: null });
+  const [state, setState] = useState({ loading: true, error: null, tenantId: null, weeks: [], salmon: null, report: null, updatedAt: null });
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
@@ -72,7 +73,7 @@ function useBonusNipponData(tvKey) {
       try {
         if (tvKey) {
           const tv = await _bnLoadTv(tvKey);
-          if (!cancelled) setState({ loading: false, error: null, tenantId: tv.tenantId, opSlug: null, weeks: tv.weeks, salmon: tv.salmon, updatedAt: new Date() });
+          if (!cancelled) setState({ loading: false, error: null, tenantId: tv.tenantId, weeks: tv.weeks, salmon: tv.salmon, report: tv.report, updatedAt: new Date() });
           return;
         }
         const ctx = await window.dbGetCurrentContext?.();
@@ -82,17 +83,16 @@ function useBonusNipponData(tvKey) {
         if (!op) { if (!cancelled) setState((s) => ({ ...s, loading: false, tenantId: tid, error: "A operação Nippon não existe nesta unidade." })); return; }
 
         const curMon = window.cmvWeekMonday(_bnYmd(new Date()));
-        const fromDate = _bnAddDays(curMon, -7 * 8);
+        const fromDate = _bnAddDays(curMon, -28);
         const toDate = _bnYmd(new Date());
         const fromIso = new Date(fromDate + "T00:00:00").toISOString();
         const toEnd = new Date(toDate + "T23:59:59.999").toISOString();
-        const periodFromIso = new Date(_bnAddDays(curMon, -28) + "T00:00:00").toISOString();
         const periodToIso = new Date(curMon + "T00:00:00").toISOString();
 
         const [revRes, movRes, salRes] = await Promise.all([
           window.dbRevenueDaily(tid, fromDate, toDate),
-          window.dbStockSummary(tid, fromIso, toEnd, "week"),
-          window.dbListSalmonRequested(tid, periodFromIso, periodToIso),
+          window.dbStockSummary(tid, fromIso, toEnd, "day"),
+          window.dbListSalmonRequested(tid, fromIso, periodToIso),
         ]);
         const err = revRes.error || movRes.error || salRes.error;
         if (err) throw err;
@@ -102,8 +102,13 @@ function useBonusNipponData(tvKey) {
           splits[rid] = arr.map((s) => ({ slug: window.MOCK.opById(s.op)?.slug || s.op, pct: s.pct }));
         }
         const weeks = window.buildWeeklyRows(revRes.data || [], movs, splits, op.slug);
+        const revenueByDay = {};
+        for (const x of revRes.data || []) if (x.op === op.slug) revenueByDay[x.date] = (revenueByDay[x.date] || 0) + x.revenue;
+        const days = new Set(Array.from({ length: 35 }, (_, i) => _bnAddDays(fromDate, i)));
+        const items = window.buildItemByPeriod(movs, splits, op.slug, (d) => d, days);
+        const report = weekReport({ revenueByDay, items, today: toDate, curMon });
         if (cancelled) return;
-        setState({ loading: false, error: null, tenantId: tid, opSlug: op.slug, weeks, salmon: salmonAvgPrice(salRes.data), updatedAt: new Date() });
+        setState({ loading: false, error: null, tenantId: tid, weeks, salmon: salmonAvgPrice(salRes.data), report, updatedAt: new Date() });
       } catch (e) {
         if (!cancelled) setState((s) => ({ ...s, loading: false, error: e?.message || "Falha ao carregar." }));
       }
@@ -111,11 +116,11 @@ function useBonusNipponData(tvKey) {
     return () => { cancelled = true; };
   }, [tick, tvKey]);
 
-  return [state, () => setTick((t) => t + 1)];
+  return [state, () => { setState((s) => ({ ...s, loading: true })); setTick((t) => t + 1); }];
 }
 
 function BonusNippon({ tvKey = null }) {
-  const isMobile = typeof window.useIsMobile === "function" ? window.useIsMobile() : false;
+  const stacked = useBnStacked();
   const [data, reload] = useBonusNipponData(tvKey);
   const [settings, setSettings] = useState(() => _bnLoadSettings(null));
   const [editing, setEditing] = useState(false);
@@ -131,16 +136,12 @@ function BonusNippon({ tvKey = null }) {
 
   const totals = useMemo(() => periodWeeks.reduce((a, w) => ({ revenue: a.revenue + w.revenue, cogs: a.cogs + w.cogs }), { revenue: 0, cogs: 0 }), [periodWeeks]);
   const r = computeBonus({ revenue: totals.revenue, cogs: totals.cogs, salmonPrice: data.salmon, locked: !!lock }, settings.params);
-  const current = data.weeks.find((w) => w.week === curMon) || null;
-  const chartWeeks = useMemo(() => {
-    const out = [];
-    for (let i = 8; i >= 0; i--) {
-      const wk = _bnAddDays(curMon, -7 * i);
-      const w = data.weeks.find((x) => x.week === wk);
-      out.push({ week: wk, cmv: w?.cmv ?? null, partial: i === 0, inPeriod: i >= 1 && i <= 4 });
-    }
-    return out;
-  }, [data.weeks, curMon]);
+  const report = data.report;
+  const bars = [4, 3, 2, 1].map((i) => {
+    const week = _bnAddDays(curMon, -7 * i);
+    return { label: _bnDM(week), cmv: data.weeks.find((w) => w.week === week)?.cmv ?? null };
+  });
+  bars.push({ label: "atual", cmv: report?.isCurrent ? report.cmv : null, partial: true });
 
   const saveSettings = (next) => {
     try { localStorage.setItem(_bnStoreKey(data.tenantId), JSON.stringify(next)); } catch {}
@@ -152,72 +153,85 @@ function BonusNippon({ tvKey = null }) {
     else document.documentElement.requestFullscreen?.().catch(() => {});
   };
 
-  const vw = (n) => isMobile ? `${n * 2.4}vw` : `clamp(${Math.round(n * 8)}px, min(${n}vw, ${(n * 1.75).toFixed(2)}vh), ${Math.round(n * 22)}px)`;
-  const card = { background: BN.card, border: `1px solid ${BN.line}`, borderRadius: 18, padding: isMobile ? 16 : "min(1.6vw, 2.2vh)" };
-  const label = { fontSize: vw(1.05), color: BN.fg2, fontWeight: 500 };
+  // Tamanho na TV (escala da tela inteira, base 1920 × 1080) ou, empilhado, no celular (px).
+  const s = (tv, phone) => stacked ? phone : `calc(${tv} * var(--u))`;
+  const card = { background: BN.card, border: `1px solid ${BN.line}`, borderRadius: 16, boxSizing: "border-box" };
+  const gap = s(20, 14);
+
+  const buttons = (
+    <>
+      <BnButton s={s} onClick={reload} disabled={data.loading}>{data.loading ? "Carregando…" : "Atualizar"}</BnButton>
+      {!stacked && <BnButton s={s} onClick={toggleFullscreen}>Tela cheia</BnButton>}
+      <BnButton s={s} onClick={() => setEditing(true)} disabled={!data.tenantId}>Ajustes</BnButton>
+      {!tvKey && <BnButton s={s} onClick={() => { window.location.hash = "/cmv"; }}>Sair</BnButton>}
+    </>
+  );
+  const header = (
+    <div style={{ display: "flex", alignItems: "center", gap: s(20, 8), flexWrap: stacked ? "wrap" : "nowrap" }}>
+      <img src={(import.meta.env.BASE_URL || "/") + "icon.png"} alt="Cloud Kitchen" style={{ width: s(124, 62), height: s(104, 52), objectFit: "contain", flex: "none" }} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <h1 style={{ margin: 0, fontSize: s(40, 20), fontWeight: 600, lineHeight: 1.15, letterSpacing: "-0.025em" }}>Bônus CMV · Nippon</h1>
+        {!stacked && <div style={{ fontSize: s(21), color: BN.fg2 }}>Onde o CMV está subindo e o que fazer no balcão</div>}
+      </div>
+      {!stacked && data.updatedAt && stats()}
+      {stacked && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", width: "100%" }}>{buttons}</div>}
+    </div>
+  );
+  function stats() {
+    return (
+      <>
+        <BnStat s={s} card={card} label={stacked ? "CMV · 4 semanas" : "CMV · 4 semanas completas"} value={_bnPct(r.cmv)} sub={`bônus começa em ${r.start - 1}%`} />
+        <BnStat s={s} card={card} label="Bônus por sushiman" value={_bnBRL(r.perChef)} />
+      </>
+    );
+  }
+
+  const ready = data.updatedAt && !data.error && report;
+  const goal = ready && (lock ? <BnLock s={s} lock={lock} /> : <BnGoal s={s} r={r} totals={totals} report={report} />);
+  const cards = ready && (
+    <div style={{ ...card, flex: 1, minHeight: 0, padding: stacked ? "18px 16px 14px" : `${s(20)} ${s(28)} ${s(16)}` }}>
+      <SalmonCards grams={settings.grams} fontSize={s(25, 16)} minHeight={stacked ? 440 : 0} />
+    </div>
+  );
+  const items = ready && <BnItems s={s} card={card} stacked={stacked} report={report} />;
+  const chart = ready && <BnChart s={s} card={card} stacked={stacked} bars={bars} start={r.start} />;
+  const footer = data.updatedAt && (
+    <span>Até o último dia fechado com faturamento lançado · atualizado às {data.updatedAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>
+  );
+  const status = (
+    <>
+      {data.error && <div style={{ ...card, padding: s(28, 16), color: BN.crit, fontSize: s(24, 16) }}>{data.error}</div>}
+      {data.loading && !data.updatedAt && !data.error && <div style={{ ...card, padding: s(28, 16), color: BN.fg2, fontSize: s(24, 16) }}>Carregando…</div>}
+    </>
+  );
 
   return (
-    <div style={{ height: "100vh", overflow: isMobile ? "auto" : "hidden", background: BN.bg, color: BN.fg0, padding: isMobile ? 14 : "min(1.8vw, 2.4vh) 2.2vw", display: "flex", flexDirection: "column", gap: isMobile ? 12 : "min(1.2vw, 1.6vh)", fontFamily: "inherit", boxSizing: "border-box" }}>
-      {/* Cabeçalho */}
-      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: vw(2.1), fontWeight: 700, letterSpacing: "-0.01em" }}>Bônus CMV · Nippon</div>
-          <div style={{ fontSize: vw(1.05), color: BN.fg2, marginTop: 2 }}>
-            Últimas 4 semanas fechadas · {_bnDM(periodFrom)} a {_bnDM(periodTo)}
-            {data.updatedAt && ` · atualizado às ${data.updatedAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`}
+    <div style={{
+      "--u": "min(calc(100vw / 1920), calc(100vh / 1080))",
+      height: "100vh", overflow: stacked ? "auto" : "hidden", boxSizing: "border-box", background: BN.bg, color: BN.fg0,
+      fontFamily: "var(--sans)", fontVariantNumeric: "tabular-nums", padding: stacked ? "16px 16px 24px" : `${s(28)} ${s(40)}`,
+    }}>
+      {stacked ? (
+        <div style={{ display: "flex", flexDirection: "column", gap, maxWidth: 560, margin: "0 auto" }}>
+          {header}{status}
+          {ready && <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>{stats()}</div>}
+          {goal}{cards}{items}{chart}
+          <div style={{ fontSize: 14, lineHeight: 1.4, color: BN.fg2 }}>{footer}</div>
+        </div>
+      ) : (
+        <div style={{ height: "100%", display: "flex", flexDirection: "column", gap }}>
+          {header}{status}
+          <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: `minmax(0, 1fr) ${s(610)}`, gap }}>
+            <div style={{ display: "flex", flexDirection: "column", gap, minHeight: 0 }}>
+              {items}{chart}
+              <div style={{ marginTop: "auto", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, fontSize: s(19), color: BN.fg2 }}>
+                <span>{footer}</span>
+                <span style={{ display: "flex", gap: 8 }}>{buttons}</span>
+              </div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap, minHeight: 0 }}>{goal}{cards}</div>
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <BnButton onClick={reload} disabled={data.loading}>Atualizar</BnButton>
-          {!isMobile && <BnButton onClick={toggleFullscreen}>Tela cheia</BnButton>}
-          <BnButton onClick={() => setEditing(true)} disabled={!data.tenantId}>Ajustes</BnButton>
-          {!tvKey && <BnButton onClick={() => { window.location.hash = "/cmv"; }}>Sair</BnButton>}
-        </div>
-      </div>
-
-      {data.error && <div style={{ ...card, color: BN.crit, fontSize: vw(1.2) }}>{data.error}</div>}
-      {data.loading && !data.updatedAt && !data.error && <div style={{ ...card, color: BN.fg2, fontSize: vw(1.2) }}>Carregando…</div>}
-
-      {data.updatedAt && !data.error && (
-        <>
-          {lock && (
-            <div style={{ ...card, background: BN.critSoft, borderColor: BN.crit, color: BN.crit, fontSize: vw(1.5), fontWeight: 600 }}>
-              Trava ativa neste período: {lock.reason || "definida pela gestão"}. Bônus zerado.
-            </div>
-          )}
-
-          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1.15fr 1fr", gap: isMobile ? 12 : "min(1.2vw, 1.6vh)" }}>
-            {/* Número principal */}
-            <div style={{ ...card, display: "flex", flexDirection: "column", justifyContent: "center", gap: "0.6vw", background: lock ? BN.card : `linear-gradient(160deg, ${BN.okSoft}, ${BN.card} 70%)` }}>
-              <div style={label}>Bônus por sushiman</div>
-              <div style={{ fontSize: isMobile ? "16vw" : "clamp(48px, min(7.5vw, 12vh), 220px)", fontWeight: 800, lineHeight: 1, color: r.perChef > 0 ? BN.ok : BN.fg1, letterSpacing: "-0.03em" }}>
-                {_bnBRL(r.perChef)}
-              </div>
-              <div style={{ fontSize: vw(1.4), color: BN.fg1 }}>
-                Equipe: <b>{_bnBRL(r.team)}</b> · {settings.params.chefs} sushimans · {settings.params.teamPct}% da economia
-              </div>
-              {r.next && !lock && (
-                <div style={{ marginTop: "0.8vw", fontSize: vw(1.45), color: BN.warn, fontWeight: 600 }}>
-                  Faltam {_bnPct(r.next.missing, 1).replace("%", "")} ponto{r.next.missing >= 2 ? "s" : ""} de CMV para mais {_bnBRL(r.next.gainPerChef)} por sushiman
-                </div>
-              )}
-              {!r.next && r.level === settings.params.target && !lock && (
-                <div style={{ marginTop: "0.8vw", fontSize: vw(1.45), color: BN.ok, fontWeight: 600 }}>Alvo final de {settings.params.target}% alcançado!</div>
-              )}
-            </div>
-
-            {/* KPIs */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: isMobile ? 12 : "min(1.2vw, 1.6vh)" }}>
-              <BnKpi card={card} label="CMV · 4 semanas" value={_bnPct(r.cmv)} sub={r.level != null ? `nível ${r.level}%` : ""} vw={vw} color={r.cmv != null && r.cmv < r.start ? BN.ok : BN.crit} />
-              <BnKpi card={card} label="Ponto de partida" value={`${r.start}%`} sub={data.salmon != null ? `salmão a R$ ${data.salmon.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/kg` : "sem salmão no período"} vw={vw} />
-              <BnKpi card={card} label="Pontos economizados" value={String(r.points)} sub={r.points === 1 ? "ponto de CMV" : "pontos de CMV"} vw={vw} color={r.points > 0 ? BN.ok : BN.fg1} />
-              <BnKpi card={card} label="Salmão economizado" value={`${(r.economy / (data.salmon || settings.params.salmonRef)).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} kg`} sub="nas 4 semanas" vw={vw} />
-            </div>
-          </div>
-
-          <BnRuler card={card} vw={vw} start={r.start} target={settings.params.target} cmv={r.cmv} level={r.level} />
-          <BnChart card={card} vw={vw} weeks={chartWeeks} start={r.start} isMobile={isMobile} current={current} />
-        </>
       )}
 
       {editing && (
@@ -231,101 +245,190 @@ function BonusNippon({ tvKey = null }) {
   );
 }
 
-function BnButton({ children, ...rest }) {
+// Celular e telas estreitas: tudo numa coluna. A TV usa o quadro 16:9 escalado.
+function useBnStacked() {
+  const q = "(max-width: 899px)";
+  const [v, setV] = useState(() => window.matchMedia(q).matches);
+  useEffect(() => {
+    const m = window.matchMedia(q);
+    const on = () => setV(m.matches);
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return v;
+}
+
+function BnButton({ s, children, ...rest }) {
   return (
-    <button {...rest} style={{
-      background: "transparent", color: BN.fg2, border: `1px solid ${BN.line}`, borderRadius: 10,
-      padding: "8px 14px", fontSize: 13, fontWeight: 500, cursor: rest.disabled ? "default" : "pointer", opacity: rest.disabled ? 0.5 : 1,
+    <button type="button" {...rest} style={{
+      minHeight: s(44, 44), padding: `0 ${s(14, "14px")}`, background: BN.card, color: BN.fg0, border: `1px solid ${BN.strong}`, borderRadius: 10,
+      fontFamily: "inherit", fontSize: s(17, 14), fontWeight: 500, whiteSpace: "nowrap", cursor: rest.disabled ? "default" : "pointer", opacity: rest.disabled ? 0.6 : 1,
     }}>{children}</button>
   );
 }
 
-function BnKpi({ card, label, value, sub, vw, color }) {
+function BnStat({ s, card, label, value, sub }) {
   return (
-    <div style={{ ...card, display: "flex", flexDirection: "column", gap: "0.3vw", justifyContent: "center" }}>
-      <div style={{ fontSize: vw(1.05), color: BN.fg2, fontWeight: 500 }}>{label}</div>
-      <div style={{ fontSize: vw(3.2), fontWeight: 750, lineHeight: 1.05, color: color || BN.fg0 }}>{value}</div>
-      <div style={{ fontSize: vw(1), color: BN.fg2 }}>{sub}</div>
-    </div>
-  );
-}
-
-// Régua horizontal do ponto de partida (esquerda) até o alvo final (direita), de 1 em 1 ponto.
-function BnRuler({ card, vw, start, target, cmv, level }) {
-  const hi = Math.max(start, target + 1);
-  const levels = [];
-  for (let l = hi; l >= target; l--) levels.push(l);
-  const span = hi - target;
-  const pos = cmv == null ? null : Math.max(0, Math.min(1, (hi - cmv) / span));
-  return (
-    <div style={card}>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: vw(1.05), color: BN.fg2, marginBottom: "min(1.4vw, 1.8vh)" }}>
-        <span>Régua · quanto menor o CMV, maior o bônus</span>
-        <span>{cmv != null && cmv > start ? `CMV acima do ponto de partida (${start}%)` : ""}</span>
-      </div>
-      <div style={{ position: "relative", height: "min(4.2vw, 6vh)", minHeight: 44 }}>
-        <div style={{ position: "absolute", left: 0, right: 0, top: "40%", height: 10, borderRadius: 5, background: BN.line }} />
-        {pos != null && (
-          <div style={{ position: "absolute", left: 0, width: `${pos * 100}%`, top: "40%", height: 10, borderRadius: 5, background: BN.ok }} />
-        )}
-        {levels.map((l) => {
-          const x = (hi - l) / span;
-          const reached = level != null && l >= level && l < start;
-          return (
-            <div key={l} style={{ position: "absolute", left: `${x * 100}%`, top: 0, transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
-              <div style={{ width: 2, height: "1.2vw", minHeight: 12, background: reached ? BN.ok : BN.fg2, opacity: 0.8 }} />
-              <div style={{ marginTop: "1.2vw", fontSize: vw(1.05), fontWeight: l === level ? 800 : 500, color: l === level ? BN.fg0 : reached ? BN.ok : BN.fg2 }}>{l}%</div>
-            </div>
-          );
-        })}
-        {pos != null && (
-          <div style={{ position: "absolute", left: `${pos * 100}%`, top: "calc(40% - 9px)", transform: "translateX(-50%)", width: 28, height: 28, borderRadius: "50%", background: BN.fg0, border: `5px solid ${BN.ok}`, boxSizing: "border-box" }} title={_bnPct(cmv)} />
-        )}
+    <div style={{ ...card, padding: `${s(12, "12px")} ${s(24, "12px")}` }}>
+      <div style={{ fontSize: s(20, 14), color: BN.fg2 }}>{label}</div>
+      <div style={{ display: "flex", alignItems: "baseline", flexWrap: "wrap", columnGap: s(14, 10) }}>
+        <span style={{ fontSize: s(42, 30), fontWeight: 600, lineHeight: 1.15, letterSpacing: "-0.025em", whiteSpace: "nowrap" }}>{value}</span>
+        {sub && <span style={{ fontSize: s(20, 14), fontWeight: 500, color: BN.blue }}>{sub}</span>}
       </div>
     </div>
   );
 }
 
-// Barras do CMV das últimas 8 semanas + semana atual (parcial). As 4 do período em destaque.
-function BnChart({ card, vw, weeks, start, isMobile, current }) {
-  const vals = weeks.map((w) => w.cmv).filter((v) => v != null);
-  const max = Math.max(start + 4, ...vals, 10);
-  const min = 0;
-  const H = 100;
-  const y = (v) => H - ((v - min) / (max - min)) * H;
+const _bnPanel = (s, bg) => ({ padding: `${s(24, "18px")} ${s(28, "18px")}`, background: bg, borderRadius: 16, color: "#fff" });
+const _bnPanelTitle = (s) => ({ margin: 0, fontSize: s(36, 27), fontWeight: 600, lineHeight: 1.15, letterSpacing: "-0.025em", textWrap: "balance" });
+
+function BnLock({ s, lock }) {
   return (
-    <div style={{ ...card, flex: 1, display: "flex", flexDirection: "column", minHeight: isMobile ? 240 : "28vh" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: vw(1.05), color: BN.fg2, marginBottom: "0.8vw", gap: 12, flexWrap: "wrap" }}>
-        <span>CMV por semana · as 4 em destaque contam para o bônus</span>
-        <span>Semana atual (parcial, fora do cálculo): <b style={{ color: BN.fg0 }}>{_bnPct(current?.cmv ?? null)}</b></span>
+    <div style={_bnPanel(s, BN.crit)}>
+      <h2 style={_bnPanelTitle(s)}>Trava ativa: bônus zerado neste período</h2>
+      <div style={{ marginTop: s(10, 8), fontSize: s(22, 16), lineHeight: 1.3 }}>{lock.reason || "Definida pela gestão."}</div>
+    </div>
+  );
+}
+
+// Meta em kg de salmão por semana, com o mesmo faturamento e o resto do custo igual: quanto
+// cortar para o bônus começar ou, já com bônus, até quanto dá para usar sem perder o nível.
+function BnGoal({ s, r, totals, report }) {
+  const sal = report.salmon;
+  if (r.cmv == null || !sal) return null;
+  const won = r.points > 0;
+  const limitCmv = won ? r.level : r.start - 1;
+  const slackKg = ((limitCmv / 100) * totals.revenue - totals.cogs) / 4 / sal.price;
+  const avg = Math.round(sal.weekKg);
+  const target = Math.floor(sal.weekKg + slackKg + 1e-9);
+  if (target <= 0) return null;
+  const cut = avg - target;
+  const perDay = (cut / 7).toLocaleString("pt-BR", { maximumFractionDigits: cut < 14 ? 1 : 0 });
+  const now = Math.round(sal.nowKg);
+  return (
+    <div style={_bnPanel(s, BN.accent)}>
+      <h2 style={_bnPanelTitle(s)}>
+        {won ? `Até ${target} kg de salmão por semana mantém o bônus` : `${cut} kg a menos de salmão por semana já liberam o bônus`}
+      </h2>
+      <div style={{ marginTop: s(10, 8), fontSize: s(22, 16), lineHeight: 1.3 }}>
+        {won ? `A média das 4 semanas foi ${avg} kg, com o mesmo faturamento.` : `De ${avg} para ${target} kg, com o mesmo faturamento. São\u00a0${perDay}\u00a0kg\u00a0por\u00a0dia.`}
       </div>
-      <div style={{ position: "relative", flex: 1, display: "flex", alignItems: "stretch", gap: "1vw", marginTop: "2em" }}>
-        <div style={{ position: "absolute", left: 0, right: 0, top: `${y(start)}%`, borderTop: `2px dashed ${BN.warn}`, opacity: 0.7 }}>
-          <span style={{ position: "absolute", left: 0, top: 4, fontSize: vw(0.9), color: BN.warn, background: BN.card, padding: "0 6px", borderRadius: 4, zIndex: 1 }}>partida {start}%</span>
+      <div style={{ marginTop: 12, height: s(12, 12), borderRadius: 6, background: "#3c7889", overflow: "hidden" }}>
+        <div style={{ width: `${Math.min(100, (now / target) * 100)}%`, height: "100%", background: "#fff" }} />
+      </div>
+      <div style={{ marginTop: 6, fontSize: s(20, 15), fontWeight: 500 }}>
+        {report.isCurrent ? "Nesta semana" : "Na semana passada"}: {now} de {target} kg até {_bnDM(report.to)}
+      </div>
+    </div>
+  );
+}
+
+// "CAMARÃO  COM CASCA ( 1 KG)" → "Camarão com casca"
+const _bnItemName = (name) => {
+  const t = String(name).replace(/\(.*?\)/g, " ").replace(/\s-\s+NIPPON.*$/i, " ").replace(/\s+/g, " ").trim().toLocaleLowerCase("pt-BR");
+  return t.charAt(0).toLocaleUpperCase("pt-BR") + t.slice(1);
+};
+// Pacote de 1 kg é contado em kg.
+const _bnItemUnit = (it) => (it.unit === "kg" || /\(\s*1\s*KG\b/i.test(it.name) ? "kg" : "un");
+const BN_TIPS = [
+  [/^SALM[ÃA]O/i, "Siga o peso dos cards ao lado"],
+  [/CAMAR[ÃA]O/i, "Conte as peças por prato"],
+  [/ATUM/i, "Corte no peso da ficha"],
+  [/ARROZ/i, "Pese o bolinho do niguiri"],
+  [/CREAM CHEESE/i, "Bico fino, mesmo peso por rolo"],
+];
+function _bnItemNote(it) {
+  const tip = BN_TIPS.find(([re]) => re.test(it.name))?.[1] || "Confira a porção na ficha técnica";
+  if (!(it.prevQty > 0) || !(it.qty > 0)) return tip;
+  const price = Math.round(((it.cost / it.qty) / (it.prevCost / it.prevQty) - 1) * 100);
+  return Math.abs(price) >= 3 ? `Preço por ${_bnItemUnit(it)} ${price > 0 ? "subiu" : "caiu"} ${Math.abs(price)}%` : tip;
+}
+const _bnQty = (v) => v.toLocaleString("pt-BR", { maximumFractionDigits: v < 10 ? 1 : 0 });
+
+function BnItems({ s, card, stacked, report }) {
+  const { top, cmv, prevCmv, driver, isCurrent } = report;
+  const week = isCurrent ? "nesta semana" : "na semana passada";
+  const up = cmv != null && prevCmv != null && cmv > prevCmv;
+  const title = cmv == null || prevCmv == null || cmv === prevCmv ? `Os itens que mais pesaram ${week}`
+    : driver ? `${_bnItemName(driver)} puxou a ${up ? "alta" : "queda"} do CMV ${week}`
+    : `CMV ${up ? "subiu" : "caiu"} de ${_bnPct(prevCmv)} para ${_bnPct(cmv)} ${week}`;
+  const range = `${_bnDM(report.from)} a ${_bnDM(report.to)} comparado com ${_bnDM(report.prevFrom)} a ${_bnDM(report.prevTo)}`;
+  const max = top[0]?.cost || 1;
+
+  const cmvBox = (
+    <div style={{ flex: "none", textAlign: stacked ? "left" : "right" }}>
+      <div style={{ fontSize: s(20, 14), lineHeight: 1.3, color: BN.fg2 }}>{isCurrent ? `CMV da semana · parcial, até ${_bnDM(report.to)}` : "CMV da semana passada"}</div>
+      <div style={{ fontSize: s(42, 28), fontWeight: 600, lineHeight: 1.15, letterSpacing: "-0.025em" }}>{_bnPct(cmv)}</div>
+    </div>
+  );
+  return (
+    <div style={{ ...card, flex: 1, minHeight: 0, padding: stacked ? "18px 16px 14px" : `${s(22)} ${s(28)} ${s(6)}`, display: "flex", flexDirection: "column" }}>
+      <div style={{ display: "flex", flexDirection: stacked ? "column" : "row", justifyContent: "space-between", gap: s(24, 12), marginBottom: s(14, 12) }}>
+        <div>
+          <h2 style={{ margin: 0, fontSize: s(36, 22), fontWeight: 600, lineHeight: 1.15, letterSpacing: "-0.025em", textWrap: "balance" }}>{title}</h2>
+          <div style={{ marginTop: 6, fontSize: s(21, 14), lineHeight: 1.3, color: BN.fg2 }}>{top.length} itens que mais pesaram · {range}</div>
         </div>
-        {weeks.map((w) => {
-          const h = w.cmv == null ? 0 : 100 - y(w.cmv);
-          const color = w.partial ? BN.accent : w.cmv == null ? BN.line : w.cmv < start ? BN.ok : BN.crit;
-          return (
-            <div key={w.week} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", minWidth: 0 }}>
-              <div style={{ position: "relative", flex: 1, width: "100%", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
-                <div style={{
-                  width: "70%", height: `${h}%`, borderRadius: "8px 8px 0 0", background: color,
-                  opacity: w.inPeriod || w.partial ? 1 : 0.35,
-                  backgroundImage: w.partial ? "repeating-linear-gradient(45deg, rgba(255,255,255,0.18) 0 6px, transparent 6px 12px)" : undefined,
-                  position: "relative",
-                }}>
-                  <div style={{ position: "absolute", top: "-1.6em", left: 0, right: 0, textAlign: "center", fontSize: vw(1), fontWeight: 700, color: BN.fg0 }}>
-                    {w.cmv == null ? "—" : _bnPct(w.cmv, 1)}
-                  </div>
-                </div>
-              </div>
-              <div style={{ marginTop: 6, fontSize: vw(0.9), color: w.inPeriod ? BN.fg0 : BN.fg2, fontWeight: w.inPeriod ? 600 : 400, whiteSpace: "nowrap" }}>
-                {w.partial ? "atual" : _bnDM(w.week)}
-              </div>
-            </div>
-          );
+        {cmvBox}
+      </div>
+      {top.map((it, n) => {
+        const name = <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: s(n ? 27 : 32, 17), fontWeight: 600, lineHeight: 1.2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{_bnItemName(it.name)}</div>
+          <div style={{ fontSize: s(20, 14), lineHeight: 1.3, color: BN.fg2, whiteSpace: stacked ? "normal" : "nowrap" }}>{_bnItemNote(it)}</div>
+        </div>;
+        const bar = <div style={{ display: "flex", alignItems: "center", gap: s(14, 8), minWidth: 0 }}>
+          <div style={{ width: `${(it.cost / max) * (stacked ? 52 : 60)}%`, height: stacked ? 14 : s(n ? 22 : 36), flex: "none", borderRadius: 4, background: n ? BN.blueSoft : BN.blue }} />
+          <span style={{ fontSize: s(n ? 25 : 30, 15), fontWeight: 600, whiteSpace: "nowrap" }}>{_bnBRL(it.cost)}</span>
+        </div>;
+        const qty = <div style={{ fontSize: s(23, 14), fontWeight: 500, textAlign: "right", whiteSpace: "nowrap" }}>
+          <span style={{ color: BN.fg3 }}>{_bnQty(it.prevQty)} →</span> {_bnQty(it.qty)} {_bnItemUnit(it)}
+        </div>;
+        const line = { borderTop: `1px solid ${BN.line}`, display: "grid", alignItems: "center" };
+        return stacked ? (
+          <div key={it.name} style={{ ...line, padding: "11px 0", gridTemplateColumns: "minmax(0, 1fr) auto", gap: "4px 10px" }}>{name}<BnChange s={s} it={it} />{bar}{qty}</div>
+        ) : (
+          <div key={it.name} style={{ ...line, flex: 1, minHeight: 0, gridTemplateColumns: `${s(350)} minmax(0, 1fr) ${s(190)} ${s(136)}`, gap: s(22) }}>{name}{bar}{qty}<BnChange s={s} it={it} /></div>
+        );
+      })}
+    </div>
+  );
+}
+
+// Variação da quantidade usada em relação aos mesmos dias da semana anterior.
+function BnChange({ s, it }) {
+  const pct = it.prevQty > 0 ? Math.round((it.qty / it.prevQty - 1) * 100) : null;
+  const bad = pct == null || pct > 0;
+  const [color, bg, line] = pct === 0 ? [BN.fg2, BN.paper, BN.line] : bad ? [BN.crit, "#f9edec", "#eac1bd"] : [BN.ok, "#e9f2ed", "#c0dacd"];
+  return (
+    <span style={{ justifySelf: "end", boxSizing: "border-box", minWidth: s(130, 83), padding: `${s(6, "4px")} ${s(8, "6px")}`, background: bg, border: `1px solid ${line}`, borderRadius: 8, textAlign: "center", fontSize: s(25, 16), fontWeight: 700, whiteSpace: "nowrap", color }}>
+      {pct == null ? "novo" : pct === 0 ? "igual" : `${pct > 0 ? "▲" : "▼"} ${Math.abs(pct)}%`}
+    </span>
+  );
+}
+
+// CMV das 4 semanas fechadas (as que contam para o bônus) + a atual, parcial e tracejada.
+function BnChart({ s, card, stacked, bars, start }) {
+  const max = Math.max(start, ...bars.map((b) => b.cmv || 0)) * 1.1;
+  const cols = { display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: s(16, 8) };
+  return (
+    <div style={{ ...card, padding: stacked ? "18px 16px 14px" : `${s(18)} ${s(28)} ${s(16)}` }}>
+      <div style={{ display: "flex", flexDirection: stacked ? "column" : "row", alignItems: stacked ? "flex-start" : "baseline", justifyContent: "space-between", gap: 6, marginBottom: 14 }}>
+        <h2 style={{ margin: 0, fontSize: s(28, 20), fontWeight: 600, letterSpacing: "-0.02em" }}>CMV das últimas 4 semanas</h2>
+        <span style={{ fontSize: s(20, 14), color: BN.fg2 }}>Bônus começa em {start - 1}% · linha vermelha: partida de {start}%</span>
+      </div>
+      <div style={{ ...cols, position: "relative", height: s(160, 130), alignItems: "end" }}>
+        {bars.map((b) => {
+          const good = b.cmv != null && b.cmv <= start - 1;
+          const look = b.partial
+            ? { background: "#e7f0f4", border: `2px dashed ${BN.blue}`, borderBottom: 0, color: BN.accent }
+            : { background: good ? BN.ok : "#c9c4ba", color: good ? "#fff" : BN.fg0 };
+          return b.cmv == null
+            ? <div key={b.label} style={{ textAlign: "center", fontSize: s(27, 15), color: BN.fg3 }}>—</div>
+            : <div key={b.label} style={{ ...look, height: `${(b.cmv / max) * 100}%`, boxSizing: "border-box", paddingBottom: 8, borderRadius: "8px 8px 0 0", display: "flex", alignItems: "flex-end", justifyContent: "center", fontSize: s(27, 15), fontWeight: 600, whiteSpace: "nowrap" }}>{_bnPct(b.cmv)}</div>;
         })}
+        <div aria-hidden="true" style={{ position: "absolute", left: 0, right: 0, bottom: `${(start / max) * 100}%`, borderTop: `3px dashed ${BN.crit}` }} />
+      </div>
+      <div style={{ ...cols, marginTop: 6, textAlign: "center", fontSize: s(20, 14), fontWeight: 500, color: BN.fg2 }}>
+        {bars.map((b) => <div key={b.label}>{b.label}</div>)}
       </div>
     </div>
   );
@@ -338,6 +441,7 @@ function BnSettingsModal({ settings, periodKey, periodLabel, onClose, onSave }) 
   const [form, setForm] = useState({
     startBase: String(p.startBase), salmonRef: String(p.salmonRef).replace(".", ","), salmonStep: String(p.salmonStep).replace(".", ","),
     teamPct: String(p.teamPct).replace(".", ","), chefs: String(p.chefs), target: String(p.target),
+    grams: settings.grams,
     lockActive: !!lockNow?.active, lockReason: lockNow?.reason || BN_LOCK_REASONS[0],
   });
   const [saving, setSaving] = useState(false);
@@ -365,6 +469,7 @@ function BnSettingsModal({ settings, periodKey, periodLabel, onClose, onSave }) 
     setSaving(true);
     onSave({
       params,
+      grams: Object.fromEntries(Object.entries(form.grams).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v)),
       lock: form.lockActive ? { active: true, reason: String(form.lockReason).trim(), period: periodKey } : null,
     });
   };
@@ -393,6 +498,17 @@ function BnSettingsModal({ settings, periodKey, periodLabel, onClose, onSave }) 
           {Field({ k: "salmonStep", label: "Faixa do gatilho (R$/kg = 1 ponto)" })}
           {Field({ k: "teamPct", label: "Percentual da equipe (%)" })}
           {Field({ k: "chefs", label: "Número de sushimans" })}
+        </div>
+        <div style={{ borderTop: "1px solid var(--line)", paddingTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ fontSize: 14, fontWeight: 500 }}>Gramas dos cards</div>
+          <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Em branco, o card mostra "___ g".</div>
+          {SALMON_CARDS.map((c) => (
+            <label key={c.id} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 84px 12px", alignItems: "center", gap: 8, fontSize: 13, color: "var(--fg-2)" }}>
+              <span><b style={{ color: "var(--fg-0)", fontWeight: 500 }}>{c.title}</b><br />{c.field}</span>
+              <input style={inp} inputMode="decimal" maxLength={7} value={form.grams[c.id] || ""} onChange={(e) => { const v = e.target.value; setForm((f) => ({ ...f, grams: { ...f.grams, [c.id]: v } })); }} />
+              g
+            </label>
+          ))}
         </div>
         <div style={{ borderTop: "1px solid var(--line)", paddingTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
           <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 500 }}>
