@@ -23,7 +23,7 @@
   var link = new URLSearchParams(location.search).get("u"), KEY = "pdv_online_" + link;
   var me = { name: "", phone: "", tabs: [] }; // o que este celular lembra: cadastro e pedidos feitos aqui
   try { me = Object.assign(me, JSON.parse(localStorage.getItem(KEY))); } catch (e) {}
-  var cart = P.Cart(), menu = [], state = null, view = me.phone ? "menu" : "join", last = "", offline = false;
+  var cart = P.Cart(), menu = [], state = null, view = me.phone ? "menu" : "join", last = "", lastQueue = "", offline = false;
 
   function save() { try { localStorage.setItem(KEY, JSON.stringify(me)); } catch (e) {} }
   // O cadastro não expira. Pede ao navegador para não apagar quando faltar espaço no celular.
@@ -32,8 +32,9 @@
     return P.call("online.state", { u: link, menu: withMenu, tabs: me.tabs }).then(function (s) {
       if (s.menu) menu = s.menu;
       delete s.menu;
-      var changed = JSON.stringify(s) !== last || withMenu || offline;
-      last = JSON.stringify(s); state = s; offline = false; P.paint(s.brand);
+      var queue = JSON.stringify(s.queue), rest = JSON.stringify(Object.assign({}, s, { queue: null }));
+      var changed = rest !== last || (view !== "menu" && queue !== lastQueue) || withMenu || offline; // a fila andar não redesenha o cardápio
+      last = rest; lastQueue = queue; state = s; offline = false; P.paint(s.brand); P.updateQueue(s.queue);
       if (changed && view !== "join") render(); // não apaga o que está sendo digitado
     });
   }
@@ -104,9 +105,10 @@
 
   // Um cartão por setor da cozinha não interessa ao cliente: junta os itens e mostra a etapa mais atrasada.
   function whole(t) {
+    function place(o) { return (state.queue && state.queue.places[o.id]) || 0; }
     var flow = ["new", "preparing", "ready", "sent", "delivered"], live = t.orders.filter(function (o) { return o.status !== "cancelled"; });
-    var first = live.slice().sort(function (a, b) { return flow.indexOf(a.status) - flow.indexOf(b.status); })[0];
-    return Object.assign({}, t.orders[0], { status: first ? first.status : "cancelled", items: t.orders.flatMap(function (o) { return o.items || []; }) });
+    var first = live.slice().sort(function (a, b) { return flow.indexOf(a.status) - flow.indexOf(b.status) || place(b) - place(a); })[0];
+    return Object.assign({}, first || t.orders[0], { status: first ? first.status : "cancelled", items: t.orders.flatMap(function (o) { return o.items || []; }) });
   }
 
   function render() {
@@ -121,7 +123,7 @@
       state.tabs.map(function (t) {
         var o = whole(t);
         return P.orderCard(o, h("div", { class: "sum" }, h("div", { class: "row num big" }, h("span", {}, "Total"), h("span", {}, P.brl(t.total))),
-          h("p", { class: "muted" }, o.status === "cancelled" ? "Pedido cancelado. Fale com a loja." : o.status === "ready" ? "Pode vir buscar. Informe o número do pedido." : o.status === "delivered" ? "Retirado. Obrigado!" : "Retirada no balcão. Avisamos aqui quando ficar pronto.")), true);
+          h("p", { class: "muted" }, o.status === "cancelled" ? "Pedido cancelado. Fale com a loja." : o.status === "ready" ? "Pode vir buscar. Informe o número do pedido." : o.status === "delivered" ? "Retirado. Obrigado!" : "Retirada no balcão. Avisamos aqui quando ficar pronto.")), true, state.queue);
       }))).filter(Boolean));
     drawBar(); scrollTo(0, y);
   }
@@ -135,8 +137,8 @@
   if (!link) return fail({ status: 400, message: "Abra o cardápio pelo link enviado pela loja." });
   load(true).then(function () { if (view === "join") render(); }).catch(fail);
   setInterval(function () {
-    // Com a janela de conferência ou o cadastro aberto não mexe na tela.
-    if (document.hidden || !state || view === "join" || document.querySelector("dialog[open]")) return;
+    // Com a janela de conferência ou o cadastro aberto não mexe na tela. A da fila continua atualizando.
+    if (document.hidden || !state || view === "join" || document.querySelector("dialog[open]:not(.fila)")) return;
     load(false).catch(function (e) { if (e.status) { if (e.status === 404) { state = null; fail(e); } } else if (!offline) { offline = true; render(); } });
   }, 8000);
 })();

@@ -22,14 +22,15 @@
 (function () {
   var P = window.PDV, h = P.h, app = document.getElementById("app"), bar = document.getElementById("bar");
   var token = new URLSearchParams(location.search).get("m");
-  var cart = P.Cart(), menu = [], state = null, view = "menu", last = "", offline = false;
+  var cart = P.Cart(), menu = [], state = null, view = "menu", last = "", lastQueue = "", offline = false;
 
   function load(withMenu) {
     return P.call("table.state", { t: token, menu: withMenu }).then(function (s) {
       if (s.menu) menu = s.menu;
       delete s.menu;
-      var changed = JSON.stringify(s) !== last || withMenu || offline;
-      last = JSON.stringify(s); state = s; offline = false; P.paint(s.brand);
+      var queue = JSON.stringify(s.queue), rest = JSON.stringify(Object.assign({}, s, { queue: null }));
+      var changed = rest !== last || (view !== "menu" && queue !== lastQueue) || withMenu || offline; // a fila andar não redesenha o cardápio
+      last = rest; lastQueue = queue; state = s; offline = false; P.paint(s.brand); P.updateQueue(s.queue);
       if (changed) render();
     });
   }
@@ -79,7 +80,7 @@
     var start = [top(), notice()];
     if (view === "menu") app.replaceChildren.apply(app, start.concat(P.menuView(menu, canOrder() ? cart : null, { nav: cart, stars: true })).filter(Boolean));
     else app.replaceChildren.apply(app, start.concat(h("h2", { class: "lead", style: "padding-bottom:12px" }, "Conta da mesa"), h("div", { class: "stack" },
-      state.tab.orders.map(function (o) { return P.orderCard(o, null, true); }),
+      state.tab.orders.map(function (o) { return P.orderCard(o, null, true, state.queue); }),
       !state.tab.orders.length && h("p", { class: "muted" }, "Nenhum pedido ainda."), P.totals(state.tab))).filter(Boolean));
     drawBar(); scrollTo(0, y);
   }
@@ -93,8 +94,8 @@
   if (!token) return fail({ status: 400, message: "Aponte a câmera para o QR code da mesa." });
   load(true).catch(fail);
   setInterval(function () {
-    // Com a janela de conferência aberta não mexe na tela.
-    if (document.hidden || !state || document.querySelector("dialog[open]")) return;
+    // Com a janela de conferência aberta não mexe na tela. A da fila continua atualizando.
+    if (document.hidden || !state || document.querySelector("dialog[open]:not(.fila)")) return;
     load(false).catch(function (e) { if (e.status) { if (e.status === 404) { state = null; fail(e); } } else if (!offline) { offline = true; render(); } });
   }, 8000);
 })();

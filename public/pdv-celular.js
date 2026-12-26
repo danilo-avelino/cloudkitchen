@@ -88,12 +88,29 @@
 
   var STATUS = { new: "Recebido", preparing: "Em preparo", ready: "Pronto", delivered: "Entregue", sent: "Enviado", cancelled: "Cancelado" };
 
-  // steps: linha do tempo para o cliente; sem ela, só o selo da situação.
-  function orderCard(o, extra, steps) {
+  // Fila da cozinha para o cliente. queue = { places: { pedido: posição }, sectors: { setor: [{ label, at }] } } ou null.
+  var redrawQueue = null; // janela da fila aberta: a página chama a cada atualização
+  function queueSheet(o, queue) {
+    var d = sheet("Fila de pedidos", function () { return [h("ol", { class: "queue num" })]; });
+    d.className = "fila"; // a página continua atualizando com ela aberta
+    redrawQueue = function (q) {
+      if (!d.open) return;
+      if (!q || !q.places[o.id]) return d.close(); // já ficou pronto
+      d.querySelector("ol").replaceChildren.apply(d.querySelector("ol"), q.sectors[o.sector].map(function (r, n) {
+        var me = n + 1 === q.places[o.id];
+        return h("li", { class: me ? "me" : "", "aria-current": me && "true" }, h("b", {}, n + 1 + "º"), h("span", {}, r.label + (me ? " · você" : "")), time(r.at));
+      }));
+    };
+    redrawQueue(queue);
+  }
+
+  // steps: linha do tempo para o cliente; sem ela, só o selo da situação. queue: mostra a posição e abre a fila.
+  function orderCard(o, extra, steps, queue) {
     var flow = ["new", "preparing", "ready", "delivered"], at = flow.indexOf(o.status), live = steps && at >= 0 && at < 3;
     return h("section", { class: "card" },
       h("div", { class: "row" }, h("span", { class: "muted num" }, h("b", { style: "color:var(--ink);font-size:16px" }, "Pedido nº " + o.number), " · " + time(o.created_at) + (!steps && o.by ? " · " + o.by : "")), !live && h("span", { class: "tag " + o.status }, STATUS[o.status])),
       live && h("div", { class: "steps", role: "img", "aria-label": "Situação: " + STATUS[o.status] }, flow.map(function (f, n) { return h("span", { class: n < at ? "past" : n === at ? "now" : "" }, STATUS[f]); })),
+      queue && queue.places[o.id] && button(queue.places[o.id] + "º na fila · Ver fila", "full place num", function () { queueSheet(o, queue); }, "clock"),
       o.items.map(function (i) {
         return h("div", { class: "lines" + (i.cancelled ? " gone" : "") }, h("b", { class: "num" }, i.qty + "x"),
           h("span", {}, i.name, optionText(i.options), i.notes ? h("span", { class: "note" }, i.notes) : null), h("span", { class: "num" }, brl(i.total)));
@@ -326,5 +343,5 @@
     return h("button", { type: "button", class: "primary num go", onclick: onclick }, h("em", {}, String(cart.count())), h("span", {}, "Conferir pedido"), brl(cart.total(menu)));
   }
 
-  window.PDV = { paint: paint, brandMark: brandMark, icon: icon, photo: photo, ink: ink, cartButton: cartButton, h: h, call: call, brl: brl, time: time, toast: toast, button: button, sheet: sheet, orderCard: orderCard, totals: totals, Cart: Cart, menuView: menuView, reviewOrder: reviewOrder };
+  window.PDV = { paint: paint, brandMark: brandMark, icon: icon, photo: photo, ink: ink, cartButton: cartButton, h: h, call: call, brl: brl, time: time, toast: toast, button: button, sheet: sheet, orderCard: orderCard, updateQueue: function (q) { if (redrawQueue) redrawQueue(q); }, totals: totals, Cart: Cart, menuView: menuView, reviewOrder: reviewOrder };
 })();

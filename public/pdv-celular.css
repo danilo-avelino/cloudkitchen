@@ -125,6 +125,12 @@ dialog.photo > .close { position: absolute; top: 12px; right: 12px; width: 46px;
 .steps .past::before { background: var(--accent); }
 .steps .now { color: var(--ink); font-weight: 600; }
 .steps .now::before { background: var(--mark); }
+button.place { min-height: 48px; margin: 4px 0 8px; background: var(--accent-soft); border-color: transparent; }
+.queue { list-style: none; margin: 0; padding: 0; }
+.queue li { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 12px; border-top: 1px solid var(--line); }
+.queue li > b { flex: none; min-width: 34px; }
+.queue li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.queue .me { background: var(--accent-soft); border-radius: 12px; font-weight: 600; }
 .sum { display: grid; gap: 6px; }
 .sum .row { color: var(--muted); font-size: 15px; align-items: baseline; }
 .sum .acts { align-items: stretch; gap: 8px; padding-top: 10px; }
