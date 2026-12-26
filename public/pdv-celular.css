@@ -1,4 +1,4 @@
-/* Base das páginas de celular do PDV: mesa.html (cliente) e garcom.html (garçom). */
+/* Base das páginas de celular do PDV: mesa.html e cardapio.html (cliente) e garcom.html (garçom). */
 /* --accent: botões. --mark: detalhe da marca (quantidade e etapa atual). mesa.html troca as duas pela marca do PDV. */
 :root { --ink: #16181b; --muted: #5f646d; --line: #e5e1d9; --line2: #cfc9be; --bg: #f3f1ec; --card: #fff; --soft: #efede7; --accent: #0f6c8c; --accent-fg: #fff; --accent-soft: #e1eef2; --mark: #16181b; --mark-fg: #fff; --top: #0b4457; --ok: #1e7a4c; --ok-soft: #e4f2ea; --warn: #94570a; --attn: #f5b93f; --attn-fg: #2b1b00; --crit: #b42318; }
 .marca { --ink: #1d1d1b; --top: #1d1d1b; --accent: #1d1d1b; --accent-soft: #eceae6; --mark: #1d1d1b; }
@@ -171,6 +171,13 @@ dialog.photo > .close { position: absolute; top: 12px; right: 12px; width: 46px;
 .login .names button[aria-pressed=true] { background: #fff; color: var(--top); }
 .login .pin { flex: 1; display: grid; align-content: center; justify-items: center; gap: 16px; min-height: 96px; text-align: center; }
 .login .err { color: #ffd9a0; font-weight: 600; }
+/* Cadastro do cardápio digital */
+.login .join { max-width: 420px; min-height: 100%; margin: 0 auto; padding: 32px 26px calc(24px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; justify-content: center; gap: 16px; }
+.login .join input { height: 54px; border: 0; background: #fff; color: #1d1d1b; font-size: 17px; }
+.login .join .primary { background: #fff; border-color: #fff; color: var(--top); }
+.login .join .ghost { background: transparent; border-color: #8a8780; color: #fff; }
+.login .join .err:empty { display: none; }
+.login .join .small { font-size: 13.5px; }
 .dots { display: flex; gap: 18px; }
 .dots i { width: 18px; height: 18px; border: 2px solid #fff; border-radius: 50%; }
 .dots i.on { background: #fff; }

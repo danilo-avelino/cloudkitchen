@@ -3,6 +3,8 @@
 // POST { action, ... }   (verify_jwt = false: a autenticação é feita aqui)
 //   Cliente (public/mesa.html) — t = código do QR da mesa:
 //     table.state { t, menu? } · table.order { t, key, items } · table.call { t } · table.bill { t }
+//   Cardápio digital (public/cardapio.html) — u = nome do link; tabs = pedidos feitos neste celular:
+//     online.state { u, menu?, tabs? } · online.join { u, name, phone } · online.order { u, key, name, phone, kind, items }
 //   Garçom (public/garcom.html) — link da unidade + PIN; depois `session`:
 //     waiter.names { link } · waiter.login { link, waiter, pin } → { session }
 //     waiter.state { session, menu? } · waiter.<ação de atendimento>
@@ -307,6 +309,22 @@ async function tableAction(action: string, b: Body) {
   }
 }
 
+async function onlineAction(action: string, b: Body) {
+  const u = String(b.u ?? "");
+  if (!/^[a-z0-9-]{3,40}$/.test(u)) throw new HttpError(404, "Este link não vale mais.");
+  switch (action) {
+    case "state": {
+      const tabs = (Array.isArray(b.tabs) ? b.tabs : []).filter((t) => UUID_RE.test(String(t))).slice(0, 10);
+      const { data, error } = await admin.rpc("pdv_online_state", { p_link: u, p_menu: b.menu === true, p_tabs: tabs });
+      if (error) { console.error("pdv_online_state", error); throw new HttpError(500, "Erro interno. Tente de novo."); }
+      if (!data) throw new HttpError(404, "Este link não vale mais.");
+      return data;
+    }
+    case "join":  return rpc("pdv_online_join", { p_link: u, p_name: text(b.name), p_phone: text(b.phone) });
+    case "order": return rpc("pdv_online_order", { p_link: u, p_key: uuid(b.key, "Pedido inválido"), p_name: text(b.name), p_phone: text(b.phone), p_kind: text(b.kind), p_items: items(b.items) });
+  }
+}
+
 async function waiterAction(action: string, b: Body) {
   if (action === "names") {
     const { data, error } = await admin.rpc("pdv_waiter_names", { p_link: uuid(b.link, "Link inválido") });
@@ -334,6 +352,7 @@ async function handle(req: Request, b: Body) {
   const [who, action = ""] = String(b.action ?? "").split(".");
   let out;
   if (who === "table") out = await tableAction(action, b);
+  else if (who === "online") out = await onlineAction(action, b);
   else if (who === "waiter") out = await waiterAction(action, b);
   else if (who === "staff") {
     const s = await requireStaff(req, b);

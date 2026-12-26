@@ -10,7 +10,7 @@ const PDV_CLASS = {
   B: { bg: "#d98a4a", fg: "#1d1d1b", text: "Têm espaço para crescer" },
   C: { bg: "#6d5345", fg: "#fff6ea", text: "Reveja preço, foto ou se ficam" },
 };
-const PDV_FROM = { waiter: ["Garçom", "var(--accent-bright)"], qr: ["QR code da mesa", "#d98a4a"], cashier: ["Caixa", "#8f7160"] };
+const PDV_FROM = { waiter: ["Garçom", "var(--accent-bright)"], qr: ["QR code da mesa", "#d98a4a"], online: ["Cardápio digital", "#a5c715"], cashier: ["Caixa", "#8f7160"] };
 const PDV_WEEK = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
 
 const _n0 = (v) => Math.round(v).toLocaleString("pt-BR");

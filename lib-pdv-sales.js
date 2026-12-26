@@ -177,7 +177,7 @@ export function pdvSales({ orders, catalog, range, now = new Date() }) {
     prep: cols.filter((h) => prep[h]).map((h) => ({ hour: label(h), min: Math.round(sum(prep[h], (x) => x) / prep[h].length / 60000) })),
     pairs, dessert,
     team: [...team.values()].map((w) => ({ name: w.name, v: w.v / 100, tabs: w.tabs.size, perTab: w.v / w.tabs.size / 100, dessert: hasSweet ? w.sweet.size / w.tabs.size : null })).sort((a, b) => b.v - a.v),
-    origins: ["waiter", "qr", "cashier"].filter((k) => origins[k] != null).map((k) => ({ id: k, v: origins[k] / 100, share: now_.value ? origins[k] / 100 / now_.value : 0 })),
+    origins: ["waiter", "qr", "online", "cashier"].filter((k) => origins[k] != null).map((k) => ({ id: k, v: origins[k] / 100, share: now_.value ? origins[k] / 100 / now_.value : 0 })),
     gone: {
       q: sum(gone, (l) => l.qty), v: goneValue, share: now_.value + goneValue ? goneValue / (now_.value + goneValue) : 0,
       why: [...why].map(([name, q]) => ({ name, q })).sort((a, b) => (a.name === OTHER_REASON) - (b.name === OTHER_REASON) || b.q - a.q), others: [...others],

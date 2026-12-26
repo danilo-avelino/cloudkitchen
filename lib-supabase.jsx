@@ -3800,7 +3800,7 @@ async function dbPdvCatalog(tenantId) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   const q = (table, cols) => _client.from(table).select(cols).eq("tenant_id", tenantId);
   const [settings, items, tables, waiters, methods, ops] = await Promise.all([
-    q("pdv_settings", "tenant_id, title, service_pct, qr_ordering, waiter_link, operation_id, button_color, logo_path, qr_dark, kds_slots, routes, printers, neemo_on, neemo_ok_at, neemo_error").maybeSingle(),
+    q("pdv_settings", "tenant_id, title, service_pct, qr_ordering, waiter_link, operation_id, button_color, logo_path, qr_dark, kds_slots, routes, printers, neemo_on, neemo_ok_at, neemo_error, online_ordering, online_link").maybeSingle(),
     q("pdv_items", "id, operation_id, category, name, description, price, sector, photo_path, sort_order, available, options, featured").is("archived_at", null).order("sort_order").order("name"),
     q("pdv_tables", "id, label, sort_order, token, call_at").eq("active", true).order("sort_order").order("label"),
     q("pdv_waiters", "id, name, active").order("name"),

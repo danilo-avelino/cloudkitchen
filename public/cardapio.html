@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="robots" content="noindex" />
+<meta name="referrer" content="no-referrer" />
+<meta name="theme-color" content="#1d1d1b" />
+<title>Cardápio</title>
+<!-- Cardápio digital por link (?u=nome), para pedir e retirar. Nome e telefone na entrada; depois é o
+     mesmo cardápio do QR code da mesa (pdv-celular.js). Regras no banco (pdv_online_*). -->
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" />
+<link rel="stylesheet" href="pdv-celular.css" />
+</head>
+<body class="marca">
+<main id="app"><p class="muted" style="padding-top:28px">Carregando…</p></main>
+<div id="bar" class="bar" hidden></div>
+<script src="pdv-celular.js"></script>
+<script>
+(function () {
+  var P = window.PDV, h = P.h, app = document.getElementById("app"), bar = document.getElementById("bar");
+  var link = new URLSearchParams(location.search).get("u"), KEY = "pdv_online_" + link;
+  var me = { name: "", phone: "", tabs: [] }; // o que este celular lembra: cadastro e pedidos feitos aqui
+  try { me = Object.assign(me, JSON.parse(localStorage.getItem(KEY))); } catch (e) {}
+  var cart = P.Cart(), menu = [], state = null, view = me.phone ? "menu" : "join", last = "", offline = false;
+
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(me)); } catch (e) {} }
+  function load(withMenu) {
+    return P.call("online.state", { u: link, menu: withMenu, tabs: me.tabs }).then(function (s) {
+      if (s.menu) menu = s.menu;
+      delete s.menu;
+      var changed = JSON.stringify(s) !== last || withMenu || offline;
+      last = JSON.stringify(s); state = s; offline = false; P.paint(s.brand);
+      if (changed && view !== "join") render(); // não apaga o que está sendo digitado
+    });
+  }
+
+  function canOrder() { return state.ordering && state.open; }
+  function go(v) { view = v; render(); scrollTo(0, 0); }
+  function mask(v) {
+    var d = v.replace(/\D/g, "");
+    if (d.length > 11 && d.slice(0, 2) === "55") d = d.slice(2);
+    d = d.slice(0, 11);
+    var cut = d.length > 10 ? 7 : 6;
+    return d.length < 3 ? d : "(" + d.slice(0, 2) + ") " + d.slice(2, cut) + (d.length > cut ? "-" + d.slice(cut) : "");
+  }
+
+  function join() {
+    var name = h("input", { maxlength: 60, autocomplete: "name", value: me.name }), err = h("p", { class: "err", role: "alert" });
+    var phone = h("input", { type: "tel", inputmode: "numeric", autocomplete: "tel-national", placeholder: "(00) 00000-0000", value: mask(me.phone), oninput: function () { this.value = mask(this.value); } });
+    var send = P.button(me.phone ? "Salvar" : "Ver cardápio", "primary full", function () {
+      err.textContent = "";
+      return P.call("online.join", { u: link, name: name.value, phone: phone.value })
+        .then(function (r) { me.name = r.name; me.phone = r.phone; save(); go("menu"); }, function (e) { err.textContent = e.message; });
+    });
+    send.type = "submit"; // o "Ir" do teclado do celular também envia
+    app.replaceChildren(h("div", { class: "login" }, h("form", { class: "join", novalidate: true, onsubmit: function (e) { e.preventDefault(); } },
+      h("div", {}, P.brandMark(state.brand, state.title), h("p", {}, "Peça pelo celular e retire no balcão.")),
+      h("label", {}, h("span", {}, "Seu nome"), name), h("label", {}, h("span", {}, "Telefone com DDD"), phone), err, send,
+      me.phone && h("button", { type: "button", class: "ghost full", onclick: function () { go("menu"); } }, "Voltar"),
+      h("p", { class: "small" }, "Usamos seu telefone só para falar sobre o pedido."))));
+    bar.hidden = true;
+  }
+
+  function top() {
+    return h("header", { class: "top" }, P.brandMark(state.brand, state.title), h("span", {}),
+      h("button", { type: "button", "aria-label": "Seus dados: " + me.name, onclick: function () { go("join"); } }, me.name.split(" ")[0].slice(0, 14)));
+  }
+
+  function notice() {
+    if (offline) return h("div", { class: "notice off", role: "status" }, "Sem conexão. Confira a internet do celular.");
+    if (!canOrder()) return h("div", { class: "notice", role: "status" }, state.ordering ? "Estamos fechados agora. Você pode ver o cardápio, mas não pedir." : "Os pedidos por aqui estão desligados no momento.");
+    return null;
+  }
+
+  function drawBar() {
+    var buttons = [];
+    if (view === "menu") {
+      if (cart.count() > 0 && canOrder()) {
+        buttons.push(P.cartButton(cart, menu, function () {
+          P.reviewOrder(menu, cart, null, function (c, way) {
+            return P.call("online.order", { u: link, key: c.key, name: me.name, phone: me.phone, kind: way, items: c.items() })
+              .then(function (out) { me.tabs = [out.id].concat(me.tabs.filter(function (t) { return t !== out.id; })).slice(0, 10); save(); return out; },
+                function (e) { load(true).catch(function () {}); throw e; });
+          }, function () { view = "orders"; load(false).then(render).catch(function () {}); }, {
+            title: "Como você quer receber?", send: "Finalizar pedido",
+            ways: [{ id: "pickup", name: "Retirada", hint: "Você busca e paga no balcão" }, { id: "delivery", name: "Entrega", hint: "Em breve", off: true }],
+          });
+        }));
+      } else if (state.tabs.length) buttons.push(h("button", { type: "button", onclick: function () { go("orders"); } }, state.tabs.length > 1 ? "Ver meus pedidos" : "Ver meu pedido"));
+    } else buttons.push(h("button", { type: "button", onclick: function () { go("menu"); } }, "Ver cardápio"));
+    bar.replaceChildren(h("div", {}, buttons)); bar.hidden = !buttons.length;
+  }
+  cart.onchange = drawBar;
+
+  // Um cartão por setor da cozinha não interessa ao cliente: junta os itens e mostra a etapa mais atrasada.
+  function whole(t) {
+    var flow = ["new", "preparing", "ready", "sent", "delivered"], live = t.orders.filter(function (o) { return o.status !== "cancelled"; });
+    var first = live.slice().sort(function (a, b) { return flow.indexOf(a.status) - flow.indexOf(b.status); })[0];
+    return Object.assign({}, t.orders[0], { status: first ? first.status : "cancelled", items: t.orders.flatMap(function (o) { return o.items || []; }) });
+  }
+
+  function render() {
+    if (view === "join") return join();
+    if (view === "orders" && !state.tabs.length) view = "menu";
+    if (!canOrder()) cart.lines = {};
+    var y = scrollY;
+    document.title = state.title + " · Cardápio";
+    var start = [top(), notice()];
+    if (view === "menu") app.replaceChildren.apply(app, start.concat(P.menuView(menu, canOrder() ? cart : null, { nav: cart, stars: true })).filter(Boolean));
+    else app.replaceChildren.apply(app, start.concat(h("h2", { class: "lead", style: "padding-bottom:12px" }, state.tabs.length > 1 ? "Meus pedidos" : "Meu pedido"), h("div", { class: "stack" },
+      state.tabs.map(function (t) {
+        var o = whole(t);
+        return P.orderCard(o, h("div", { class: "sum" }, h("div", { class: "row num big" }, h("span", {}, "Total"), h("span", {}, P.brl(t.total))),
+          h("p", { class: "muted" }, o.status === "cancelled" ? "Pedido cancelado. Fale com a loja." : o.status === "ready" ? "Pode vir buscar. Informe o número do pedido." : o.status === "delivered" ? "Retirado. Obrigado!" : "Retirada no balcão. Avisamos aqui quando ficar pronto.")), true);
+      }))).filter(Boolean));
+    drawBar(); scrollTo(0, y);
+  }
+
+  function fail(e) {
+    bar.hidden = true;
+    app.replaceChildren(h("h1", { style: "padding-top:28px" }, "Não deu certo"), h("p", { class: "muted", style: "margin:8px 0 16px" }, e.message),
+      e.status === 404 || e.status === 400 ? "" : P.button("Tentar de novo", "primary full", function () { return load(true).then(render).catch(fail); }));
+  }
+
+  if (!link) return fail({ status: 400, message: "Abra o cardápio pelo link enviado pela loja." });
+  load(true).then(function () { if (view === "join") render(); }).catch(fail);
+  setInterval(function () {
+    // Com a janela de conferência ou o cadastro aberto não mexe na tela.
+    if (document.hidden || !state || view === "join" || document.querySelector("dialog[open]")) return;
+    load(false).catch(function (e) { if (e.status) { if (e.status === 404) { state = null; fail(e); } } else if (!offline) { offline = true; render(); } });
+  }, 8000);
+})();
+</script>
+</body>
+</html>

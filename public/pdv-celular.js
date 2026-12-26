@@ -1,4 +1,4 @@
-// Peças comuns de mesa.html (cliente) e garcom.html (garçom). Fala só com a edge function `pdv`.
+// Peças comuns de mesa.html e cardapio.html (cliente) e garcom.html (garçom). Fala só com a edge function `pdv`.
 (function () {
   var BASE = "https://dnvrerivultswuirxnns.supabase.co";
 
@@ -288,10 +288,20 @@
     return root;
   }
 
-  // Revisão do pedido com observações. send() devolve promise com { number }.
-  function reviewOrder(menu, cart, note, send, done) {
+  // Revisão do pedido com observações. send(cart, way) devolve promise com { number }.
+  // opts (cardapio.html): title, ways [{ id, name, hint, off }] = como receber, obrigatório; send = texto do botão.
+  function reviewOrder(menu, cart, note, send, done, opts) {
+    opts = opts || {};
+    var way = null;
     sheet("Conferir pedido", function (close) {
       var body = h("div"), foot = h("div", { class: "foot stack near" });
+      function waysView() {
+        return h("section", { class: "group", role: "radiogroup", "aria-label": opts.title }, h("h2", { style: "padding-bottom:10px" }, opts.title), opts.ways.map(function (w) {
+          var on = way === w.id;
+          return h("div", { class: "pick" + (on ? " on" : "") }, h("button", { type: "button", role: "radio", "aria-checked": String(on), disabled: w.off, onclick: function () { way = w.id; draw(); } },
+            h("i", { class: "one" }, on && icon("check", 13)), h("span", {}, w.name, h("small", {}, w.hint))));
+        }));
+      }
       function draw() {
         var lines = Object.keys(cart.lines).map(function (k) { return { key: k, line: cart.lines[k], item: menu.find(function (i) { return i.id === cart.lines[k].id; }) }; }).filter(function (l) { return l.item; });
         if (!lines.length) { close(); return; }
@@ -300,10 +310,10 @@
           return h("div", { class: "line" },
             h("div", { class: "row" }, i.photo && h("img", { src: photo(i.photo), alt: "" }), h("span", {}, h("b", {}, i.name), optionText(picked(i, l.line.options)), h("span", { class: "num muted" }, brl(unitPrice(i, l.line.options) * l.line.qty))), qty(cart, i, draw, l.key)),
             h("input", { maxlength: 200, placeholder: "Observação (ex.: sem cebola)", "aria-label": "Observação de " + i.name, value: l.line.notes, oninput: function () { cart.note(l.key, this.value); } }));
-        }));
+        }).concat(opts.ways ? waysView() : []));
         foot.replaceChildren(h("div", { class: "sum" }, h("div", { class: "row num big" }, h("span", {}, "Total do pedido"), h("span", {}, brl(cart.total(menu))))), note ? h("p", { class: "muted" }, note) : "",
-          button("Enviar pedido", "primary full", function () {
-            return send(cart).then(function (out) { cart.clear(); close(); toast("Pedido nº " + out.number + " enviado"); done(); });
+          opts.ways && !way ? h("button", { type: "button", class: "primary full", disabled: true }, "Escolha como receber") : button(opts.send || "Enviar pedido", "primary full", function () {
+            return send(cart, way).then(function (out) { cart.clear(); close(); toast("Pedido nº " + out.number + " enviado"); done(); });
           }));
       }
       draw();

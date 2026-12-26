@@ -6,7 +6,7 @@
 //   Cardápio    → itens de venda (marca, categoria, preço, setor, foto, esgotado).
 //   Configurar  → marca que o cliente vê, mesas e QR codes, garçons (PIN), taxa de serviço.
 //
-// O cliente usa public/mesa.html (QR) e o garçom public/garcom.html (link + PIN).
+// O cliente usa public/mesa.html (QR) ou public/cardapio.html (link, retirada) e o garçom public/garcom.html (link + PIN).
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
@@ -26,6 +26,8 @@ const _pdvMin = (iso) => Math.max(0, Math.floor((Date.now() - new Date(iso)) / 6
 const _pdvAgo = (iso) => { const m = _pdvMin(iso); return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`; };
 const _pdvPage = (file, key, value) => `${window.location.origin}${import.meta.env.BASE_URL}${file}?${key}=${value}`;
 const pdvTableLink = (t) => _pdvPage("mesa.html", "m", t.token);
+const pdvOnlineLink = (s) => _pdvPage("cardapio.html", "u", s.online_link);
+const _pdvPhoneText = (p) => String(p).replace(/^(\d{2})(\d{4,5})(\d{4})$/, "($1) $2-$3");
 const pdvWaiterLink = (s) => _pdvPage("garcom.html", "u", s.waiter_link);
 // Janela oculta aberta pelo pdv-impressao.bat: imprime sozinha cada pedido novo.
 // O programa da bandeja lê o título dela (PDV-…) para saber se está funcionando.
@@ -50,7 +52,7 @@ const PDV_STATUS = {
   delivered: { label: "Entregue",    tone: "neutral" },
   cancelled: { label: "Cancelado",   tone: "crit" },
 };
-const PDV_ORIGIN = { qr: "Cliente (QR)", waiter: "Garçom", cashier: "Caixa", neemo: "Neemo" };
+const PDV_ORIGIN = { qr: "Cliente (QR)", waiter: "Garçom", cashier: "Caixa", neemo: "Neemo", online: "Cardápio digital" };
 const PDV_NEEMO_MS = 60000; // intervalo que a Neemo pede; o banco deixa só uma das telas abertas buscar
 const PDV_NEEMO_KIND = { delivery: "Entrega", pickup: "Retirada", table: "Na mesa" };
 const _pdvShortNeemo = (tab) => tab.label.replace("Pedido ", ""); // "57 · Entrega", onde o espaço é pouco
@@ -1004,7 +1006,7 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
     ? <button className="btn" onClick={() => setPaying(true)} style={{ ...big, flex: 1, background: "var(--fg-0)", borderColor: "var(--fg-0)", color: "var(--bg-1)" }}>Receber</button>
     : !d.isAdmin && !payments.length && !isEmpty ? <span style={{ flex: 1, alignSelf: "center", textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>Só um administrador fecha conta sem cobrar.</span>
     : <CkBusyButton onClick={async () => {
-      if (tab.subtotal > 0) { setGuests(tab.people || null); setDialog("close"); return; } // com consumo, pede as pessoas
+      if (tab.subtotal > 0 && !tab.online) { setGuests(tab.people || null); setDialog("close"); return; } // com consumo, pede as pessoas
       if (await d.run("close_tab", { tab: tab.id }, "Conta fechada")) onClose();
     }} style={{ ...big, flex: 1 }}>{isEmpty ? (tab.table_id ? "Fechar mesa" : "Fechar comanda") : payments.length ? "Fechar conta" : "Fechar conta sem cobrar"}</CkBusyButton>);
 
@@ -1035,6 +1037,12 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 8px 8px 14px", borderRadius: 12, background: "var(--crit)", color: "var(--on-tone)", fontSize: 14, fontWeight: 600 }}>
           <PdvIc d="call" w={2} /><span className="tnum" style={{ flex: 1 }}>Chamando desde {_pdvTime(table.call_at)}</span>
           <CkBusyButton style={{ height: 44 }} onClick={() => d.run("clear_call", { table: table.id })}>Já atendi</CkBusyButton>
+        </div>
+      )}
+      {tab.online && (
+        <div style={{ ..._pdvCard, display: "flex", alignItems: "center", gap: 10, padding: "8px 8px 8px 14px", fontSize: 14 }}>
+          <span style={{ flex: 1, minWidth: 0, lineHeight: 1.35 }}><b style={{ display: "block", fontSize: 16, fontWeight: 600, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{tab.online.name}</b><span className="tnum" style={{ color: "var(--fg-3)" }}>{_pdvPhoneText(tab.online.phone)} · Cardápio digital</span></span>
+          <CkBusyButton style={{ height: 44 }} onClick={() => _pdvCopy(tab.online.phone, "Telefone copiado")}>Copiar telefone</CkBusyButton>
         </div>
       )}
       {isOpen && tab.bill_requested_at && <div className="tnum" style={{ padding: "12px 14px", borderRadius: 12, background: "var(--attn)", color: "var(--attn-fg)", fontSize: 14, fontWeight: 600 }}>Conta pedida às {_pdvTime(tab.bill_requested_at)}</div>}
@@ -1221,7 +1229,7 @@ function PdvPay({ d, tab, mobile, onBack, onPaid }) {
   const isCash = d.methodById[method]?.slug === "dinheiro";
   const back = isCash && pdvMoney(received) != null && amount != null ? pdvMoney(received) - amount : null;
   const paidN = tab.payments.filter((p) => !p.voided_at).length;
-  const needGuests = !guests && amount >= tab.due; // este pagamento fecha a conta
+  const needGuests = !guests && !tab.online && amount >= tab.due; // este pagamento fecha a conta (retirada não tem pessoas na mesa)
 
   const split = change((n) => { setPeople(n); setValue(_pdvInput(pdvSplit(tab.due, n))); });
   const submit = async () => {
@@ -1253,7 +1261,7 @@ function PdvPay({ d, tab, mobile, onBack, onPaid }) {
         <div aria-hidden="true" style={{ height: 8, borderRadius: 4, background: "var(--bg-3)", overflow: "hidden" }}><div style={{ width: `${tab.total ? (tab.paid / tab.total) * 100 : 0}%`, height: "100%", background: "var(--ok)" }} /></div>
       </div>
 
-      <PdvPeople tab={tab} value={guests} onChange={setGuests} style={{ paddingBottom: 4 }} />
+      {!tab.online && <PdvPeople tab={tab} value={guests} onChange={setGuests} style={{ paddingBottom: 4 }} />}
 
       <div style={{ display: "grid", gap: 12, padding: 14, borderRadius: 14, background: mobile ? "var(--bg-1)" : "var(--bg-2)", border: mobile ? "1px solid var(--line)" : 0, fontSize: 14 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -2358,9 +2366,9 @@ function PdvMenu({ d, mobile }) {
 // =====================================================================
 // Configurar: menu com um assunto por vez (mesas, garçons, cozinha, atendimento, marca, computador)
 // =====================================================================
-async function _pdvCopy(text) {
-  try { await navigator.clipboard.writeText(text); window.showToast?.("Link copiado", { tone: "ok" }); }
-  catch { window.showToast?.("Não foi possível copiar o link", { tone: "warn" }); }
+async function _pdvCopy(text, what = "Link copiado") {
+  try { await navigator.clipboard.writeText(text); window.showToast?.(what, { tone: "ok" }); }
+  catch { window.showToast?.("Não foi possível copiar", { tone: "warn" }); }
 }
 
 function PdvQr({ text, size = 200 }) {
@@ -2727,6 +2735,25 @@ function PdvSetup({ d, mobile, user, onLogout }) {
       <PendingFeature variant="block" label="Nota fiscal (NFC-e), maquininha e Pix integrados" hint="Por enquanto o PDV só registra a forma de pagamento. A nota continua no emissor atual." />
     </div>
   );
+  const online = (
+    <>
+      <section style={{ ...card, display: "flex", alignItems: "center", gap: 14 }}>
+        <span style={{ flex: 1, lineHeight: 1.4 }}><PdvH2>Pedidos pelo cardápio digital</PdvH2><span style={{ fontSize: 13.5, color: "var(--fg-3)" }}>O cliente abre o link, informa nome e telefone e pede para retirar. Só aceita pedido com o caixa aberto.</span></span>
+        <PdvSwitch stack="right" on={s.online_ordering} label="Pedidos pelo cardápio digital" onToggle={() => d.save(dbPdvSaveSettings(d.tid, { online_ordering: !s.online_ordering }), s.online_ordering ? "Cardápio digital desligado" : "Cardápio digital ligado")} />
+      </section>
+      <section style={{ ...card, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 18 }}>
+        <PdvQr text={pdvOnlineLink(s)} size={150} />
+        <div style={{ flex: "1 1 240px", minWidth: 0, display: "grid", gap: 10 }}>
+          <PdvH2>Link para enviar aos clientes</PdvH2>
+          <span style={{ fontSize: 14, color: "var(--fg-2)", overflowWrap: "anywhere" }}>{pdvOnlineLink(s)}</span>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <CkBusyButton variant="primary" style={h} onClick={() => _pdvCopy(pdvOnlineLink(s))}>Copiar link</CkBusyButton>
+          </div>
+        </div>
+      </section>
+      <PendingFeature variant="block" label="Entrega e pagamento pelo cardápio digital" hint="Por enquanto o cliente só retira e paga no balcão." />
+    </>
+  );
   const brand = <PdvBrandCard key={[s.operation_id, s.button_color, s.logo_path].join()} d={d} style={card} />;
   const narrow = (x) => <div style={{ display: "grid", gap: 14, maxWidth: 760 }}>{x}</div>;
   const nFast = pdvCategories(d.items).filter((c) => pdvRoute(s.routes, c.name).fast).length, nWait = d.waiters.filter((w) => w.active).length;
@@ -2735,6 +2762,7 @@ function PdvSetup({ d, mobile, user, onLogout }) {
     { id: "waiters", icon: "people", label: "Garçons", now: `${nWait} ${nWait === 1 ? "ativo" : "ativos"}`, about: "Entram pelo celular com o link e o PIN.", body: () => narrow(waiters) },
     { id: "kitchen", icon: "fire", label: "Cozinha e impressão", now: nFast ? `${nFast} com prioridade` : "Por categoria", about: "Para onde vai cada categoria do cardápio e quais passam na frente. Vale para os próximos pedidos.", body: () => <PdvKitchenSetup d={d} mobile={mobile} card={card} onEdit={(route) => open({ route })} /> },
     { id: "service", icon: "pct", label: "Atendimento", now: `Taxa de ${String(Number(s.service_pct)).replace(".", ",")}%`, about: "Taxa de serviço e pedido pelo QR code.", body: () => narrow(settings) },
+    { id: "online", icon: "food", label: "Cardápio digital", now: s.online_ordering ? "Ligado" : "Desligado", about: "Pedido por link, para retirar. Usa o mesmo cardápio do QR code das mesas.", body: () => narrow(online) },
     { id: "neemo", icon: "link", label: "Neemo", now: !s.neemo_on ? "Desligada" : (d.neemo ? d.neemo.error : s.neemo_error) ? "Com problema" : "Ligada", about: "Pedidos de entrega e retirada do aplicativo, direto na Cozinha.", body: () => narrow(<PdvNeemoSetup d={d} mobile={mobile} card={card} />) },
     { id: "brand", icon: "brand", label: "Marca", now: s.title, about: "O que o cliente vê no cardápio, no QR code e na conta impressa.", body: () => brand },
     { id: "pc", icon: "pc", label: "Computador do caixa", now: "Programa para Windows", about: "Programa que abre o PDV e imprime os pedidos.", body: () => narrow(printing) },
