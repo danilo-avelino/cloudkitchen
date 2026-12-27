@@ -61,6 +61,12 @@ main > .head .back { margin-left: -8px; }
 .item .txt .num { font-weight: 600; margin-top: auto; font-size: 15px; }
 .item .desc { color: var(--muted); font-size: 14px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .item .desc.open { display: block; }
+.item.pickable { position: relative; cursor: pointer; }
+.item .more { align-self: flex-start; min-height: 44px; margin-top: 4px; padding: 0 12px; font-size: 14px; color: var(--accent); border-color: var(--accent); }
+.item .more::after { content: ""; position: absolute; inset: 0; z-index: 1; }
+.item .more:active:not(:disabled) { transform: none; }
+.item.pickable .act { z-index: 2; }
+.item.pickable .pic { align-self: flex-start; }
 .item.off .txt, .item.off .pic img { opacity: .55; }
 .item.off .txt .num { color: var(--crit); }
 .pic { position: relative; flex: none; width: 118px; min-height: 48px; }
@@ -101,6 +107,7 @@ main > .head .back { margin-left: -8px; }
 .pick small { display: block; color: var(--muted); font-size: 14px; font-weight: 400; }
 .pick img { width: 44px; height: 44px; border-radius: 9px; object-fit: cover; flex: none; }
 .pick .qty { margin-right: 6px; border-width: 1px; }
+.pick.view { gap: 12px; min-height: 54px; padding: 6px 13px; font-weight: 500; }
 .line { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--line); }
 .line img { width: 48px; height: 48px; border-radius: 10px; object-fit: cover; flex: none; }
 .line .row > span { flex: 1; min-width: 0; line-height: 1.3; }
@@ -109,13 +116,21 @@ main > .head .back { margin-left: -8px; }
 dialog { width: 100%; max-width: 560px; max-height: 92vh; margin: auto auto 0; border: 0; border-radius: 20px 20px 0 0; padding: 8px 16px 0; background: var(--card); color: var(--ink); overflow-y: auto; }
 dialog::backdrop { background: rgba(20, 22, 24, .55); }
 dialog > :last-child:not(.foot) { padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
-dialog .hero { display: block; width: calc(100% + 32px); height: 210px; margin: 0 -16px 8px; object-fit: cover; }
+dialog .hero { display: block; width: calc(100% + 32px); height: min(210px, 19vh); margin: 0 -16px 8px; object-fit: cover; }
 dialog.photo { padding-top: 0; }
 dialog.photo > .head { min-height: 0; padding: 8px 0 12px; }
 dialog.photo > .head h1 { font-size: 25px; }
 dialog.photo > .close { position: absolute; top: 12px; right: 12px; width: 46px; min-height: 46px; padding: 0; border: 0; border-radius: 50%; background: #fff; color: #16181b; }
 
 /* Pedidos e conta */
+.guest { overflow-wrap: anywhere; margin-top: 4px; }
+.names { display: flex; flex-wrap: wrap; gap: 8px; }
+.names button { max-width: 100%; overflow-wrap: anywhere; }
+.guests .row { padding: 8px 10px; margin: 0 -10px; border-radius: 10px; }
+.guests .row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.guests .row > span:last-child { flex: none; font-weight: 600; }
+.guests .me { background: var(--accent-soft); font-weight: 600; }
+.guests .tag { margin-left: 8px; background: var(--ink); color: #fff; }
 .lines { display: flex; align-items: flex-start; gap: 10px; padding: 7px 0; font-size: 15px; }
 .lines > b { flex: none; width: 28px; color: var(--muted); }
 .lines > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }

@@ -2,7 +2,7 @@
 //
 // POST { action, ... }   (verify_jwt = false: a autenticação é feita aqui)
 //   Cliente (public/mesa.html) — t = código do QR da mesa:
-//     table.state { t, menu? } · table.order { t, key, items } · table.call { t } · table.bill { t }
+//     table.state { t, menu? } · table.order { t, key, items, guest? } · table.call { t } · table.bill { t }
 //   Cardápio digital (public/cardapio.html) — u = nome do link; tabs = pedidos feitos neste celular:
 //     online.state { u, menu?, tabs? } · online.join { u, name, phone } · online.order { u, key, name, phone, kind, items }
 //   Garçom (public/garcom.html) — link da unidade + PIN; depois `session`:
@@ -10,6 +10,7 @@
 //     waiter.state { session, menu? } · waiter.<ação de atendimento>
 //   Caixa (JWT do usuário com o módulo 'pdv' na unidade `tenant`):
 //     staff.<ação de atendimento> e staff.<ação de caixa>
+//   guest (opcional) = nome da pessoa da mesa: em waiter.order, staff.order (quem pediu) e staff.pay (por quem se pagou).
 //
 // As regras ficam no banco (funções pdv_*, só service_role). Erro P0001 = mensagem para o usuário.
 
@@ -117,7 +118,7 @@ async function requireWaiter(b: Body) {
 // Prioridade na fila da cozinha é só do caixa. Se já havia vaga, o pedido começou e não há o que adiantar.
 async function addOrder(b: Body, tenant: string, by: string, origin: "waiter" | "cashier") {
   const key = uuid(b.key, "Pedido inválido");
-  const out = await rpc("pdv_add_order", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_origin: origin, p_by: by, p_key: key, p_items: items(b.items) });
+  const out = await rpc("pdv_add_order", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_origin: origin, p_by: by, p_key: key, p_items: items(b.items), p_guest: text(b.guest) });
   if (origin === "cashier" && b.priority === true) await rpc("pdv_order_priority", { p_tenant: tenant, p_order: null, p_key: key, p_on: true });
   return out;
 }
@@ -264,7 +265,7 @@ async function cashier(action: string, b: Body, tenant: string, actor: string, b
     case "pay": {
       const tab = uuid(b.tab, "Conta inválida");
       await setPeople(tenant, tab, b.people);
-      return rpc("pdv_pay", { p_tenant: tenant, p_actor: actor, p_tab: tab, p_method: uuid(b.method, "Escolha a forma de pagamento"), p_amount: num(b.amount), p_key: uuid(b.key, "Pagamento inválido") });
+      return rpc("pdv_pay", { p_tenant: tenant, p_actor: actor, p_tab: tab, p_method: uuid(b.method, "Escolha a forma de pagamento"), p_amount: num(b.amount), p_key: uuid(b.key, "Pagamento inválido"), p_guest: text(b.guest) });
     }
     case "void_payment":
       return rpc("pdv_void_payment", { p_tenant: tenant, p_actor: actor, p_payment: uuid(b.payment, "Pagamento inválido"), p_reason: text(b.reason) });
@@ -303,7 +304,7 @@ async function tableAction(action: string, b: Body) {
       if (!data) throw new HttpError(404, "Este QR code não vale mais. Chame o garçom.");
       return data;
     }
-    case "order": return rpc("pdv_table_order", { p_token: t, p_key: uuid(b.key, "Pedido inválido"), p_items: items(b.items) });
+    case "order": return rpc("pdv_table_order", { p_token: t, p_key: uuid(b.key, "Pedido inválido"), p_items: items(b.items), p_guest: text(b.guest) });
     case "call":  return rpc("pdv_table_call", { p_token: t });
     case "bill":  return rpc("pdv_table_bill", { p_token: t });
   }

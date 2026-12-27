@@ -38,6 +38,8 @@
   // Mesa ainda sem conta: o primeiro pedido abre sozinho.
   function canOrder() { return state.ordering && state.cash_open && !(state.tab && (state.tab.bill_requested_at || state.tab.paid > 0)); }
   function go(v) { view = v; render(); scrollTo(0, 0); }
+  // Nome de quem pede, lembrado neste aparelho.
+  function myName() { try { return localStorage.getItem("pdv.name") || ""; } catch (e) { return ""; } }
   function callWaiter() { return P.call("table.call", { t: token }).then(function () { P.toast("Garçom avisado. Ele já vem."); return load(false); }); }
 
   function top() {
@@ -57,9 +59,12 @@
     if (view === "menu") {
       if (n > 0 && canOrder()) {
         buttons.push(P.cartButton(cart, menu, function () {
-          P.reviewOrder(menu, cart, "O pedido vai direto para a cozinha.", function (c) {
-            return P.call("table.order", { t: token, key: c.key, items: c.items() }).catch(function (e) { load(true).catch(function () {}); throw e; });
-          }, function () { view = "tab"; load(false).then(render).catch(function () {}); });
+          P.reviewOrder(menu, cart, "O pedido vai direto para a cozinha.", function (c, way, guest) {
+            return P.call("table.order", { t: token, key: c.key, items: c.items(), guest: guest }).then(function (out) {
+              try { localStorage.setItem("pdv.name", guest); } catch (e) {}
+              return out;
+            }, function (e) { load(true).catch(function () {}); throw e; });
+          }, function () { view = "tab"; load(false).then(render).catch(function () {}); }, { guest: { label: "Seu nome", value: myName(), required: true } });
         }));
       } else if (state.tab) buttons.push(h("button", { type: "button", class: "num", onclick: function () { go("tab"); } }, "Ver minha conta · " + P.brl(state.tab.total)));
     } else {
@@ -81,7 +86,7 @@
     if (view === "menu") app.replaceChildren.apply(app, start.concat(P.menuView(menu, canOrder() ? cart : null, { nav: cart, stars: true })).filter(Boolean));
     else app.replaceChildren.apply(app, start.concat(h("h2", { class: "lead", style: "padding-bottom:12px" }, "Conta da mesa"), h("div", { class: "stack" },
       state.tab.orders.map(function (o) { return P.orderCard(o, null, true, state.queue); }),
-      !state.tab.orders.length && h("p", { class: "muted" }, "Nenhum pedido ainda."), P.totals(state.tab))).filter(Boolean));
+      !state.tab.orders.length && h("p", { class: "muted" }, "Nenhum pedido ainda."), P.byGuest(state.tab, myName()), P.totals(state.tab))).filter(Boolean));
     drawBar(); scrollTo(0, y);
   }
 

@@ -188,6 +188,7 @@
         P.totals(tab, h("div", { class: "row acts" },
           h("button", { type: "button", class: "small", style: "flex:1", onclick: function () { moveSheet(tab); } }, P.icon("move"), "Mudar mesa"),
           !(tab.bill_requested_at && tab.bill_staff_at >= tab.bill_requested_at) && tab.subtotal > 0 && (function () { var b = P.button("Pedir a conta", "small", function () { return after(act("request_bill", { tab: tab.id })).then(function () { P.toast("A conta vai sair na impressora do caixa"); }); }); b.style.flex = "1"; return b; })())),
+        P.byGuest(tab),
         tab.orders.map(function (o) {
           return P.orderCard(o, o.status === "ready" ? P.button("Marcar entregue", "full", function () { return after(act("status", { order: o.id, status: "delivered" })); }) : null);
         }),
@@ -201,10 +202,10 @@
     function draw() {
       var n = cart.count();
       setBar(n ? [P.cartButton(cart, menu, function () {
-        var tab = view.id;
-        P.reviewOrder(menu, cart, null, function (c) {
-          return act("order", { tab: tab, key: c.key, items: c.items() }).catch(function (e) { if (e.status === 409) load(true).catch(function () {}); throw e; });
-        }, function () { load(false).catch(function () {}).then(back); });
+        var tab = view.id, open = state.tabs.find(function (t) { return t.id === tab; });
+        P.reviewOrder(menu, cart, null, function (c, way, guest) {
+          return act("order", { tab: tab, key: c.key, items: c.items(), guest: guest || undefined }).catch(function (e) { if (e.status === 409) load(true).catch(function () {}); throw e; });
+        }, function () { load(false).catch(function () {}).then(back); }, { guest: { label: "Nome do cliente (opcional)", names: P.guestNames(open ? open.orders : []) } });
       })] : []);
     }
     cart.onchange = draw;

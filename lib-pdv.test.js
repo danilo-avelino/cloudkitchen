@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvBillAsked, pdvBillsToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute, pdvBig, pdvWide, pdvHeld } from "./lib-pdv.js";
+import { pdvGuests } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -107,9 +108,9 @@ test("complementos: formulário", () => {
   for (const bad of [{ name: " " }, { min: "3" }, { max: "0" }, { max: "x" }, { options: [] }, { options: [{ id: "a", name: "A", price: "abc" }] }]) assert.equal(pdvParseOptions([g(bad)]), null);
 });
 
-test("cozinha: soma por item, sem prontos nem cancelados", () => {
+test("cozinha: soma por item só em produção, sem fila, prontos nem cancelados", () => {
   const o = (status, ...items) => ({ status, items: items.map(([name, qty, cancelled_at]) => ({ name, qty, cancelled_at })) });
-  assert.deepEqual(pdvKitchenSum([o("new", ["Temaki", 1], ["Poke", 2]), o("preparing", ["Temaki", 2], ["Ceviche", 1, "x"]), o("ready", ["Poke", 5])]), [{ name: "Temaki", qty: 3 }, { name: "Poke", qty: 2 }]);
+  assert.deepEqual(pdvKitchenSum([o("new", ["Temaki", 1], ["Poke", 2]), o("preparing", ["Temaki", 2], ["Ceviche", 1, "x"]), o("preparing", ["Poke", 1]), o("ready", ["Poke", 5])]), [{ name: "Temaki", qty: 2 }, { name: "Poke", qty: 1 }]);
   assert.deepEqual(pdvKitchenSum([]), []);
 });
 
@@ -169,7 +170,49 @@ test("cor do texto sobre a cor da marca", () => {
 
 test("tempos médios de preparo e de espera", () => {
   const o = (created, started, ready, status = "delivered") => { const at = (m) => (m == null ? null : new Date(Date.UTC(2026, 0, 1, 12, m)).toISOString()); return { status, created_at: at(created), started_at: at(started), ready_at: at(ready) }; };
-  assert.deepEqual(pdvTimes([o(0, 5, 15), o(0, 0, 20, "ready")]), { prep: 15, wait: 18 });
-  assert.deepEqual(pdvTimes([o(0, 5, 15), o(0, 1, null, "preparing"), o(0, 0, 50, "cancelled")]), { prep: 10, wait: 15 });
+  assert.deepEqual(pdvTimes([o(0, 5, 15), o(0, 0, 20, "ready")]), { prep: 900, wait: 1050 });
+  assert.deepEqual(pdvTimes([o(0, 5, 15), o(0, 1, null, "preparing"), o(0, 0, 50, "cancelled")]), { prep: 600, wait: 900 });
   assert.deepEqual(pdvTimes([]), { prep: null, wait: null });
+});
+
+// ---- conta por pessoa ----
+const gOrder = (guest, ...values) => ({ guest, items: values.map((v) => ({ line_total: v })) });
+const gTab = (cfg, orders, payments = []) => ({ orders, payments, ...pdvTotals(cfg, orders.flatMap((o) => o.items), payments) });
+const sumCents = (list) => list.reduce((s, g) => s + Math.round(g.total * 100), 0);
+
+test("por pessoa: centavos que não dividem certo fecham no total", () => {
+  const list = pdvGuests(gTab({ service_pct: 0, discount: 0.01 }, [gOrder("Ana", 10), gOrder("Bia", 10), gOrder("Caio", 10)]));
+  assert.deepEqual(list.map((g) => g.total), [10, 10, 9.99]);
+  assert.equal(sumCents(list), 2999);
+});
+
+test("por pessoa: desconto e serviço rateados pelo consumo", () => {
+  const tab = gTab({ service_pct: 10, discount: 7.77 }, [gOrder("Ana", 33.33), gOrder("Bia", 47.9), gOrder(null, 19.98)]);
+  const list = pdvGuests(tab);
+  assert.deepEqual(list.map((g) => [g.name, g.subtotal]), [["Ana", 33.33], ["Bia", 47.9], [null, 19.98]]);
+  assert.equal(sumCents(list), Math.round(tab.total * 100));
+  list.forEach((g) => assert.ok(Math.abs(g.total - (g.subtotal * tab.total) / tab.subtotal) < 0.01));
+});
+
+test("por pessoa: item cancelado não conta e nome com caixa ou acento diferente é a mesma pessoa", () => {
+  const off = { guest: "Duda", items: [{ line_total: 99, cancelled_at: "x" }] };
+  const list = pdvGuests(gTab({ service_pct: 0 }, [gOrder(null, 5), gOrder("José Lima", 10), off, gOrder(" jose  lima ", 20), gOrder("JOSELIMA", 1)]));
+  assert.deepEqual(list, [
+    { key: "joselima", name: "José Lima", subtotal: 31, total: 31, paid: 0, due: 31 },
+    { key: "", name: null, subtotal: 5, total: 5, paid: 0, due: 5 },
+  ]);
+});
+
+test("por pessoa: pagamento abate de quem pagou (sem nome, do grupo sem nome), estorno não", () => {
+  const orders = [gOrder("Ana", 30), gOrder("Bia", 20), gOrder(null, 10)];
+  const pay = (guest, amount, voided_at) => ({ guest, amount, voided_at });
+  const list = pdvGuests(gTab({ service_pct: 10 }, orders, [pay("ana", 33), pay("Bia", 10), pay("Bia", 12, "x"), pay(null, 5)]));
+  assert.deepEqual(list.map((g) => [g.paid, g.due]), [[33, 0], [10, 12], [5, 6]]);
+  // ninguém pode dever mais do que falta na conta
+  const capped = pdvGuests(gTab({ service_pct: 0 }, orders, [pay(null, 55)]));
+  assert.deepEqual(capped.map((g) => g.due), [5, 5, 0]);
+});
+
+test("por pessoa: sem nenhum nome não há divisão", () => {
+  assert.deepEqual(pdvGuests(gTab({ service_pct: 10 }, [gOrder(null, 30), gOrder("  ", 5)])), []);
 });

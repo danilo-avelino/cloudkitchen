@@ -20,6 +20,35 @@ export function pdvSplit(due, people) {
   return people > 1 ? Math.min(due, Math.ceil(cents(due) / people) / 100) : due;
 }
 
+// Conta por pessoa: o nome vem do pedido. Caixa, acento e espaço não separam ninguém.
+export const pdvGuestKey = (name) => String(name || "").normalize("NFD").replace(/[\u0300-\u036f\s]/g, "").toLowerCase();
+
+// [{ key, name, subtotal, total, paid, due }] na ordem em que apareceram; sem nome (name null) por último.
+// total = fatia de tab.total (desconto e serviço juntos) em centavos; as fatias somam exatamente o total.
+// Pagamento sem nome abate do grupo sem nome.
+// tab = { total, due, orders: [{ guest, items }], payments: [{ guest, amount, voided_at }] }; sem nenhum nome: [].
+export function pdvGuests(tab) {
+  const by = new Map();
+  for (const o of tab.orders) {
+    const items = o.items.filter((i) => !i.cancelled_at);
+    if (!items.length) continue;
+    const key = pdvGuestKey(o.guest), g = by.get(key) || { key, name: key ? o.guest.trim() : null, sub: 0 };
+    g.sub += items.reduce((s, i) => s + cents(i.line_total), 0);
+    by.set(key, g);
+  }
+  const list = [...by.values()].sort((a, b) => !a.key - !b.key);
+  if (!list.some((g) => g.key)) return [];
+  const total = cents(tab.total), sum = list.reduce((s, g) => s + g.sub, 0) || 1;
+  const parts = list.map((g) => Math.floor((total * g.sub) / sum));
+  // os centavos que sobram vão para quem mais perdeu no arredondamento
+  let rest = total - parts.reduce((s, v) => s + v, 0);
+  list.map((g, n) => [(total * g.sub) % sum, n]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).forEach(([, n]) => { if (rest > 0) { parts[n] += 1; rest -= 1; } });
+  return list.map((g, n) => {
+    const paid = tab.payments.reduce((s, p) => s + (!p.voided_at && pdvGuestKey(p.guest) === g.key ? cents(p.amount) : 0), 0);
+    return { key: g.key, name: g.name, subtotal: g.sub / 100, total: parts[n] / 100, paid: paid / 100, due: Math.max(0, Math.min(parts[n] - paid, cents(tab.due))) / 100 };
+  });
+}
+
 // "1.234,56", "8,5", "R$ 10" → número; vazio ou inválido → null. Ponto só com 3 casas é milhar.
 export function pdvMoney(raw) {
   let s = String(raw ?? "").replace(/R\$|\s/g, "");
@@ -177,11 +206,11 @@ export function pdvPlaces(orders) {
   return out;
 }
 
-// Cozinha: quanto fazer de cada item somando os pedidos ainda não prontos (maior primeiro).
+// Cozinha: quanto fazer de cada item somando os pedidos em produção, sem a fila (maior primeiro).
 export function pdvKitchenSum(orders) {
   const by = new Map();
   for (const o of orders) {
-    if (o.status !== "new" && o.status !== "preparing") continue;
+    if (o.status !== "preparing") continue;
     for (const i of o.items) if (!i.cancelled_at) by.set(i.name, (by.get(i.name) || 0) + i.qty);
   }
   return [...by].map(([name, qty]) => ({ name, qty })).sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name));
@@ -200,12 +229,12 @@ export function pdvInk(hex) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? "#1d1d1b" : "#ffffff";
 }
 
-// Tempos médios da cozinha, em minutos: preparo (começou a fazer até ficar pronto) e espera (pediu até
+// Tempos médios da cozinha, em segundos: preparo (começou a fazer até ficar pronto) e espera (pediu até
 // ficar pronto). Só conta pedido que ficou pronto. null = ainda não há pedido para medir.
 export function pdvTimes(orders) {
   const avg = (from) => {
     const list = orders.filter((o) => o.ready_at && o[from] && o.status !== "cancelled").map((o) => new Date(o.ready_at) - new Date(o[from]));
-    return list.length ? Math.round(list.reduce((s, ms) => s + ms, 0) / list.length / 60000) : null;
+    return list.length ? Math.round(list.reduce((s, ms) => s + ms, 0) / list.length / 1000) : null;
   };
   return { prep: avg("started_at"), wait: avg("created_at") };
 }
