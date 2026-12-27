@@ -448,13 +448,16 @@ function pdvPrintBill(d, tab) {
   const lines = tab.orders.flatMap((o) => o.items).filter((i) => !i.cancelled_at);
   const row = (a, v, cls = "") => `<div class="r ${cls}"><span>${_pdvEsc(a)}</span><span>${_pdvBRL(v)}</span></div>`;
   const items = (list) => list.map((i) => row(`${i.qty}x ${i.name}`, i.line_total) + _pdvOptHtml(i)).join("");
-  const guests = pdvGuests(tab); // com nomes: itens e total de cada pessoa
-  const body = guests.length ? guests.map((g) => `<div class="b">${_pdvEsc(g.name || "Sem nome")}</div>${items(tab.orders.filter((o) => pdvGuestKey(o.guest) === g.key).flatMap((o) => o.items).filter((i) => !i.cancelled_at))}${row(`Total · ${g.name || "Sem nome"}`, g.total, "b")}<hr>`).join("")
+  const extras = (sub, discount, service) => `${row("Consumo", sub)}${discount ? row("Desconto", -discount) : ""}${service ? row(`Taxa de serviço (${Number(tab.service_pct)}%)`, service) : ""}`;
+  // Com nomes: cada pessoa vê o consumo, a taxa e o total dela; no fim só o total da mesa.
+  const share = (g) => { const off = tab.service ? Math.round((tab.discount * 100 * g.subtotal) / tab.subtotal) / 100 : g.subtotal - g.total; return extras(g.subtotal, off, tab.service ? g.total - g.subtotal + off : 0); };
+  const guests = pdvGuests(tab);
+  const body = guests.length ? guests.map((g) => `<div class="b">${_pdvEsc(g.name || "Sem nome")}</div>${items(tab.orders.filter((o) => pdvGuestKey(o.guest) === g.key).flatMap((o) => o.items).filter((i) => !i.cancelled_at))}${share(g)}${row(`Total · ${g.name || "Sem nome"}`, g.total, "b big")}<hr>`).join("")
     : `${items(lines)}<hr>`;
   return pdvPrint(`<h1>${_pdvEsc(d.settings.title)}</h1><div class="c">Conferência da conta · ${_pdvEsc(tab.label)}</div><div class="c">${_pdvDateTime(new Date())}</div><hr>
     ${body}
-    ${row("Consumo", tab.subtotal)}${tab.discount ? row("Desconto", -tab.discount) : ""}${tab.service ? row(`Serviço opcional (${Number(tab.service_pct)}%)`, tab.service) : ""}
-    ${row("TOTAL", tab.total, "b big")}${tab.paid ? row("Já pago", tab.paid) + row("Falta pagar", tab.due, "b") : ""}
+    ${guests.length ? "" : extras(tab.subtotal, tab.discount, tab.service)}
+    ${row(guests.length ? "TOTAL DA MESA" : "TOTAL", tab.total, "b big")}${tab.paid ? row("Já pago", tab.paid) + row("Falta pagar", tab.due, "b") : ""}
     <hr><div class="c">Não é documento fiscal</div>`);
 }
 
