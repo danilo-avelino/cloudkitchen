@@ -10,7 +10,7 @@
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvBillMode, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvBig, pdvWide, pdvHeld, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater, pdvBillAsked, pdvBillsToPrint, pdvNeemoMethod, pdvGuests, pdvGuestKey } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvBillMode, pdvToPrint, pdvChecksToPrint, pdvCheckKey, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvBig, pdvWide, pdvHeld, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater, pdvBillAsked, pdvBillsToPrint, pdvNeemoMethod, pdvGuests, pdvGuestKey } from "./lib-pdv.js";
 import { PDV_CANCEL_REASONS } from "./lib-pdv-sales.js";
 import { PDV_LOGOS } from "./lib-pdv-logos.js";
 
@@ -312,21 +312,24 @@ function usePdvAutoPrint(tid, live, tabs, settings) {
   latest.current = { orders: live.orders, tabs }; // tabs já com os pedidos e os totais
   useEffect(() => {
     if (!PDV_AUTO_PRINT || !tid || !settings || live.loading || busy.current) return;
-    const key = `sk_pdv_printed_${tid}`, billKey = `sk_pdv_bills_${tid}`;
+    const key = `sk_pdv_printed_${tid}`, billKey = `sk_pdv_bills_${tid}`, checkKey = `sk_pdv_checks_${tid}`;
     const write = (ids) => localStorage.setItem(key, JSON.stringify(ids));
     const writeBills = (keys) => localStorage.setItem(billKey, JSON.stringify(keys));
+    const writeChecks = (keys) => localStorage.setItem(checkKey, JSON.stringify(keys));
     const saved = localStorage.getItem(key);
+    // Primeira vez: o pedido que já estava pronto não ganha via de conferência.
+    if (!localStorage.getItem(checkKey)) writeChecks(pdvChecksToPrint(live.orders, new Set()).map(pdvCheckKey));
     // Primeira vez: a conta que já estava pedida não sai de novo.
     if (!localStorage.getItem(billKey)) writeBills(pdvBillsToPrint(tabs, new Set()).map((b) => b.key));
     // Primeira vez: o que já estava na cozinha não sai de novo.
     if (!saved) { write(live.orders.filter((o) => !pdvPrintLater(o)).map((o) => o.id)); return; }
-    const printed = new Set(JSON.parse(saved)), bills = new Set(JSON.parse(localStorage.getItem(billKey)));
+    const printed = new Set(JSON.parse(saved)), bills = new Set(JSON.parse(localStorage.getItem(billKey))), checks = new Set(JSON.parse(localStorage.getItem(checkKey)));
     busy.current = true;
     _pdvPrintingNow = true;
     (async () => {
       try {
-        for (let o, b; (o = pdvToPrint(latest.current.orders, printed)[0]) || (b = pdvBillsToPrint(latest.current.tabs, bills)[0]);) {
-          if (!o) {
+        for (let o, c, b; (o = pdvToPrint(latest.current.orders, printed)[0]) || (c = pdvChecksToPrint(latest.current.orders, checks)[0]) || (b = pdvBillsToPrint(latest.current.tabs, bills)[0]);) {
+          if (!o && !c) {
             bills.add(b.key);
             const open = new Set(latest.current.tabs.map((t) => t.id));
             writeBills([...bills].filter((k) => open.has(k.split(":")[1])));
@@ -335,13 +338,20 @@ function usePdvAutoPrint(tid, live, tabs, settings) {
             continue;
           }
           // Marca antes de imprimir: se algo falhar, não fica repetindo cupom.
-          printed.add(o.id);
-          const ids = new Set(latest.current.orders.map((x) => x.id));
-          write([...printed].filter((id) => ids.has(id)));
+          if (o) {
+            printed.add(o.id);
+            const ids = new Set(latest.current.orders.map((x) => x.id));
+            write([...printed].filter((id) => ids.has(id)));
+          } else {
+            checks.add(pdvCheckKey(c));
+            const keys = new Set(latest.current.orders.map(pdvCheckKey));
+            writeChecks([...checks].filter((k) => keys.has(k)));
+          }
           document.title = `${PDV_PRINTING}-CUPOM`; // o programa espera para se atualizar
-          const order = { ...o, tab: latest.current.tabs.find((t) => t.id === o.tab_id) };
+          const x = o || c;
+          const order = { ...x, check: !o, tab: latest.current.tabs.find((t) => t.id === x.tab_id) };
           // Impressora da categoria: quem imprime é o programa. Se ele não conseguir, sai na padrão com um aviso, para o pedido não se perder.
-          if (!o.printer || !(await _pdvProgram("imprimir", { printer: o.printer, lines: pdvOrderLines(order) }))?.ok) await pdvPrintOrder(order, o.printer);
+          if (!x.printer || !(await _pdvProgram("imprimir", { printer: x.printer, lines: pdvOrderLines(order) }))?.ok) await pdvPrintOrder(order, x.printer);
         }
       } finally {
         busy.current = false;
@@ -404,12 +414,18 @@ function pdvPrint(body) {
 
 const _pdvOptHtml = (i) => pdvOptionLines(i.options).map((t) => `<div class="n">${_pdvEsc(t)}</div>`).join("");
 
+// check = via de conferência: sai quando a cozinha marca pronto, com um quadradinho por item para o garçom conferir.
+const _pdvTicketInfo = (o) => `Pedido nº ${o.number} · ${o.sector} · ${o.check ? `Pronto ${_pdvTime(o.ready_at)}` : _pdvTime(o.created_at)}`;
+const _pdvTicketBy = (o) => (o.origin === "qr" && o.guest ? null : o.check && !o.guest ? `Sem nome · lançado por ${o.by_name || PDV_ORIGIN[o.origin]}` : o.by_name || PDV_ORIGIN[o.origin]);
+const _pdvTicketItem = (o, i) => `${o.check ? "[ ] " : ""}${i.qty}x ${i.name}`;
+
 // O mesmo cupom em linhas, para o programa do Windows. s: 0 normal, 1 item, 2 título; c: no centro; n: recuado; hr: traço.
 function pdvOrderLines(o) {
+  const by = _pdvTicketBy(o);
   const lines = [
-    { t: o.tab?.label || "", s: 2, c: true }, ...(o.guest ? [{ t: o.guest, s: 2, c: true }] : []), { t: `Pedido nº ${o.number} · ${o.sector} · ${_pdvTime(o.created_at)}`, c: true },
-    ...(o.origin === "qr" && o.guest ? [] : [{ t: o.by_name || PDV_ORIGIN[o.origin], c: true }]), { hr: true },
-    ...o.items.filter((i) => !i.cancelled_at).flatMap((i) => [{ t: `${i.qty}x ${i.name}`, s: 1 }, ...pdvOptionLines(i.options).map((t) => ({ t, n: true })), ...(i.notes ? [{ t: `>> ${i.notes}`, n: true }] : [])]),
+    ...(o.check ? [{ t: "CONFERÊNCIA", s: 1, c: true }] : []), { t: o.tab?.label || "", s: 2, c: true }, ...(o.guest ? [{ t: o.guest, s: 2, c: true }] : []), { t: _pdvTicketInfo(o), c: true },
+    ...(by ? [{ t: by, c: true }] : []), { hr: true },
+    ...o.items.filter((i) => !i.cancelled_at).flatMap((i) => [{ t: _pdvTicketItem(o, i), s: 1 }, ...pdvOptionLines(i.options).map((t) => ({ t, n: true })), ...(i.notes ? [{ t: `>> ${i.notes}`, n: true }] : [])]),
   ];
   while (lines.length < 7) lines.push({ t: "\u00a0" }); // cupom curto: estica uns 2 cm
   return [...lines, { hr: true }];
@@ -418,9 +434,10 @@ function pdvOrderLines(o) {
 // missed = impressora da categoria que não respondeu.
 function pdvPrintOrder(o, missed) {
   if (o.tab?.neemo) return pdvPrintNeemo(o.tab.neemo);
-  return pdvPrint(`${missed ? `<div class="c">Não saiu em ${_pdvEsc(missed)}</div>` : ""}<h1>${_pdvEsc(o.tab?.label)}</h1>${o.guest ? `<div class="c big b">${_pdvEsc(o.guest)}</div>` : ""}<div class="c">Pedido nº ${o.number} · ${_pdvEsc(o.sector)} · ${_pdvTime(o.created_at)}</div>
-    ${o.origin === "qr" && o.guest ? "" : `<div class="c">${_pdvEsc(o.by_name || PDV_ORIGIN[o.origin])}</div>`}<hr>
-    ${o.items.filter((i) => !i.cancelled_at).map((i) => `<div class="big b">${i.qty}x ${_pdvEsc(i.name)}</div>${_pdvOptHtml(i)}${i.notes ? `<div class="n">&gt;&gt; ${_pdvEsc(i.notes)}</div>` : ""}`).join("")}`);
+  const by = _pdvTicketBy(o);
+  return pdvPrint(`${missed ? `<div class="c">Não saiu em ${_pdvEsc(missed)}</div>` : ""}${o.check ? `<div class="c big b">CONFERÊNCIA</div>` : ""}<h1>${_pdvEsc(o.tab?.label)}</h1>${o.guest ? `<div class="c big b">${_pdvEsc(o.guest)}</div>` : ""}<div class="c">${_pdvEsc(_pdvTicketInfo(o))}</div>
+    ${by ? `<div class="c">${_pdvEsc(by)}</div>` : ""}<hr>
+    ${o.items.filter((i) => !i.cancelled_at).map((i) => `<div class="big b">${_pdvEsc(_pdvTicketItem(o, i))}</div>${_pdvOptHtml(i)}${i.notes ? `<div class="n">&gt;&gt; ${_pdvEsc(i.notes)}</div>` : ""}`).join("")}`);
 }
 
 const _pdvAddress = (n) => [[n.street, n.house].filter(Boolean).join(", "), n.complement, n.neighborhood, [n.city, n.cep && `CEP ${n.cep}`].filter(Boolean).join(" · ")].filter(Boolean);

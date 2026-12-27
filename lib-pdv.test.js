@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvBillAsked, pdvBillsToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute, pdvBig, pdvWide, pdvHeld } from "./lib-pdv.js";
-import { pdvGuests } from "./lib-pdv.js";
+import { pdvGuests, pdvChecksToPrint, pdvCheckKey } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -45,6 +45,20 @@ test("impressão automática: só pedido em aberto, ainda não impresso e com it
   assert.deepEqual(pdvToPrint(list, new Set(["a"])).map((x) => x.id), ["b", "e"]);
   const off = [{ ...o("f", "delivered"), kds: false, print: true }, { ...o("g", "delivered"), kds: false, print: false }, { ...o("h", "new"), kds: true, print: false }, { ...o("i", "delivered"), kds: true, print: true }];
   assert.deepEqual(pdvToPrint(off, new Set()).map((x) => x.id), ["f"]); // só imprime; os outros não têm cupom a sair
+});
+
+test("via de conferência: sai ao ficar pronto, uma vez; desfazer e aprontar de novo imprime outra", () => {
+  const T1 = "2026-12-27T18:00:00+00:00", T2 = "2026-12-27T18:05:00+00:00";
+  const o = (id, status, ready_at = null, x = {}) => ({ id, number: id, status, ready_at, origin: "qr", items: [{ cancelled_at: null }], ...x });
+  const list = [o("a", "new"), o("b", "preparing"), o("c", "ready", T2), o("d", "ready", T1), o("e", "delivered", T1), o("f", "cancelled", T1),
+    o("g", "ready", T1, { origin: "neemo" }), o("h", "ready", T1, { items: [{ cancelled_at: "x" }] }), o("i", "ready", T2, { print: false })];
+  assert.deepEqual(pdvChecksToPrint(list, new Set()).map((x) => x.id), ["d", "c", "i"]);
+  assert.deepEqual(pdvChecksToPrint(list, new Set([pdvCheckKey(list[3]), pdvCheckKey(list[8])])).map((x) => x.id), ["c"]);
+  assert.deepEqual(pdvChecksToPrint([o("d", "ready", T2)], new Set([pdvCheckKey(list[3])])).map((x) => x.id), ["d"]);
+  // transferido de mesa: já pronto não sai de novo; ainda em produção sai quando ficar pronto
+  const moved = (at) => o("z", "ready", at, { number: "d", print: false });
+  assert.equal(pdvChecksToPrint([moved(T1)], new Set([pdvCheckKey(list[3])])).length, 0);
+  assert.equal(pdvChecksToPrint([moved(T2)], new Set([pdvCheckKey(list[3])])).length, 1);
 });
 
 test("conta pedida: equipe imprime a conta, cliente imprime só o aviso, cada um uma vez", () => {

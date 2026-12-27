@@ -155,6 +155,14 @@ export function pdvToPrint(orders, printed) {
   return orders.filter((o) => o.print !== false && (o.origin === "neemo" ? o.status === "ready" || o.status === "delivered" : o.status === "new" || o.status === "preparing" || (o.kds === false && o.status === "delivered")) && !printed.has(o.id) && o.items.some((i) => !i.cancelled_at));
 }
 
+// Vias de conferência: a cozinha marcou pronto, o garçom confere e leva à mesa. A chave leva a hora: se desfizerem e
+// marcarem pronto de novo, sai outra via. Item pronto transferido de mesa mantém número e hora, então não sai de novo. A Neemo fica de fora: a comanda completa dela já sai ao ficar pronta.
+export const pdvCheckKey = (o) => `${o.number}|${o.ready_at}`;
+export function pdvChecksToPrint(orders, printed) {
+  return orders.filter((o) => o.status === "ready" && o.origin !== "neemo" && !printed.has(pdvCheckKey(o)) && o.items.some((i) => !i.cancelled_at))
+    .sort((a, b) => (a.ready_at || "").localeCompare(b.ready_at || ""));
+}
+
 // A equipe já pediu a conta (caixa ou garçom)? Se só o cliente pediu, ou se entrou pedido novo depois, não.
 export const pdvBillAsked = (t) => !!t.bill_requested_at && !!t.bill_staff_at && t.bill_staff_at >= t.bill_requested_at;
 
