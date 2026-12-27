@@ -10,7 +10,7 @@
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvBillMode, pdvToPrint, pdvChecksToPrint, pdvCheckKey, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvBig, pdvWide, pdvHeld, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater, pdvBillAsked, pdvBillsToPrint, pdvNeemoMethod, pdvGuests, pdvGuestKey } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvBillMode, pdvCashResult, pdvToPrint, pdvChecksToPrint, pdvCheckKey, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvBig, pdvWide, pdvHeld, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater, pdvBillAsked, pdvBillsToPrint, pdvNeemoMethod, pdvGuests, pdvGuestKey } from "./lib-pdv.js";
 import { PDV_CANCEL_REASONS } from "./lib-pdv-sales.js";
 import { PDV_LOGOS } from "./lib-pdv-logos.js";
 
@@ -482,6 +482,23 @@ async function pdvPrintBill(d, tab, split = tab.bill_split) {
 // O cliente pediu a conta pelo QR code: aviso para a equipe, sem valores, com a conta junta ou separada.
 const pdvPrintBillCall = (tab) => pdvPrint(`<h1>${_pdvEsc(tab.label)} pediu a conta</h1>${tab.bill_split == null ? "" : `<h1>${pdvBillMode(tab.bill_split).toUpperCase()}</h1>`}<div class="c">${_pdvDateTime(tab.bill_requested_at)}</div>`);
 
+// Relatório do caixa fechado: o que o sistema registrou contra o que foi informado. s = o caixa; r = cash_report.
+function pdvPrintCash(d, s, r) {
+  const { rows, ok, short, over, diff } = pdvCashResult(r.methods), one = (v) => `<div class="c">${_pdvEsc(v)}</div>`;
+  const row = (a, v, cls = "") => `<div class="r ${cls}"><span>${_pdvEsc(a)}</span><span style="white-space:nowrap">${_pdvEsc(v)}</span></div>`;
+  const off = (v) => (v == null ? "Não informado" : v === 0 ? "BATEU" : `${v < 0 ? "FALTOU" : "SOBROU"} ${_pdvBRL(Math.abs(v))}`);
+  const kind = (k) => r.moves.filter((m) => m.kind === k).reduce((t, m) => t + Math.round(m.amount * 100), 0) / 100;
+  const supply = kind("supply"), out = kind("withdrawal"), cash = r.methods[0]; // dinheiro vem sempre primeiro
+  const total = (k) => rows.reduce((t, m) => t + Math.round((m[k] || 0) * 100), 0) / 100;
+  return pdvPrint(`<h1>${_pdvEsc(d.settings.title)}</h1><h1>FECHAMENTO DO CAIXA</h1>${one(s.business_date.split("-").reverse().join("/"))}
+    ${one(`Aberto ${_pdvTime(s.opened_at)} · ${r.opened_by || "Sem nome"}`)}${one(`Fechado ${_pdvTime(s.closed_at)} · ${r.closed_by || "Sem nome"}`)}<hr>
+    ${rows.map((m) => `<div class="big b">${_pdvEsc(m.label)}</div>${row("Sistema", _pdvBRL(m.expected))}${row("Informado", m.counted == null ? "-" : _pdvBRL(m.counted))}${row("Resultado", off(m.off), "b")}<hr>`).join("")}
+    ${row("Total sistema", _pdvBRL(total("expected")))}${row("Total informado", _pdvBRL(total("counted")))}<hr>
+    ${cash && (r.opening || r.moves.length) ? `<div class="b">Dinheiro no sistema</div>${row("Abertura", _pdvBRL(r.opening))}${row("Vendas", _pdvBRL(Math.round((cash.expected - r.opening - supply + out) * 100) / 100))}${supply ? row("Suprimentos", `+ ${_pdvBRL(supply)}`) : ""}${out ? row("Sangrias", `- ${_pdvBRL(out)}`) : ""}<hr>` : ""}
+    ${ok ? "" : `${row("Total que faltou", _pdvBRL(short))}${row("Total que sobrou", _pdvBRL(over))}`}
+    <div class="c b" style="margin:8px 0;padding:8px 4px;border:3px solid #000;font-size:24px;line-height:1.25">${ok ? "CAIXA BATEU" : `CAIXA QUEBROU<div style="font-size:18px">${diff === 0 ? `Diferença final ${_pdvBRL(0)}` : off(diff)}</div>`}</div>`);
+}
+
 // inverted: código branco sobre fundo preto.
 function pdvQrSvg(text, inverted) {
   const qr = qrcode(0, "M");
@@ -748,6 +765,7 @@ function PdvSearch({ value, onChange, height = 44, style }) {
 function PdvOpenCash({ d, mobile }) {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
+  const [name, setName] = useState(""); // o login é da loja: quem abriu é digitado
   const amount = value.trim() === "" ? 0 : pdvMoney(value);
   const waiting = d.open.length; // pedidos do QR code entram mesmo com o caixa fechado
   return (
@@ -757,10 +775,13 @@ function PdvOpenCash({ d, mobile }) {
         <button className="btn" onClick={() => setOpen(true)} style={{ height: 54, padding: "0 26px", border: 0, borderRadius: 16, background: "#ffdb70", color: "#1d1d1b", fontSize: 17, fontWeight: 700 }}>Abrir caixa</button>
       </PdvCalm>
       {open && (
-        <PdvForm mobile={mobile} title="Abrir caixa" label="Abrir caixa" disabled={amount == null} onClose={() => setOpen(false)}
-          onSubmit={() => d.run("open_cash", { amount }, "Caixa aberto")}>
+        <PdvForm mobile={mobile} title="Abrir caixa" label="Abrir caixa" disabled={amount == null || !name.trim()} onClose={() => setOpen(false)}
+          onSubmit={() => d.run("open_cash", { amount, name: name.trim() }, "Caixa aberto")}>
+          <FormRow label="Responsável pela abertura" hint="Nome de quem está abrindo o caixa hoje.">
+            <input className="input" autoFocus autoComplete="off" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Ana" style={{ height: 48, fontSize: 18 }} />
+          </FormRow>
           <FormRow label="Dinheiro na gaveta (R$)" hint="Troco inicial. Deixe vazio se não houver.">
-            <input className="input" autoFocus inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0,00" style={{ height: 48, fontSize: 18 }} />
+            <input className="input" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0,00" style={{ height: 48, fontSize: 18 }} />
           </FormRow>
         </PdvForm>
       )}
@@ -1507,10 +1528,11 @@ function PdvOrderEntry({ d, tab, mobile, onClose }) {
   const [choosing, setChoosing] = useState(null); // item com complementos
   const [review, setReview] = useState(false); // celular: conferência
   const [priority, setPriority] = useState(false);
-  const [guest, setGuest] = useState(""); // nome de quem pediu (opcional)
+  const [guest, setGuest] = useState(""); // nome de quem pediu
   const key = useRef(crypto.randomUUID());
   const box = useRef(null), chips = useRef(null);
   const askGuest = !tab.neemo && !tab.online;
+  const needGuest = askGuest && !!tab.table_id; // mesa: o nome separa a conta. Comanda avulsa já é de uma pessoa.
   const names = pdvGuests(tab).filter((g) => g.name).map((g) => g.name);
   const rename = (v) => { key.current = crypto.randomUUID(); setGuest(v); };
   const norm = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -1543,6 +1565,7 @@ function PdvOrderEntry({ d, tab, mobile, onClose }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [choosing, review, cart.length, onClose]);
 
+  const noName = needGuest && cart.length > 0 && !guest.trim();
   const send = async () => {
     const out = await d.run("order", { tab: tab.id, key: key.current, items: cart, priority, guest: (askGuest && guest.trim()) || null });
     if (!out) { d.reloadCatalog(); return; } // pode ter esgotado: atualiza o cardápio
@@ -1598,29 +1621,29 @@ function PdvOrderEntry({ d, tab, mobile, onClose }) {
       ))}
     </div>
   );
-  const foot = (
-    <div style={{ flex: "none", display: "grid", gap: 12, padding: mobile ? "12px 16px calc(14px + env(safe-area-inset-bottom))" : "14px 20px 20px", background: "var(--bg-1)", borderTop: "1px solid var(--line)" }}>
-      {askGuest && cart.length > 0 && (
-        <div style={{ display: "grid", gap: 8 }}>
-          <label style={{ display: "grid", gap: 6, fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>Nome de quem pediu (opcional)
-            <input className="input" maxLength={40} autoComplete="off" value={guest} onChange={(e) => rename(e.target.value)} placeholder="Ex.: Ana" style={{ width: "100%", height: 44, fontSize: 15, fontWeight: 400 }} />
-          </label>
-          {names.length > 0 && (
-            <div role="group" aria-label="Nomes da mesa" style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 94, overflowY: "auto" }}>
-              {names.map((name) => {
-                const on = pdvGuestKey(guest) === pdvGuestKey(name);
-                return <button key={name} type="button" className="btn" aria-pressed={on} onClick={() => rename(on ? "" : name)} style={{ height: 44, maxWidth: "100%", overflow: "hidden", fontWeight: 600, ...(on ? { background: "var(--fg-0)", borderColor: "var(--fg-0)", color: "var(--bg-1)" } : {}) }}>{name}</button>;
-              })}
-            </div>
-          )}
+  const who = askGuest && (
+    <div style={{ flex: "none", display: "grid", gap: 8, padding: mobile ? "12px 16px" : "0 20px 14px", background: "var(--bg-1)" }}>
+      <label style={{ display: "grid", gap: 6, fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>{needGuest ? "Nome do cliente" : "Nome do cliente (opcional)"}
+        <input className="input" maxLength={40} autoComplete="off" value={guest} onChange={(e) => rename(e.target.value)} placeholder="Ex.: Ana" style={{ width: "100%", height: 44, fontSize: 15, fontWeight: 400 }} />
+      </label>
+      {names.length > 0 && (
+        <div role="group" aria-label="Nomes da mesa" style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 94, overflowY: "auto" }}>
+          {names.map((name) => {
+            const on = pdvGuestKey(guest) === pdvGuestKey(name);
+            return <button key={name} type="button" className="btn" aria-pressed={on} onClick={() => rename(on ? "" : name)} style={{ height: 44, maxWidth: "100%", overflow: "hidden", fontWeight: 600, ...(on ? { background: "var(--fg-0)", borderColor: "var(--fg-0)", color: "var(--bg-1)" } : {}) }}>{name}</button>;
+          })}
         </div>
       )}
+    </div>
+  );
+  const foot = (
+    <div style={{ flex: "none", display: "grid", gap: 12, padding: mobile ? "12px 16px calc(14px + env(safe-area-inset-bottom))" : "14px 20px 20px", background: "var(--bg-1)", borderTop: "1px solid var(--line)" }}>
       <label style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 44, cursor: "pointer" }}>
         <span style={{ flex: 1, lineHeight: 1.35 }}><b style={{ display: "block", fontSize: 14, fontWeight: 600, color: "var(--fg-0)" }}>Prioridade na cozinha</b><span style={{ fontSize: 13, color: "var(--fg-3)" }}>Entra na frente da fila</span></span>
         <input type="checkbox" checked={priority} onChange={(e) => setPriority(e.target.checked)} style={{ width: 24, height: 24, accentColor: "var(--accent-bright)" }} />
       </label>
       <PdvLine label="Total do pedido" value={_pdvBRL(total)} strong big />
-      <CkBusyButton variant="primary" disabled={!cart.length} onClick={send} style={{ height: 56, justifyContent: "center", fontSize: 17, borderRadius: 12 }}>Enviar para o preparo</CkBusyButton>
+      <CkBusyButton variant="primary" disabled={!cart.length || noName} onClick={send} style={{ height: 56, justifyContent: "center", fontSize: 17, borderRadius: 12 }}>{noName ? "Informe o nome do cliente" : "Enviar para o preparo"}</CkBusyButton>
     </div>
   );
   const head = (title, sub, onBack, right) => (
@@ -1638,7 +1661,7 @@ function PdvOrderEntry({ d, tab, mobile, onClose }) {
 
   if (mobile) return (
     <PdvFull label={`Pedido · ${tab.label}`}>
-      {review ? <>{head("Conferir pedido", `${tab.label} · ${nItems}`, () => setReview(false))}{cartList}{foot}</> : (
+      {review ? <>{head("Conferir pedido", `${tab.label} · ${nItems}`, () => setReview(false))}{who}{cartList}{foot}</> : (
         <>
           {head("Novo pedido", tab.label, onClose)}
           <nav ref={chips} aria-label="Categorias" style={{ flex: "none", position: "relative", display: "flex", gap: 7, padding: "10px 14px", overflowX: "auto", scrollbarWidth: "none", borderBottom: "1px solid var(--line)" }}>
@@ -1676,6 +1699,7 @@ function PdvOrderEntry({ d, tab, mobile, onClose }) {
         {menu}
         <aside aria-label="Itens do pedido" style={{ flex: "none", width: "clamp(300px, 27vw, 380px)", display: "flex", flexDirection: "column", background: "var(--bg-1)", borderLeft: "1px solid var(--line)" }}>
           <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", padding: "18px 20px 12px" }}><PdvH2 style={{ fontSize: 18 }}>Pedido</PdvH2><span className="tnum" style={{ fontSize: 14, color: "var(--fg-3)" }}>{nItems}</span></div>
+          {who}
           {cartList}
           {foot}
         </aside>
@@ -2086,7 +2110,7 @@ function PdvKitchenLink() {
 // Caixa
 // =====================================================================
 // Conferência de um caixa fechado: contado contra esperado e tudo o que mexeu no dinheiro. Só administrador.
-function PdvCashReport({ r }) {
+function PdvCashReport({ r, onPrint }) {
   if (r === "error") return <span style={{ fontSize: 14, color: "var(--crit)" }}>Não foi possível carregar a conferência. Feche e abra este caixa de novo.</span>;
   if (!r) return <span style={{ fontSize: 14, color: "var(--fg-3)" }}>Carregando…</span>;
   const head = (t) => <b style={{ marginTop: 10, fontSize: 14, fontWeight: 700, color: "var(--fg-0)" }}>{t}</b>;
@@ -2112,6 +2136,7 @@ function PdvCashReport({ r }) {
       {list("Itens cancelados", r.cancelled)}
       {list("Itens transferidos", r.moved || [])}
       {list("Pagamentos estornados", r.voided)}
+      <CkBusyButton busyLabel="Carregando…" onClick={onPrint} style={{ height: 44, justifyContent: "center", marginTop: 10 }}><PdvIc d="print" size={16} /> Imprimir relatório</CkBusyButton>
     </>
   );
 }
@@ -2178,7 +2203,7 @@ function PdvCash({ d, mobile, onOpen }) {
               {s.summary?.ticket != null && <PdvLine label={`Ticket médio (${s.summary.people} ${s.summary.people === 1 ? "pessoa" : "pessoas"})`} value={_pdvBRL(s.summary.ticket)} />}
               <PdvLine label="Descontos" value={`− ${_pdvBRL(s.summary?.discount)}`} />
               <PdvLine label="Taxa de serviço" value={_pdvBRL(s.summary?.service)} />
-              <PdvCashReport r={reports[s.id]} />
+              <PdvCashReport r={reports[s.id]} onPrint={() => pdvPrintCash(d, s, reports[s.id])} />
             </div>
           </details>
         );
@@ -2254,7 +2279,7 @@ function PdvCash({ d, mobile, onOpen }) {
             </>)}
             {step(3, d.open.length === 0 && count != null, <>
               <span style={strong}>{d.isAdmin ? "Lance no Faturamento" : "Envie para conferência"}</span>
-              <span style={{ fontSize: 13.5, color: "var(--fg-3)" }}>{d.isAdmin ? "Vai por marca e forma de pagamento, sem a taxa de serviço. O resultado aparece em Caixas anteriores." : "O administrador confere o resultado."} Depois não dá para mudar nem reabrir.</span>
+              <span style={{ fontSize: 13.5, color: "var(--fg-3)" }}>{d.isAdmin ? "Vai por marca e forma de pagamento, sem a taxa de serviço. O resultado aparece em Caixas anteriores." : "O administrador confere o resultado."} O relatório sai na impressora. Depois não dá para mudar nem reabrir.</span>
               <button type="button" className="btn" data-variant="primary" disabled={d.open.length > 0 || count == null || wrong} onClick={() => setClosing(true)} style={{ height: 52, justifyContent: "center", fontSize: 15.5, borderRadius: 12 }}>Fechar caixa</button>
             </>)}
           </ol>
@@ -2271,7 +2296,13 @@ function PdvCash({ d, mobile, onOpen }) {
       )}
       {closing && (
         <PdvForm mobile={mobile} title="Fechar o caixa?" subtitle="Confira a contagem. Depois não dá para mudar nem reabrir." label={d.isAdmin ? "Fechar caixa e lançar no Faturamento" : "Fechar e enviar"} onClose={() => setClosing(false)}
-          onSubmit={async () => { const ok = await d.run("close_cash", { counted: count, counts: Object.fromEntries(others.map((m) => [m.slug, money(m)])) }, d.isAdmin ? "Caixa fechado e lançado no Faturamento" : "Caixa fechado e enviado para conferência"); if (ok) loadHistory(); return ok; }}>
+          onSubmit={async () => { const cashier = d.cash, ok = await d.run("close_cash", { counted: count, counts: Object.fromEntries(others.map((m) => [m.slug, money(m)])) }, d.isAdmin ? "Caixa fechado e lançado no Faturamento" : "Caixa fechado e enviado para conferência");
+            if (!ok) return ok;
+            loadHistory();
+            if (ok.report) pdvPrintCash(d, { ...cashier, closed_at: new Date().toISOString() }, ok.report);
+            else window.showToast?.("O caixa fechou, mas o relatório não saiu. O administrador imprime em Caixas anteriores.", { tone: "crit" });
+            return ok;
+          }}>
           <PdvLine label="Dinheiro contado" value={_pdvBRL(count)} strong />
           {others.map((m) => <PdvLine key={m.id} label={m.label} value={_pdvBRL(money(m))} strong />)}
           {d.isAdmin && <div style={{ fontSize: 13.5, color: "var(--fg-2)" }}>

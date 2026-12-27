@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvBillAsked, pdvBillsToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute, pdvBig, pdvWide, pdvHeld } from "./lib-pdv.js";
-import { pdvGuests, pdvChecksToPrint, pdvCheckKey } from "./lib-pdv.js";
+import { pdvGuests, pdvChecksToPrint, pdvCheckKey, pdvCashResult } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -229,4 +229,12 @@ test("por pessoa: pagamento abate de quem pagou (sem nome, do grupo sem nome), e
 
 test("por pessoa: sem nenhum nome não há divisão", () => {
   assert.deepEqual(pdvGuests(gTab({ service_pct: 10 }, [gOrder(null, 30), gOrder("  ", 5)])), []);
+});
+
+test("resultado do caixa: bate só se todas as formas baterem; sobra não esconde falta", () => {
+  const m = (expected, counted) => ({ label: "x", expected, counted });
+  const total = (l) => { const { rows, ...r } = pdvCashResult(l); return [rows.map((x) => x.off), r]; };
+  assert.deepEqual(total([m(380.76, 382), m(1642.22, 1394.6), m(700.24, 743.22), m(691.84, 890.47)]), [[1.24, -247.62, 42.98, 198.63], { ok: false, short: 247.62, over: 242.85, diff: -4.77 }]);
+  assert.deepEqual(total([m(100, 90), m(50, 60)]), [[-10, 10], { ok: false, short: 10, over: 10, diff: 0 }]);
+  assert.deepEqual(total([m(0.1 + 0.2, 0.3), m(10, null)]), [[0, null], { ok: true, short: 0, over: 0, diff: 0 }]);
 });

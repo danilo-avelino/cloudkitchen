@@ -238,13 +238,16 @@ async function neemoSync(tenant: string, force: boolean) {
 async function cashier(action: string, b: Body, tenant: string, actor: string, by: string) {
   switch (action) {
     case "open_cash":
-      return rpc("pdv_open_cash", { p_tenant: tenant, p_actor: actor, p_amount: num(b.amount) });
+      return rpc("pdv_open_cash", { p_tenant: tenant, p_actor: actor, p_amount: num(b.amount), p_name: text(b.name) });
     case "cash_move":
       return rpc("pdv_cash_move", { p_tenant: tenant, p_actor: actor, p_kind: b.kind === "supply" ? "supply" : "withdrawal", p_amount: num(b.amount), p_notes: text(b.notes) });
-    case "close_cash":
-      // Caixa cego: o resultado não volta para quem fechou (administrador vê em cash_report).
+    case "close_cash": {
+      // A contagem é cega; depois de fechado, volta só o relatório deste caixa, para imprimir.
+      const { data: open } = await admin.from("pdv_cash_sessions").select("id").eq("tenant_id", tenant).is("closed_at", null).maybeSingle();
       await rpc("pdv_close_cash", { p_tenant: tenant, p_actor: actor, p_counted: num(b.counted), p_counts: b.counts && typeof b.counts === "object" ? b.counts : null });
-      return { ok: true };
+      // O caixa já fechou: relatório com erro não pode virar erro de fechamento.
+      return { ok: true, report: open ? await rpc("pdv_cash_report", { p_tenant: tenant, p_session: open.id }).catch(() => null) : null };
+    }
     case "cash_report":
       await requireAdmin(tenant, actor);
       return rpc("pdv_cash_report", { p_tenant: tenant, p_session: uuid(b.session, "Caixa inválido") });
