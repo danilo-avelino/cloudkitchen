@@ -49,9 +49,23 @@
 
   function notice() {
     if (offline) return h("div", { class: "notice off", role: "status" }, "Sem conexão. Confira a internet do celular.");
-    if (state.tab && state.tab.bill_requested_at) return h("div", { class: "notice", role: "status" }, "Conta pedida. O garçom já está a caminho.");
+    if (state.tab && state.tab.bill_requested_at) return h("div", { class: "notice", role: "status" }, (state.tab.bill_split == null ? "Conta" : state.tab.bill_split ? "Conta separada" : "Conta junta") + " pedida. O garçom já está a caminho.");
     if (state.ordering && !state.cash_open) return h("div", { class: "notice" }, "Ainda não estamos recebendo pedidos pelo celular. Chame o garçom.");
     return null;
+  }
+
+  // Conta junta ou separada: ask(split) devolve uma promise; a janela fecha quando dá certo.
+  function billSheet(ask) {
+    var busy = false;
+    P.sheet("Pedir a conta", function (close) {
+      return [h("div", { class: "stack near" }, [[false, "Conta junta", "Uma conta só para a mesa"], [true, "Conta separada", "O valor de cada pessoa"]].map(function (o) {
+        return P.button(h("span", {}, o[1], h("small", { style: "display:block;font-weight:400" }, o[2])), "full", function () {
+          if (busy) return;
+          busy = true;
+          return ask(o[0], close).finally(function () { busy = false; });
+        });
+      }))];
+    });
   }
 
   function drawBar() {
@@ -69,9 +83,11 @@
       } else if (state.tab) buttons.push(h("button", { type: "button", class: "num", onclick: function () { go("tab"); } }, "Ver minha conta · " + P.brl(state.tab.total)));
     } else {
       buttons.push(h("button", { type: "button", onclick: function () { go("menu"); } }, "Ver cardápio"));
-      if (!state.tab.bill_requested_at && state.tab.subtotal > 0) buttons.push(P.button("Pedir a conta", "primary", function () {
-        return P.call("table.bill", { t: token }).then(function () { P.toast("Conta pedida. O garçom já vem."); return load(false); });
-      }));
+      if (!state.tab.bill_requested_at && state.tab.subtotal > 0) buttons.push(h("button", { type: "button", class: "primary", onclick: function () {
+        billSheet(function (split, close) {
+          return P.call("table.bill", { t: token, split: split }).then(function () { close(); P.toast((split ? "Conta separada" : "Conta junta") + " pedida. O garçom já vem."); return load(false); });
+        });
+      } }, "Pedir a conta"));
     }
     bar.replaceChildren(h("div", {}, buttons)); bar.hidden = !buttons.length;
   }

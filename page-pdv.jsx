@@ -10,7 +10,7 @@
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvBig, pdvWide, pdvHeld, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater, pdvBillAsked, pdvBillsToPrint, pdvNeemoMethod, pdvGuests, pdvGuestKey } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvBillMode, pdvToPrint, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvBig, pdvWide, pdvHeld, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater, pdvBillAsked, pdvBillsToPrint, pdvNeemoMethod, pdvGuests, pdvGuestKey } from "./lib-pdv.js";
 import { PDV_CANCEL_REASONS } from "./lib-pdv-sales.js";
 import { PDV_LOGOS } from "./lib-pdv-logos.js";
 
@@ -444,25 +444,26 @@ function pdvPrintNeemo(n) {
     <hr><div class="c">Não é documento fiscal</div>`);
 }
 
-function pdvPrintBill(d, tab) {
-  const lines = tab.orders.flatMap((o) => o.items).filter((i) => !i.cancelled_at);
+// split: true = separada, um papel por pessoa (cada impressão termina com o corte); senão, junta em um papel só.
+async function pdvPrintBill(d, tab, split = tab.bill_split) {
   const row = (a, v, cls = "") => `<div class="r ${cls}"><span>${_pdvEsc(a)}</span><span>${_pdvBRL(v)}</span></div>`;
-  const items = (list) => list.map((i) => row(`${i.qty}x ${i.name}`, i.line_total) + _pdvOptHtml(i)).join("");
-  const extras = (sub, discount, service) => `${row("Consumo", sub)}${discount ? row("Desconto", -discount) : ""}${service ? row(`Taxa de serviço (${Number(tab.service_pct)}%)`, service) : ""}`;
-  // Com nomes: cada pessoa vê o consumo, a taxa e o total dela; no fim só o total da mesa.
-  const share = (g) => { const off = tab.service ? Math.round((tab.discount * 100 * g.subtotal) / tab.subtotal) / 100 : g.subtotal - g.total; return extras(g.subtotal, off, tab.service ? g.total - g.subtotal + off : 0); };
-  const guests = pdvGuests(tab);
-  const body = guests.length ? guests.map((g) => `<div class="b">${_pdvEsc(g.name || "Sem nome")}</div>${items(tab.orders.filter((o) => pdvGuestKey(o.guest) === g.key).flatMap((o) => o.items).filter((i) => !i.cancelled_at))}${share(g)}${row(`Total · ${g.name || "Sem nome"}`, g.total, "b big")}<hr>`).join("")
-    : `${items(lines)}<hr>`;
-  return pdvPrint(`<h1>${_pdvEsc(d.settings.title)}</h1><div class="c">Conferência da conta · ${_pdvEsc(tab.label)}</div><div class="c">${_pdvDateTime(new Date())}</div><hr>
-    ${body}
-    ${guests.length ? "" : extras(tab.subtotal, tab.discount, tab.service)}
-    ${row(guests.length ? "TOTAL DA MESA" : "TOTAL", tab.total, "b big")}${tab.paid ? row("Já pago", tab.paid) + row("Falta pagar", tab.due, "b") : ""}
+  const paper = ({ who, note, orders, sub, discount, service, total, paid, due }) => pdvPrint(`<h1>${_pdvEsc(d.settings.title)}</h1><div class="c">Conferência da conta · ${_pdvEsc(tab.label)}</div>
+    ${split == null ? "" : `<div class="c">${pdvBillMode(split)}${note ? ` · ${note}` : ""}</div>`}<div class="c">${_pdvDateTime(new Date())}</div>${who ? `<h1>${_pdvEsc(who)}</h1>` : ""}<hr>
+    ${orders.flatMap((o) => o.items).filter((i) => !i.cancelled_at).map((i) => row(`${i.qty}x ${i.name}`, i.line_total) + _pdvOptHtml(i)).join("")}<hr>
+    ${row("Consumo", sub)}${discount ? row("Desconto", -discount) : ""}${service ? row(`Taxa de serviço (${Number(tab.service_pct)}%)`, service) : ""}
+    ${row("TOTAL", total, "b big")}${paid ? row("Já pago", paid) + row("Falta pagar", due, "b") : ""}
     <hr><div class="c">Não é documento fiscal</div>`);
+  const guests = split ? pdvGuests(tab) : [];
+  if (!guests.length) return paper({ note: split && "pedidos sem nome", orders: tab.orders, sub: tab.subtotal, discount: tab.discount, service: tab.service, total: tab.total, paid: tab.paid, due: tab.due });
+  for (const [n, g] of guests.entries()) {
+    const discount = tab.service ? Math.round((tab.discount * 100 * g.subtotal) / tab.subtotal) / 100 : g.subtotal - g.total;
+    await paper({ who: g.name || "Sem nome", note: `${n + 1} de ${guests.length}`, orders: tab.orders.filter((o) => pdvGuestKey(o.guest) === g.key),
+      sub: g.subtotal, discount, service: tab.service ? g.total - g.subtotal + discount : 0, total: g.total, paid: g.paid, due: g.due });
+  }
 }
 
-// O cliente pediu a conta pelo QR code: aviso para a equipe, sem valores.
-const pdvPrintBillCall = (tab) => pdvPrint(`<h1>${_pdvEsc(tab.label)} pediu a conta</h1><div class="c">${_pdvDateTime(tab.bill_requested_at)}</div>`);
+// O cliente pediu a conta pelo QR code: aviso para a equipe, sem valores, com a conta junta ou separada.
+const pdvPrintBillCall = (tab) => pdvPrint(`<h1>${_pdvEsc(tab.label)} pediu a conta</h1>${tab.bill_split == null ? "" : `<h1>${pdvBillMode(tab.bill_split).toUpperCase()}</h1>`}<div class="c">${_pdvDateTime(tab.bill_requested_at)}</div>`);
 
 // inverted: código branco sobre fundo preto.
 function pdvQrSvg(text, inverted) {
@@ -1010,7 +1011,7 @@ function PdvNeemoTab({ d, tab, mobile, onClose }) {
 // Conta aberta (ou fechada, só para consulta): pedidos, ajustes e pagamento.
 function PdvTab({ d, tab, mobile, startPay, onClose }) {
   const [paying, setPaying] = useState(!!startPay); // { who } = já com a pessoa escolhida
-  const [dialog, setDialog] = useState(null); // order | bill | move | {remove: item}
+  const [dialog, setDialog] = useState(null); // order | bill | askBill | print | move | {remove: item}
   const [reason, setReason] = useState("");
   const [guests, setGuests] = useState(null);
   const isOpen = tab.status === "open";
@@ -1030,10 +1031,7 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
   const act = (icon, label, onClick) => (
     <button key={label} type="button" className="btn" onClick={onClick} style={{ flexDirection: "column", justifyContent: "center", gap: 5, height: 60, padding: "0 4px", borderRadius: 12, fontSize: 12.5, color: "var(--fg-2)" }}><PdvIc d={icon} />{label}</button>
   );
-  const askBill = isOpen && tab.subtotal > 0 && !pdvBillAsked(tab) && (
-    <CkBusyButton key="ask" style={{ flexDirection: "column", justifyContent: "center", gap: 5, height: 60, padding: "0 4px", borderRadius: 12, fontSize: 12.5, color: "var(--fg-2)" }}
-      onClick={() => d.run("request_bill", { tab: tab.id }, "A conta vai sair na impressora do caixa")}><PdvIc d="bill" />Pedir a conta</CkBusyButton>);
-  const actions = [askBill, act("print", "Imprimir", () => pdvPrintBill(d, tab)), isOpen && act("move", "Mudar mesa", () => setDialog("move")), isOpen && d.isAdmin && act("pct", "Taxa e desconto", () => setDialog("bill"))].filter(Boolean);
+  const actions = [isOpen && tab.subtotal > 0 && !pdvBillAsked(tab) && act("bill", "Pedir a conta", () => setDialog("askBill")), act("print", "Imprimir", () => setDialog("print")), isOpen && act("move", "Mudar mesa", () => setDialog("move")), isOpen && d.isAdmin && act("pct", "Taxa e desconto", () => setDialog("bill"))].filter(Boolean);
   const big = { height: 54, justifyContent: "center", fontSize: 16, fontWeight: 600, borderRadius: 12 };
   const priorityBtn = isOpen && cooking.length > 0 && (
     <CkBusyButton style={{ width: "100%", height: 48, justifyContent: "center", borderRadius: 12, fontSize: 15, fontWeight: 600, ...(urgent ? { color: "var(--fg-2)" } : { borderColor: "var(--attn)", color: "var(--attn)" }) }}
@@ -1084,7 +1082,7 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
           <CkBusyButton style={{ height: 44 }} onClick={() => _pdvCopy(tab.online.phone, "Telefone copiado")}>Copiar telefone</CkBusyButton>
         </div>
       )}
-      {isOpen && tab.bill_requested_at && <div className="tnum" style={{ padding: "12px 14px", borderRadius: 12, background: "var(--attn)", color: "var(--attn-fg)", fontSize: 14, fontWeight: 600 }}>Conta pedida às {_pdvTime(tab.bill_requested_at)}</div>}
+      {isOpen && tab.bill_requested_at && <div className="tnum" style={{ padding: "12px 14px", borderRadius: 12, background: "var(--attn)", color: "var(--attn-fg)", fontSize: 14, fontWeight: 600 }}>Conta pedida às {_pdvTime(tab.bill_requested_at)}{tab.bill_split != null && ` · ${pdvBillMode(tab.bill_split)}`}</div>}
       {!mobile && orderBtn}
       {priorityBtn}
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${actions.length}, minmax(0, 1fr))`, gap: 8 }}>{actions}</div>
@@ -1142,6 +1140,9 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
           <PdvPeople tab={tab} value={guests} onChange={setGuests} />
         </PdvForm>
       )}
+      {dialog === "askBill" && <PdvBillMode mobile={mobile} title={`Pedir a conta · ${tab.label}`} tab={tab} onClose={close}
+        onPick={(split) => d.run("request_bill", { tab: tab.id, split }, `${pdvBillMode(split)}: vai sair na impressora do caixa`)} />}
+      {dialog === "print" && <PdvBillMode mobile={mobile} title={`Imprimir a conta · ${tab.label}`} tab={tab} onClose={close} onPick={(split) => { pdvPrintBill(d, tab, split); return true; }} />}
       {dialog === "bill" && <PdvBillEdit d={d} tab={tab} mobile={mobile} onClose={close} />}
       {dialog === "move" && (
         <PdvDialog mobile={mobile} title={`Mudar ${tab.label} de lugar`} subtitle="Escolha uma mesa livre. Pedidos e pagamentos vão junto." onClose={close}>
@@ -1214,6 +1215,29 @@ function PdvRemoveItem({ d, tab, item, mobile, last, onClose, onEmptied }) {
       )}
       {(move || why === "") && <FormRow label={move ? "Motivo (obrigatório)" : "Qual motivo?"}><input key={String(move)} className="input" autoFocus maxLength={200} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={move ? "Ex.: cliente mudou de mesa" : "Ex.: veio errado da cozinha"} style={{ height: 44 }} /></FormRow>}
     </PdvForm>
+  );
+}
+
+// Conta junta ou separada. onPick(split) devolve algo verdadeiro quando deu certo, e a janela fecha.
+function PdvBillMode({ mobile, title, tab, onPick, onClose }) {
+  const lock = useRef(false); // tocar nas duas opções não pede duas contas
+  const pick = async (split) => {
+    if (lock.current) return;
+    lock.current = true;
+    try { if (await onPick(split)) onClose(); } finally { lock.current = false; }
+  };
+  const noNames = !pdvGuests(tab).length;
+  return (
+    <PdvDialog mobile={mobile} title={title} subtitle={tab.bill_split == null ? undefined : `Já pedida: ${pdvBillMode(tab.bill_split).toLowerCase()}`} width={440} onClose={onClose}>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+        {[[false, "Conta junta", "Uma conta só para a mesa"], [true, "Conta separada", "Um papel para cada pessoa"]].map(([split, label, hint]) => (
+          <CkBusyButton key={label} style={{ flexDirection: "column", justifyContent: "center", gap: 4, height: 92, padding: "0 8px", borderRadius: 12, whiteSpace: "normal", textAlign: "center" }} onClick={() => pick(split)}>
+            <b style={{ fontSize: 16, fontWeight: 600 }}>{label}</b><span style={{ fontSize: 13, fontWeight: 400, color: "var(--fg-3)" }}>{hint}</span>
+          </CkBusyButton>
+        ))}
+      </div>
+      {noNames && <div style={{ marginTop: 12, fontSize: 13, color: "var(--fg-2)" }}>Os pedidos desta mesa estão sem nome. A conta separada sai em um papel só, e a divisão é feita no caixa.</div>}
+    </PdvDialog>
   );
 }
 

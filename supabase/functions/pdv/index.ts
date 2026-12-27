@@ -2,7 +2,7 @@
 //
 // POST { action, ... }   (verify_jwt = false: a autenticação é feita aqui)
 //   Cliente (public/mesa.html) — t = código do QR da mesa:
-//     table.state { t, menu? } · table.order { t, key, items, guest? } · table.call { t } · table.bill { t }
+//     table.state { t, menu? } · table.order { t, key, items, guest? } · table.call { t } · table.bill { t, split? }
 //   Cardápio digital (public/cardapio.html) — u = nome do link; tabs = pedidos feitos neste celular:
 //     online.state { u, menu?, tabs? } · online.join { u, name, phone } · online.order { u, key, name, phone, kind, items }
 //   Garçom (public/garcom.html) — link da unidade + PIN; depois `session`:
@@ -10,6 +10,7 @@
 //     waiter.state { session, menu? } · waiter.<ação de atendimento>
 //   Caixa (JWT do usuário com o módulo 'pdv' na unidade `tenant`):
 //     staff.<ação de atendimento> e staff.<ação de caixa>
+//   split = conta separada por pessoa (true) ou junta (false): em table.bill, waiter.request_bill e staff.request_bill.
 //   guest (opcional) = nome da pessoa da mesa: em waiter.order, staff.order (quem pediu) e staff.pay (por quem se pagou).
 //
 // As regras ficam no banco (funções pdv_*, só service_role). Erro P0001 = mensagem para o usuário.
@@ -40,6 +41,7 @@ function uuid(v: unknown, what: string) {
   return String(v);
 }
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 1e9 ? v : null);
+const bool = (v: unknown) => (typeof v === "boolean" ? v : null);
 const text = (v: unknown) => (v == null ? null : String(v).slice(0, 200));
 
 function items(v: unknown) {
@@ -139,7 +141,7 @@ function service(action: string, b: Body, tenant: string, by: string, origin: "w
     case "status":
       return orderStatus(tenant, uuid(b.order, "Pedido inválido"), text(b.status), b.method ? uuid(b.method, "Forma de pagamento inválida") : null);
     case "request_bill":
-      return rpc("pdv_request_bill", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida") });
+      return rpc("pdv_request_bill", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_split: bool(b.split) });
     case "clear_call":
       return rpc("pdv_clear_call", { p_tenant: tenant, p_table: uuid(b.table, "Mesa inválida") });
     case "move_tab":
@@ -306,7 +308,7 @@ async function tableAction(action: string, b: Body) {
     }
     case "order": return rpc("pdv_table_order", { p_token: t, p_key: uuid(b.key, "Pedido inválido"), p_items: items(b.items), p_guest: text(b.guest) });
     case "call":  return rpc("pdv_table_call", { p_token: t });
-    case "bill":  return rpc("pdv_table_bill", { p_token: t });
+    case "bill":  return rpc("pdv_table_bill", { p_token: t, p_split: bool(b.split) });
   }
 }
 

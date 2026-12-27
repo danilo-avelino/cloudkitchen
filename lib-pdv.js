@@ -158,6 +158,9 @@ export function pdvToPrint(orders, printed) {
 // A equipe já pediu a conta (caixa ou garçom)? Se só o cliente pediu, ou se entrou pedido novo depois, não.
 export const pdvBillAsked = (t) => !!t.bill_requested_at && !!t.bill_staff_at && t.bill_staff_at >= t.bill_requested_at;
 
+// Conta junta ou separada por pessoa. null = pedida por uma tela antiga, que não perguntava.
+export const pdvBillMode = (split) => (split == null ? null : split ? "Conta separada" : "Conta junta");
+
 // Papéis de conta pedida que ainda vão sair: "bill" = a conta com os valores; "call" = aviso de que o cliente pediu.
 export function pdvBillsToPrint(tabs, printed) {
   return tabs.filter((t) => t.status === "open" && t.bill_requested_at).map((t) => {

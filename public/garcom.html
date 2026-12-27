@@ -175,6 +175,20 @@
     });
   }
 
+  // Conta junta ou separada: ask(split) devolve uma promise; a janela fecha quando dá certo.
+  function billSheet(ask) {
+    var busy = false;
+    P.sheet("Pedir a conta", function (close) {
+      return [h("div", { class: "stack near" }, [[false, "Conta junta", "Uma conta só para a mesa"], [true, "Conta separada", "Um papel para cada pessoa"]].map(function (o) {
+        return P.button(h("span", {}, o[1], h("small", { style: "display:block;font-weight:400" }, o[2])), "full", function () {
+          if (busy) return;
+          busy = true;
+          return ask(o[0], close).finally(function () { busy = false; });
+        });
+      }))];
+    });
+  }
+
   function tabView() {
     var tab = state.tabs.find(function (t) { return t.id === view.id; });
     if (!tab) { P.toast("Esta conta foi fechada no caixa."); return go({ name: "tables" }); }
@@ -183,11 +197,13 @@
       head(tab.label, "Aberta há " + ago(tab.opened_at), function () { go({ name: "tables" }); }),
       offline && h("div", { class: "notice off", role: "status" }, "Sem conexão. Confira a internet do celular."),
       table && table.call_at && h("div", { class: "notice" }, "A mesa está chamando.", P.button("Já atendi", "small", function () { return after(act("clear_call", { table: table.id })); })),
-      tab.bill_requested_at && h("div", { class: "notice" }, "Conta pedida às " + P.time(tab.bill_requested_at) + ". O pagamento é no caixa."),
+      tab.bill_requested_at && h("div", { class: "notice" }, "Conta pedida às " + P.time(tab.bill_requested_at) + (tab.bill_split == null ? "" : tab.bill_split ? " · Conta separada" : " · Conta junta") + ". O pagamento é no caixa."),
       h("div", { class: "stack", style: "padding-top:14px" },
         P.totals(tab, h("div", { class: "row acts" },
           h("button", { type: "button", class: "small", style: "flex:1", onclick: function () { moveSheet(tab); } }, P.icon("move"), "Mudar mesa"),
-          !(tab.bill_requested_at && tab.bill_staff_at >= tab.bill_requested_at) && tab.subtotal > 0 && (function () { var b = P.button("Pedir a conta", "small", function () { return after(act("request_bill", { tab: tab.id })).then(function () { P.toast("A conta vai sair na impressora do caixa"); }); }); b.style.flex = "1"; return b; })())),
+          !(tab.bill_requested_at && tab.bill_staff_at >= tab.bill_requested_at) && tab.subtotal > 0 && h("button", { type: "button", class: "small", style: "flex:1", onclick: function () {
+            billSheet(function (split, close) { return after(act("request_bill", { tab: tab.id, split: split })).then(function () { close(); P.toast((split ? "Conta separada" : "Conta junta") + ": vai sair na impressora do caixa"); }); });
+          } }, "Pedir a conta"))),
         P.byGuest(tab),
         tab.orders.map(function (o) {
           return P.orderCard(o, o.status === "ready" ? P.button("Marcar entregue", "full", function () { return after(act("status", { order: o.id, status: "delivered" })); }) : null);
