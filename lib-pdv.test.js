@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvBillAsked, pdvBillsToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute, pdvBig, pdvWide, pdvHeld } from "./lib-pdv.js";
-import { pdvGuests, pdvChecksToPrint, pdvCheckKey, pdvCashResult } from "./lib-pdv.js";
+import { pdvCallsToPrint, pdvCallKey, pdvGuests, pdvChecksToPrint, pdvCheckKey, pdvCashResult } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
   const lines = [{ line_total: 33.33 }, { line_total: 47.9 }, { line_total: 19.98 }, { line_total: 500, cancelled_at: "x" }];
@@ -68,6 +68,15 @@ test("conta pedida: equipe imprime a conta, cliente imprime só o aviso, cada um
   assert.deepEqual(pdvBillsToPrint(list, new Set()).map((b) => b.key), [`call:b:${T1}`, `bill:c:${T1}`, `bill:d:${T2}`, `call:e:${T2}`]);
   assert.deepEqual(pdvBillsToPrint(list, new Set([`call:b:${T1}`, `bill:c:${T1}`, `call:d:${T1}`])).map((b) => b.tab.id), ["d", "e"]);
   assert.deepEqual(list.map(pdvBillAsked), [false, false, true, true, false, false, true]);
+});
+
+test("chamou o garçom: um aviso por chamado, o mais antigo primeiro", () => {
+  const T1 = "2026-12-27T18:00:00+00:00", T2 = "2026-12-27T18:05:00+00:00";
+  const list = [{ id: "a", call_at: T2 }, { id: "b", call_at: null }, { id: "c", call_at: T1 }];
+  assert.deepEqual(pdvCallsToPrint(list, new Set()).map((t) => t.id), ["c", "a"]);
+  assert.deepEqual(pdvCallsToPrint(list, new Set([pdvCallKey(list[2])])).map((t) => t.id), ["a"]);
+  // atendida e chamou de novo
+  assert.deepEqual(pdvCallsToPrint([{ id: "c", call_at: T2 }], new Set([pdvCallKey(list[2])])).map((t) => t.id), ["c"]);
 });
 
 test("destino da categoria", () => {

@@ -177,6 +177,12 @@ export function pdvBillsToPrint(tabs, printed) {
   }).filter((b) => !printed.has(b.key));
 }
 
+// Mesas chamando o garçom cujo aviso ainda vai sair. A hora entra na chave: chamar de novo depois de atendido imprime outra vez.
+export const pdvCallKey = (t) => `${t.id}|${t.call_at}`;
+export function pdvCallsToPrint(tables, printed) {
+  return tables.filter((t) => t.call_at && !printed.has(pdvCallKey(t))).sort((a, b) => a.call_at.localeCompare(b.call_at));
+}
+
 // Resultado do caixa fechado: informado menos sistema em cada forma. ok só se todas baterem (uma sobra não esconde uma falta).
 // off null = fechado antes de existir a contagem dessa forma: não entra na conta.
 export function pdvCashResult(methods) {

@@ -10,7 +10,7 @@
 // Regras no banco; operação só pela edge fn `pdv`. Compartilhado com page-mobile-pdv.jsx via window.
 
 import qrcode from "qrcode-generator";
-import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvBillMode, pdvCashResult, pdvToPrint, pdvChecksToPrint, pdvCheckKey, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvBig, pdvWide, pdvHeld, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater, pdvBillAsked, pdvBillsToPrint, pdvNeemoMethod, pdvGuests, pdvGuestKey } from "./lib-pdv.js";
+import { pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvBillMode, pdvCashResult, pdvToPrint, pdvChecksToPrint, pdvCheckKey, pdvCallsToPrint, pdvCallKey, pdvCategories, pdvPickQty, pdvGroupQty, pdvMissing, pdvPicksKey, pdvPick, pdvPicked, pdvUnitPrice, pdvOptionLines, pdvFrom, pdvSoldOut, pdvParseOptions, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvMaking, pdvBig, pdvWide, pdvHeld, pdvPlaces, pdvTimes, pdvRoute, pdvPrintLater, pdvBillAsked, pdvBillsToPrint, pdvNeemoMethod, pdvGuests, pdvGuestKey } from "./lib-pdv.js";
 import { PDV_CANCEL_REASONS } from "./lib-pdv-sales.js";
 import { PDV_LOGOS } from "./lib-pdv-logos.js";
 
@@ -193,7 +193,7 @@ function usePdvData() {
 
   const times = useMemo(() => ({ today: pdvTimes(live.orders), all: pdvTimes(past ? [...past, ...live.orders] : []) }), [live, past]);
 
-  usePdvAutoPrint(tid, live, view.tabs, cat?.settings);
+  usePdvAutoPrint(tid, live, view.tabs, view.tables, cat?.settings);
   usePdvPrinters(tid, cat?.settings);
   useEffect(() => {
     if (!PDV_AUTO_PRINT || loading) return;
@@ -306,29 +306,40 @@ function usePdvPrinters(tid, settings) {
   }, [tid, ready]);
 }
 
-function usePdvAutoPrint(tid, live, tabs, settings) {
+function usePdvAutoPrint(tid, live, tabs, tables, settings) {
   const busy = useRef(false);
   const latest = useRef(null);
-  latest.current = { orders: live.orders, tabs }; // tabs já com os pedidos e os totais
+  latest.current = { orders: live.orders, tabs, tables }; // tabs já com os pedidos e os totais
   useEffect(() => {
     if (!PDV_AUTO_PRINT || !tid || !settings || live.loading || busy.current) return;
-    const key = `sk_pdv_printed_${tid}`, billKey = `sk_pdv_bills_${tid}`, checkKey = `sk_pdv_checks_${tid}`;
+    const key = `sk_pdv_printed_${tid}`, billKey = `sk_pdv_bills_${tid}`, checkKey = `sk_pdv_checks_${tid}`, callKey = `sk_pdv_calls_${tid}`;
     const write = (ids) => localStorage.setItem(key, JSON.stringify(ids));
     const writeBills = (keys) => localStorage.setItem(billKey, JSON.stringify(keys));
     const writeChecks = (keys) => localStorage.setItem(checkKey, JSON.stringify(keys));
+    const writeCalls = (keys) => localStorage.setItem(callKey, JSON.stringify(keys));
     const saved = localStorage.getItem(key);
+    // Primeira vez: a mesa que já estava chamando não ganha aviso.
+    if (!localStorage.getItem(callKey)) writeCalls(pdvCallsToPrint(tables, new Set()).map(pdvCallKey));
     // Primeira vez: o pedido que já estava pronto não ganha via de conferência.
     if (!localStorage.getItem(checkKey)) writeChecks(pdvChecksToPrint(live.orders, new Set()).map(pdvCheckKey));
     // Primeira vez: a conta que já estava pedida não sai de novo.
     if (!localStorage.getItem(billKey)) writeBills(pdvBillsToPrint(tabs, new Set()).map((b) => b.key));
     // Primeira vez: o que já estava na cozinha não sai de novo.
     if (!saved) { write(live.orders.filter((o) => !pdvPrintLater(o)).map((o) => o.id)); return; }
-    const printed = new Set(JSON.parse(saved)), bills = new Set(JSON.parse(localStorage.getItem(billKey))), checks = new Set(JSON.parse(localStorage.getItem(checkKey)));
+    const printed = new Set(JSON.parse(saved)), bills = new Set(JSON.parse(localStorage.getItem(billKey))), checks = new Set(JSON.parse(localStorage.getItem(checkKey))), calls = new Set(JSON.parse(localStorage.getItem(callKey)));
     busy.current = true;
     _pdvPrintingNow = true;
     (async () => {
       try {
-        for (let o, c, b; (o = pdvToPrint(latest.current.orders, printed)[0]) || (c = pdvChecksToPrint(latest.current.orders, checks)[0]) || (b = pdvBillsToPrint(latest.current.tabs, bills)[0]);) {
+        for (let o, c, k, b; (o = pdvToPrint(latest.current.orders, printed)[0]) || (c = pdvChecksToPrint(latest.current.orders, checks)[0]) || (k = pdvCallsToPrint(latest.current.tables, calls)[0]) || (b = pdvBillsToPrint(latest.current.tabs, bills)[0]);) {
+          if (!o && !c && k) {
+            calls.add(pdvCallKey(k));
+            const keys = new Set(latest.current.tables.map(pdvCallKey));
+            writeCalls([...calls].filter((x) => keys.has(x)));
+            document.title = `${PDV_PRINTING}-CUPOM`;
+            await pdvPrintWaiterCall(k);
+            continue;
+          }
           if (!o && !c) {
             bills.add(b.key);
             const open = new Set(latest.current.tabs.map((t) => t.id));
@@ -478,6 +489,9 @@ async function pdvPrintBill(d, tab, split = tab.bill_split) {
       sub: g.subtotal, discount, service: tab.service ? g.total - g.subtotal + discount : 0, total: g.total, paid: g.paid, due: g.due });
   }
 }
+
+// O cliente chamou o garçom pelo QR code: aviso para a equipe.
+const pdvPrintWaiterCall = (table) => pdvPrint(`<h1>${_pdvEsc(table.label)} chamou o garçom</h1><div class="c">${_pdvDateTime(table.call_at)}</div>`);
 
 // O cliente pediu a conta pelo QR code: aviso para a equipe, sem valores, com a conta junta ou separada.
 const pdvPrintBillCall = (tab) => pdvPrint(`<h1>${_pdvEsc(tab.label)} pediu a conta</h1>${tab.bill_split == null ? "" : `<h1>${pdvBillMode(tab.bill_split).toUpperCase()}</h1>`}<div class="c">${_pdvDateTime(tab.bill_requested_at)}</div>`);
