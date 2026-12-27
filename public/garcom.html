@@ -219,9 +219,10 @@
       var n = cart.count();
       setBar(n ? [P.cartButton(cart, menu, function () {
         var tab = view.id, open = state.tabs.find(function (t) { return t.id === tab; });
+        var named = !!(open && open.table_id); // mesa: o nome separa a conta. Comanda avulsa já é de uma pessoa.
         P.reviewOrder(menu, cart, null, function (c, way, guest) {
           return act("order", { tab: tab, key: c.key, items: c.items(), guest: guest || undefined }).catch(function (e) { if (e.status === 409) load(true).catch(function () {}); throw e; });
-        }, function () { load(false).catch(function () {}).then(back); }, { guest: { label: "Nome do cliente (opcional)", names: P.guestNames(open ? open.orders : []) } });
+        }, function () { load(false).catch(function () {}).then(back); }, { guest: { label: named ? "Nome do cliente" : "Nome do cliente (opcional)", names: P.guestNames(open ? open.orders : []), required: named, missing: "Informe o nome do cliente.", top: true } });
       })] : []);
     }
     cart.onchange = draw;

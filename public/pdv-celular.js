@@ -354,7 +354,7 @@
   }
 
   // Revisão do pedido com observações. send(cart, way, guest) devolve promise com { number }.
-  // guest { label, value, required, names } = campo do nome no fim; names viram botões de um toque.
+  // guest { label, value, required, names, missing, top } = campo do nome no fim (top: antes dos itens); names viram botões de um toque.
   // opts (cardapio.html): title, ways [{ id, name, hint, off }] = como receber, obrigatório; send = texto do botão.
   function reviewOrder(menu, cart, note, send, done, opts) {
     opts = opts || {};
@@ -363,9 +363,12 @@
       var body = h("div"), foot = h("div", { class: "foot stack near" }), g = opts.guest, name = null, who = "";
       // Fora de draw(): digitar não perde o foco quando o pedido é redesenhado.
       if (g) {
-        name = h("input", { maxlength: 40, autocomplete: "given-name", value: g.value || "" });
+        var picks = (g.names || []).map(function (n) { return button(n, "small", function () { name.value = n; mark(); }); });
+        var mark = function () { picks.forEach(function (b, n) { b.setAttribute("aria-pressed", String(sameName(name.value) === sameName(g.names[n]))); }); };
+        name = h("input", { maxlength: 40, autocomplete: "given-name", value: g.value || "", oninput: mark });
         who = h("section", { class: "group stack near" }, h("label", {}, h("span", {}, g.label), name),
-          g.names && g.names.length ? h("div", { class: "names" }, g.names.map(function (n) { return button(n, "small", function () { name.value = n; }); })) : null);
+          picks.length ? h("div", { class: "names" }, picks) : null);
+        mark();
       }
       function waysView() {
         return h("section", { class: "group", role: "radiogroup", "aria-label": opts.title }, h("h2", { style: "padding-bottom:10px" }, opts.title), opts.ways.map(function (w) {
@@ -386,12 +389,12 @@
         foot.replaceChildren(h("div", { class: "sum" }, h("div", { class: "row num big" }, h("span", {}, "Total do pedido"), h("span", {}, brl(cart.total(menu))))), note ? h("p", { class: "muted" }, note) : "",
           opts.ways && !way ? h("button", { type: "button", class: "primary full", disabled: true }, "Escolha como receber") : button(opts.send || "Enviar pedido", "primary full", function () {
             var guest = name ? name.value.trim() : undefined;
-            if (g && g.required && !guest) { name.focus(); toast("Digite seu nome para enviar."); return; }
+            if (g && g.required && !guest) { name.focus(); toast(g.missing || "Digite seu nome para enviar."); return; }
             return send(cart, way, guest).then(function (out) { cart.clear(); close(); toast("Pedido nº " + out.number + " enviado"); done(); });
           }));
       }
       draw();
-      return [body, who, foot];
+      return g && g.top ? [who, body, foot] : [body, who, foot];
     });
   }
 

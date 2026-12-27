@@ -126,6 +126,7 @@ dialog.photo > .close { position: absolute; top: 12px; right: 12px; width: 46px;
 .guest { overflow-wrap: anywhere; margin-top: 4px; }
 .names { display: flex; flex-wrap: wrap; gap: 8px; }
 .names button { max-width: 100%; overflow-wrap: anywhere; }
+.names button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: #fff; }
 .guests .row { padding: 8px 10px; margin: 0 -10px; border-radius: 10px; }
 .guests .row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .guests .row > span:last-child { flex: none; font-weight: 600; }
