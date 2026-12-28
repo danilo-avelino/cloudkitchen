@@ -406,12 +406,19 @@ function pdvPrint(body) {
   // Mesma medida e fonte do romaneio de Requisições (.print-area em styles.css).
   // Altura mínima e traço no fim: a térmica corta o branco e o cupom curto saía minúsculo.
   const receipt = `@page{size:80mm auto;margin:0}body{width:80mm;min-height:50mm;padding:3mm 4mm;border-bottom:1px dashed #000;font:bold 11pt/1.32 "Courier New",Courier,monospace}h1{font-size:18px;text-align:center;margin:0 0 4px}
-    .c{text-align:center}.r{display:flex;justify-content:space-between;gap:8px}.b{font-weight:700}.big{font-size:17px}hr{border:0;border-top:1px dashed #000;margin:6px 0}.n{padding-left:12px;font-weight:700}`;
+    .c{text-align:center}.r{display:flex;justify-content:space-between;gap:8px}.b{font-weight:700}.big{font-size:17px}hr{border:0;border-top:1px dashed #000;margin:6px 0}.n{padding-left:12px;font-weight:700}
+    .one{font:bold 12px/1.2 Arial,Helvetica,sans-serif;white-space:nowrap}`;
   const frame = document.createElement("iframe");
   frame.setAttribute("aria-hidden", "true");
   frame.style.cssText = "position:fixed;left:-10000px;top:0;width:210mm;height:297mm;border:0;";
   const printed = new Promise((resolve) => { frame.onload = () => {
     const w = frame.contentWindow;
+    // Uma linha só: a letra diminui até caber. Texto que não cabe nem na menor volta ao tamanho normal e quebra a linha, para nada sumir.
+    for (const el of w.document.querySelectorAll(".one")) {
+      let px = 12;
+      while (el.scrollWidth > el.clientWidth && px > 9) el.style.fontSize = `${px -= 0.5}px`;
+      if (el.scrollWidth > el.clientWidth) el.style.cssText = "white-space:normal";
+    }
     const done = () => setTimeout(() => { frame.remove(); resolve(); }, 500);
     w.addEventListener("afterprint", done, { once: true });
     setTimeout(done, 60000); // sem afterprint o iframe ficaria na página
@@ -425,10 +432,10 @@ function pdvPrint(body) {
 
 const _pdvOptHtml = (i) => pdvOptionLines(i.options).map((t) => `<div class="n">${_pdvEsc(t)}</div>`).join("");
 
-// check = via de conferência: sai quando a cozinha marca pronto, com um quadradinho por item para o garçom conferir.
+// check = via de conferência: sai quando a cozinha marca pronto, para o garçom conferir.
 const _pdvTicketInfo = (o) => `Pedido nº ${o.number} · ${o.sector} · ${o.check ? `Pronto ${_pdvTime(o.ready_at)}` : _pdvTime(o.created_at)}`;
 const _pdvTicketBy = (o) => (o.origin === "qr" && o.guest ? null : o.check && !o.guest ? `Sem nome · lançado por ${o.by_name || PDV_ORIGIN[o.origin]}` : o.by_name || PDV_ORIGIN[o.origin]);
-const _pdvTicketItem = (o, i) => `${o.check ? "[ ] " : ""}${i.qty}x ${i.name}`;
+const _pdvTicketItem = (i) => `${i.qty}x ${i.name}`;
 
 // O mesmo cupom em linhas, para o programa do Windows. s: 0 normal, 1 item, 2 título; c: no centro; n: recuado; hr: traço.
 function pdvOrderLines(o) {
@@ -436,19 +443,28 @@ function pdvOrderLines(o) {
   const lines = [
     ...(o.check ? [{ t: "CONFERÊNCIA", s: 1, c: true }] : []), { t: o.tab?.label || "", s: 2, c: true }, ...(o.guest ? [{ t: o.guest, s: 2, c: true }] : []), { t: _pdvTicketInfo(o), c: true },
     ...(by ? [{ t: by, c: true }] : []), { hr: true }, ...(o.notes ? [{ t: `OBS.: ${o.notes}`, s: 1 }, { hr: true }] : []),
-    ...o.items.filter((i) => !i.cancelled_at).flatMap((i) => [{ t: _pdvTicketItem(o, i), s: 1 }, ...pdvOptionLines(i.options).map((t) => ({ t, n: true })), ...(i.notes ? [{ t: `>> ${i.notes}`, n: true }] : [])]),
+    ...o.items.filter((i) => !i.cancelled_at).flatMap((i) => [{ t: _pdvTicketItem(i), s: 1 }, ...pdvOptionLines(i.options).map((t) => ({ t, n: true })), ...(i.notes ? [{ t: `>> ${i.notes}`, n: true }] : [])]),
   ];
   while (lines.length < 7) lines.push({ t: "\u00a0" }); // cupom curto: estica uns 2 cm
   return [...lines, { hr: true }];
 }
 
+// Via de conferência no menor papel possível: letra pequena, cada item em uma linha com as escolhas do cliente, sem o nome do grupo ("Escolha o sabor").
+function pdvPrintCheck(o, missed) {
+  const by = _pdvTicketBy(o), one = (t, cls = "") => `<div class="one ${cls}">${_pdvEsc(t)}</div>`;
+  return pdvPrint(`<style>body{min-height:30mm;padding:2mm 4mm}hr{margin:3px 0}</style>${missed ? one(`Não saiu em ${missed}`, "c") : ""}${one(["CONFERÊNCIA", o.tab?.label, o.guest].filter(Boolean).join(" · "), "c")}${one(_pdvTicketInfo(o), "c")}${by ? one(by, "c") : ""}<hr>
+    ${o.notes ? `${one(`OBS.: ${o.notes}`)}<hr>` : ""}
+    ${o.items.filter((i) => !i.cancelled_at).map((i) => one([_pdvTicketItem(i), (i.options || []).map((x) => (x.qty > 1 ? `${x.qty}x ${x.name}` : x.name)).join(", ")].filter(Boolean).join(": ")) + (i.notes ? one(`>> ${i.notes}`, "n") : "")).join("")}`);
+}
+
 // missed = impressora da categoria que não respondeu.
 function pdvPrintOrder(o, missed) {
   if (o.tab?.neemo) return pdvPrintNeemo(o.tab.neemo);
+  if (o.check) return pdvPrintCheck(o, missed);
   const by = _pdvTicketBy(o);
-  return pdvPrint(`${missed ? `<div class="c">Não saiu em ${_pdvEsc(missed)}</div>` : ""}${o.check ? `<div class="c big b">CONFERÊNCIA</div>` : ""}<h1>${_pdvEsc(o.tab?.label)}</h1>${o.guest ? `<div class="c big b">${_pdvEsc(o.guest)}</div>` : ""}<div class="c">${_pdvEsc(_pdvTicketInfo(o))}</div>
+  return pdvPrint(`${missed ? `<div class="c">Não saiu em ${_pdvEsc(missed)}</div>` : ""}<h1>${_pdvEsc(o.tab?.label)}</h1>${o.guest ? `<div class="c big b">${_pdvEsc(o.guest)}</div>` : ""}<div class="c">${_pdvEsc(_pdvTicketInfo(o))}</div>
     ${by ? `<div class="c">${_pdvEsc(by)}</div>` : ""}<hr>${o.notes ? `<div class="big b">OBS.: ${_pdvEsc(o.notes)}</div><hr>` : ""}
-    ${o.items.filter((i) => !i.cancelled_at).map((i) => `<div class="big b">${_pdvEsc(_pdvTicketItem(o, i))}</div>${_pdvOptHtml(i)}${i.notes ? `<div class="n">&gt;&gt; ${_pdvEsc(i.notes)}</div>` : ""}`).join("")}`);
+    ${o.items.filter((i) => !i.cancelled_at).map((i) => `<div class="big b">${_pdvEsc(_pdvTicketItem(i))}</div>${_pdvOptHtml(i)}${i.notes ? `<div class="n">&gt;&gt; ${_pdvEsc(i.notes)}</div>` : ""}`).join("")}`);
 }
 
 const _pdvAddress = (n) => [[n.street, n.house].filter(Boolean).join(", "), n.complement, n.neighborhood, [n.city, n.cep && `CEP ${n.cep}`].filter(Boolean).join(" · ")].filter(Boolean);
