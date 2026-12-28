@@ -2127,8 +2127,17 @@ function PdvKds({ d, mobile, onClose }) {
 // Endereço próprio da cozinha (#/cozinha): só esta tela, sem o resto do PDV nem o menu do sistema.
 function PdvKitchenLink() {
   const d = usePdvData();
-  // Só celular: o useIsMobile também pega tablet, e o da cozinha usa a tela do computador. Decide uma vez, para girar ou imprimir não trocar a tela.
-  const [mobile] = useState(() => Math.min(window.screen.width, window.screen.height, window.innerWidth) <= 480);
+  // Só celular: o useIsMobile também pega tablet, e o da cozinha usa a tela do computador. Girar ou imprimir não troca a tela.
+  const small = () => Math.min(window.screen.width, window.screen.height, window.innerWidth) <= 480;
+  const [mobile, setMobile] = useState(small);
+  // O tablet pode abrir com a largura ainda errada: ao aparecer a certa, sai do modo celular. Nunca o contrário.
+  useEffect(() => {
+    if (!mobile) return;
+    const check = () => { if (!small()) setMobile(false); };
+    check();
+    window.addEventListener("resize", check);
+    return () => window.removeEventListener("resize", check);
+  }, [mobile]);
   if (d.loading) return <PageLoading label="Carregando a cozinha…" />;
   if (!d.ready) return <div style={{ padding: 32 }}><PendingFeature variant="block" label="Tela da cozinha" hint="Disponível só nas unidades com o PDV ligado e com o banco de dados online." /></div>;
   return <PdvKds d={d} mobile={mobile} />;
