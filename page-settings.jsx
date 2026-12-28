@@ -523,8 +523,7 @@ function UsersTab() {
   const formatOps = (ops) => {
     if (!ops) return "—";
     if (Array.isArray(ops)) {
-      if (ops.length === 0) return "todas";
-      return ops.join(", ");
+      return window.matchMemberOps(ops).map((o) => o.name).join(", ") || "todas";
     }
     return String(ops);
   };
@@ -545,7 +544,7 @@ function UsersTab() {
         const patch = {
           name: u.name,
           role: ROLE_TO_DB[u.role],
-          ops: u.ops ? [u.ops] : [],
+          ops: u.ops && u.ops !== "todas" ? [u.ops] : [],
           modules: Array.isArray(u.modules) ? u.modules : null,
         };
         // Só envia password quando o toggle "Trocar senha" está ligado no modal —
@@ -573,7 +572,7 @@ function UsersTab() {
           password: u.password,
           name: u.name,
           role: ROLE_TO_DB[u.role],
-          ops: u.ops ? [u.ops] : [],
+          ops: u.ops && u.ops !== "todas" ? [u.ops] : [],
           modules: Array.isArray(u.modules) ? u.modules : null,
         });
         if (error) {
@@ -706,7 +705,7 @@ function UserModal({ initial, onClose, onSave }) {
   // Em modo edição: toggle "Trocar senha" — quando ligado, gera nova senha
   const [changePwd, setChangePwd] = useState(false);
   const [role, setRole]   = useState(initial?.role || "Operador cozinha");
-  const [ops, setOps]     = useState(initial?.ops || "todas");
+  const [ops, setOps]     = useState(window.matchMemberOps(initial?.ops)[0]?.id || "todas");
   const [saving, setSaving] = useState(false);
   const [modules, setModules] = useState(
     initial?.modules || ROLE_MODULE_PRESETS[initial?.role || "Operador cozinha"] || ["dashboard"]
@@ -856,7 +855,7 @@ function UserModal({ initial, onClose, onSave }) {
           <select className="select" value={ops} onChange={(e) => setOps(e.target.value)}>
             <option value="todas">Todas as operações</option>
             {MOCK.OPERATIONS.filter((o) => o.id !== "all").map((o) => (
-              <option key={o.id} value={o.name}>{o.name}</option>
+              <option key={o.id} value={o.id}>{o.name}</option>
             ))}
           </select>
         </FormRow>

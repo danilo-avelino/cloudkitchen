@@ -1961,9 +1961,9 @@ function StockLinesEditor({ lines, setLines, allowAdd, emptyHint, stockItems = M
 }
 
 function NewRequestModal({ defaultOp, onCancel, onSubmit, stockItems = MOCK.STOCK_ITEMS }) {
-  const ops = MOCK.OPERATIONS.filter((o) => o.id !== "all");
+  const ops = window.allowedOperations(); // só as marcas liberadas para o usuário
   const SHARED = "shared";
-  const [op, setOp] = useState(defaultOp || ops[0]?.id || "");
+  const [op, setOp] = useState((ops.find((o) => o.id === defaultOp) || ops[0])?.id || "");
   const [by, setBy] = useState("");
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState([{ stock_item_id: "", qty: "" }]);
@@ -2145,8 +2145,8 @@ function NewRequestModal({ defaultOp, onCancel, onSubmit, stockItems = MOCK.STOC
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 14 }}>
         <FormRow label="Operação">
           <select className="select" value={op} onChange={(e) => setOp(e.target.value)}>
-            <option value={SHARED}>🔗 Uso compartilhado</option>
-            <option disabled>──────────</option>
+            {ops.length >= 2 && <option value={SHARED}>🔗 Uso compartilhado</option>}
+            {ops.length >= 2 && <option disabled>──────────</option>}
             {ops.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
           </select>
         </FormRow>

@@ -167,6 +167,20 @@ const CONTEXT_TTL = 5 * 60000;
 let _ctx = null; // { key, at, promise }
 function _clearContext() { _ctx = null; }
 
+// Marcas liberadas para o usuário em Configurações > Usuários (tenant_members.ops).
+// O campo já foi gravado como nome, slug, id, "todas" e até lista dentro de lista,
+// então achata e compara com os três. matchMemberOps devolve [] quando não há restrição.
+let _memberOps = null;
+function matchMemberOps(raw) {
+  const keys = [raw].flat(Infinity).filter(Boolean);
+  return (window.MOCK?.OPERATIONS || []).filter((o) =>
+    o.id !== "all" && (keys.includes(o.id) || keys.includes(o.slug) || keys.includes(o.name)));
+}
+function allowedOperations() {
+  const allowed = matchMemberOps(_memberOps ?? getSession()?.ops);
+  return allowed.length ? allowed : (window.MOCK?.OPERATIONS || []).filter((o) => o.id !== "all");
+}
+
 async function dbGetCurrentContext() {
   if (!_client) return null;
   try {
@@ -197,6 +211,7 @@ async function _loadContext(user) {
   // Membership ativo: respeita o override do seletor "Trocar conta" se ele
   // apontar pra um tenant que o usuário realmente é membro; senão, o primeiro.
   const member = members?.find((m) => m.tenant_id === _activeTenantId) || members?.[0] || null;
+  if (member) _memberOps = member.ops || [];
   let tenants = [], tenant = null, complete = !profileRes.error && !membersRes.error;
   if (member) {
     const [tenantsRes, opsRes] = await Promise.all([
@@ -5268,7 +5283,7 @@ Object.assign(window, {
   dbSupplyLoadDays, dbSupplySetLoadDays,
   mapSupplyTransferFromDb, mapSupplyRequestFromDb,
   dbSubscribeTable,
-  getSession, useSession,
+  getSession, useSession, matchMemberOps, allowedOperations,
   mapStockItemFromDb, mapRevenueFromDb, mapKitchenRequestFromDb, mapPurchaseOrderFromDb, mapGoodsReceiptFromDb,
   mapTechSheetFromDb, mapInventoryFromDb,
 });

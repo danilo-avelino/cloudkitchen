@@ -61,15 +61,12 @@ function MobileRequests({ user, onLogout, canOpenApp = true }) {
       if (cancelled) return;
       setTenantId(tid);
 
-      // Operações — MOCK.OPERATIONS é hidratado pelo dbGetCurrentContext acima
-      const allOps = (MOCK.OPERATIONS || []).filter((o) => o.id !== "all");
-      const userOps = Array.isArray(user?.ops) ? user.ops : [];
-      const allowed = userOps.length
-        ? allOps.filter((o) => userOps.includes(o.id) || userOps.includes(o.slug))
-        : allOps;
-      const opList = allowed.length ? allowed : allOps;
+      // Só as marcas liberadas para o usuário (hidratadas pelo dbGetCurrentContext acima)
+      const opList = window.allowedOperations();
       setOps(opList);
       // Operação começa SEM seleção (obrigatória) — o usuário deve escolher.
+      // Com uma marca só não há o que escolher.
+      if (opList.length === 1) setOpId(opList[0].id);
 
       // Catálogo de insumos
       let stock = MOCK.STOCK_ITEMS || [];

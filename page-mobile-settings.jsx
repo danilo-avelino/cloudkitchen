@@ -320,7 +320,7 @@ function UserFormSheet({ initial, ops, onClose, onSave }) {
   const [password, setPassword] = useState(isEdit ? "" : _stGenPwd());
   const [changePwd, setChangePwd] = useState(false);
   const [role, setRole] = useState(initial?.role && _stRoles.includes(initial.role) ? initial.role : "Operador cozinha");
-  const [opSel, setOpSel] = useState(Array.isArray(initial?.ops) ? (initial.ops[0] || "todas") : (initial?.ops || "todas"));
+  const [opSel, setOpSel] = useState(window.matchMemberOps(initial?.ops)[0]?.id || "todas");
   const [modules, setModules] = useState(initial?.modules || _ST_PRESETS[initial?.role] || _ST_PRESETS["Operador cozinha"]);
   const [saving, setSaving] = useState(false);
 
@@ -376,7 +376,7 @@ function UserFormSheet({ initial, ops, onClose, onSave }) {
 
       <div style={{ display: "flex", gap: 10 }}>
         <div style={{ flex: 1 }}><MField label="Função"><select value={role} onChange={(e) => onRole(e.target.value)} style={mInput}>{_stRoles.map((r) => <option key={r} value={r}>{r}</option>)}</select></MField></div>
-        <div style={{ flex: 1 }}><MField label="Operação"><select value={opSel} onChange={(e) => setOpSel(e.target.value)} style={mInput}><option value="todas">Todas</option>{ops.map((o) => <option key={o.id} value={o.slug}>{o.name}</option>)}</select></MField></div>
+        <div style={{ flex: 1 }}><MField label="Operação"><select value={opSel} onChange={(e) => setOpSel(e.target.value)} style={mInput}><option value="todas">Todas</option>{ops.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></MField></div>
       </div>
 
       <MSectionLabel>Módulos ({modules.length})</MSectionLabel>
