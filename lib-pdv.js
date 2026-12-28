@@ -102,6 +102,12 @@ export function pdvOptionLines(options) {
   return [...groups].map(([g, names]) => `${g.replace(/[\s:.?!]+$/, "")}: ${names.join(", ")}`);
 }
 
+// Fotos do prato na cozinha: as dos sabores escolhidos; se nenhum tem foto, a do item. [{ name, photo }]
+export function pdvDishPhotos(item, line) {
+  const picked = (line.options || []).map((o) => ({ name: o.name, photo: item?.options?.find((g) => g.name === o.group)?.options.find((x) => x.name === o.name)?.photo })).filter((o) => o.photo);
+  return picked.length ? picked : item?.photo_path ? [{ name: line.name, photo: item.photo_path }] : [];
+}
+
 // Menor preço possível do item e se ele varia com as escolhas obrigatórias.
 export function pdvFrom(item) {
   let price = cents(item.price), from = false;

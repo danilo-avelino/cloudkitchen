@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvBillAsked, pdvBillsToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute, pdvBig, pdvWide, pdvHeld } from "./lib-pdv.js";
+import { pdvDishPhotos, pdvPick, pdvMissing, pdvUnitPrice, pdvOptionLines, pdvPicked, pdvPicksKey, pdvFrom, pdvSoldOut, pdvParseOptions, pdvTotals, pdvSplit, pdvMoney, pdvParseList, pdvToPrint, pdvBillAsked, pdvBillsToPrint, pdvCategories, pdvKitchenSum, pdvInk, pdvTicket, pdvQueue, pdvPlaces, pdvTimes, pdvRoute, pdvBig, pdvWide, pdvHeld } from "./lib-pdv.js";
 import { pdvCallsToPrint, pdvCallKey, pdvGuests, pdvChecksToPrint, pdvCheckKey, pdvCashResult } from "./lib-pdv.js";
 
 test("totais: taxa sobre consumo menos desconto, ignorando cancelados e estornos", () => {
@@ -246,4 +246,13 @@ test("resultado do caixa: bate só se todas as formas baterem; sobra não escond
   assert.deepEqual(total([m(380.76, 382), m(1642.22, 1394.6), m(700.24, 743.22), m(691.84, 890.47)]), [[1.24, -247.62, 42.98, 198.63], { ok: false, short: 247.62, over: 242.85, diff: -4.77 }]);
   assert.deepEqual(total([m(100, 90), m(50, 60)]), [[-10, 10], { ok: false, short: 10, over: 10, diff: 0 }]);
   assert.deepEqual(total([m(0.1 + 0.2, 0.3), m(10, null)]), [[0, null], { ok: true, short: 0, over: 0, diff: 0 }]);
+});
+
+test("fotos do prato: as dos sabores escolhidos; sem elas, a do item", () => {
+  const item = { photo_path: "g.jpg", options: [{ name: "Sabor", options: [{ name: "Camarão", photo: "c.jpg" }, { name: "Polvo", photo: "p.jpg" }, { name: "Atum" }] }] };
+  const line = (...names) => ({ name: "Gunkans", options: names.map((name) => ({ group: "Sabor", name, qty: 1 })) });
+  assert.deepEqual(pdvDishPhotos(item, line("Camarão", "Polvo")).map((x) => x.photo), ["c.jpg", "p.jpg"]);
+  assert.deepEqual(pdvDishPhotos(item, line("Atum")), [{ name: "Gunkans", photo: "g.jpg" }]);
+  assert.deepEqual(pdvDishPhotos(item, { name: "Gunkans", options: [] }), [{ name: "Gunkans", photo: "g.jpg" }]);
+  assert.deepEqual(pdvDishPhotos(undefined, line("Camarão")), []);
 });
