@@ -37,6 +37,21 @@ test("curva ABC: 80% e 95%", () => {
   assert.deepEqual(pdvAbc([], "v"), []);
 });
 
+test("curva ABC: item de base zero é separado por complemento pago", () => {
+  const hots = { id: "h", name: "Sushis hots", category: "Sushis", price: 0, created_at: catalog[0].created_at, archived_at: null };
+  const opt = (name, price, qty = 1) => ({ group: "Recheio", name, price, qty });
+  const hot = (qty, price, options) => ({ ...line("a"), item_id: "h", name: hots.name, price, qty, line_total: price * qty, options });
+  const orders = [
+    order("t1", at(23, 19), [hot(2, 54.97, [opt("Hot Ebi", 19.99, 2), opt("Hot Kani", 14.99), opt("Shoyu", 0)])]),
+    order("t2", at(23, 20), [hot(1, 19.99, [opt("Hot Ebi", 19.99)]), line("a", 1, { price: 53, line_total: 53, options: [opt("Molho", 3)] })]),
+    order("t3", at(16, 19), [hot(1, 14.99, [opt("Hot Kani", 14.99)])]),
+  ];
+  const s = pdvSales({ orders, catalog: [...catalog, hots], range: pdvSalesRange("1", NOW), now: NOW });
+  assert.deepEqual(s.abcItems.map((x) => [x.name, x.q, x.v, x.pq, x.pv]), [["Sushis hots - Hot Ebi", 5, 99.95, 0, 0], ["Sushis hots - Hot Kani", 2, 29.98, 1, 14.99], ["Poke", 1, 53, 0, 0]]);
+  assert.equal(Math.round(s.abcItems.reduce((t, x) => t + x.v, 0) * 100), Math.round(s.now.value * 100));
+  assert.deepEqual(s.items.map((x) => x.name), ["Sushis hots", "Poke"]);
+});
+
 test("pares: a base é o item menos pedido", () => {
   const p = pdvPairs([new Set(["a", "b"]), new Set(["a", "b"]), new Set(["a", "b"]), new Set(["a"])]);
   assert.deepEqual(p, [{ a: "b", b: "a", both: 3, base: 3, pct: 1 }]);

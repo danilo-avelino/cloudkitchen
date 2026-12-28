@@ -104,7 +104,7 @@ function PdvSales({ d, mobile, onMenu }) {
     const byKey = Object.fromEntries(pdvAbc(r.items, "v").map((x) => [x.key, x.cls]));
     return { ...r, vs: range.vs, clsOf: (x) => byKey[x.key] || "C" };
   }, [got, enough, wide, per]);
-  const abc = useMemo(() => (s ? pdvAbc(s.items, base) : []), [s, base]);
+  const abc = useMemo(() => (s ? pdvAbc(s.abcItems, base) : []), [s, base]);
 
   const pad = mobile ? 16 : 22;
   const box = (children, style) => <section style={{ ..._pdvCard, borderRadius: 18, padding: pad, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16, alignContent: "start", ...style }}>{children}</section>;
@@ -308,7 +308,7 @@ function PdvSales({ d, mobile, onMenu }) {
     },
   };
 
-  const nA = s ? pdvAbc(s.items, "v").filter((x) => x.cls === "A").length : 0;
+  const nA = s ? pdvAbc(s.abcItems, "v").filter((x) => x.cls === "A").length : 0;
   const sections = [
     ["sum", "chart", "Resumo", s && `${sales} em vendas`, "Como a loja vendeu e o que pede atenção."],
     ["abc", "abc", "Curva ABC", s && `${_qty(nA, "item", "itens")} na classe A`, "Quais itens sustentam as vendas da loja."],

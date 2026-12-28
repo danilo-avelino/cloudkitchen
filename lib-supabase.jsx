@@ -3848,7 +3848,7 @@ async function dbPdvSales(tenantId, since) {
   try {
     const [orders, catalog] = await Promise.all([
       all(() => _client.from("pdv_orders")
-        .select("tab_id, number, sector, origin, by_name, created_at, started_at, ready_at, kds, tab:pdv_tabs(people), items:pdv_order_items(item_id, name, price, qty, line_total, cancelled_at, cancel_reason, moved_to)")
+        .select("tab_id, number, sector, origin, by_name, created_at, started_at, ready_at, kds, tab:pdv_tabs(people), items:pdv_order_items(item_id, name, price, qty, line_total, options, cancelled_at, cancel_reason, moved_to)")
         .eq("tenant_id", tenantId).neq("origin", "neemo").gte("created_at", since).order("created_at").order("id")), // itens da Neemo vêm com preço 0: aqui só contam as vendas por item do cardápio
       all(() => _client.from("pdv_items").select("id, name, category, price, created_at, archived_at").eq("tenant_id", tenantId).order("id")),
     ]);

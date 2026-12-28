@@ -40,6 +40,14 @@ export function pdvAbc(items, key) {
   });
 }
 
+// Item que só agrupa (base R$ 0, o valor vem dos complementos): uma parte por complemento pago,
+// como "Sushis hots - Hot Ebi". Os outros itens ficam inteiros (null).
+export function pdvSplitLine(l) {
+  const paid = (l.options || []).filter((o) => cents(o.price) > 0);
+  if (!paid.length || sum(paid, (o) => cents(o.price) * o.qty) !== cents(l.price)) return null;
+  return paid.map((o) => ({ name: o.name, price: Number(o.price), q: o.qty * l.qty, v: cents(o.price) * o.qty * l.qty }));
+}
+
 // Pares que saem na mesma conta. De cada mesa que pediu `a` (o menos pedido dos dois), quantas levaram `b`.
 export function pdvPairs(baskets, min = 3) {
   const one = new Map(), two = new Map();
@@ -87,6 +95,19 @@ export function pdvSales({ orders, catalog, range, now = new Date() }) {
   } };
   add(cur, "q", "v"); add(prev, "pq", "pv");
   const list = [...items.values()].map((x) => ({ ...x, v: x.v / 100, pv: x.pv / 100, diff: (x.v - x.pv) / 100 }));
+
+  // Para a curva ABC: os mesmos itens, com os que só agrupam separados por complemento.
+  const parts = new Map();
+  const addParts = (os, q, v) => { for (const o of os) for (const l of live(o)) {
+    const item = items.get(keyOf(l)), split = pdvSplitLine(l);
+    for (const p of split || [{ q: l.qty, v: cents(l.line_total) }]) {
+      const k = split ? `${item.key}\n${p.name}` : item.key;
+      const x = parts.get(k) || { key: k, name: split ? `${item.name} - ${p.name}` : item.name, category: item.category, price: split ? p.price : item.price, q: 0, v: 0, pq: 0, pv: 0 };
+      x[q] += p.q; x[v] += p.v; parts.set(k, x);
+    }
+  } };
+  addParts(cur, "q", "v"); addParts(prev, "pq", "pv");
+  const abcItems = [...parts.values()].map((x) => ({ ...x, v: x.v / 100, pv: x.pv / 100 }));
 
   const cats = new Map();
   for (const x of list) { const c = cats.get(x.category) || { name: x.category, v: 0, pv: 0 }; c.v += x.v; c.pv += x.pv; cats.set(x.category, c); }
@@ -168,7 +189,7 @@ export function pdvSales({ orders, catalog, range, now = new Date() }) {
     .filter((i) => i.last == null || i.last >= 30).sort((a, b) => (b.last ?? Infinity) - (a.last ?? Infinity) || a.name.localeCompare(b.name));
 
   return {
-    now: now_, before, hourly, chart, items: list,
+    now: now_, before, hourly, chart, items: list, abcItems,
     // Sem o período anterior inteiro (PDV ligado no meio dele), a comparação mostraria um crescimento falso.
     hasPrev: start <= +range.prevFrom + DAY && prev.some((o) => live(o).length),
     cats: [...cats.values()].sort((a, b) => b.v - a.v),
