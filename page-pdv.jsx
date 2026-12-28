@@ -1198,6 +1198,7 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
                   {isOpen && !i.cancelled_at && <PdvIconBtn d="x" label={`Cancelar ou transferir ${i.name}`} onClick={() => setDialog({ remove: i })} style={{ margin: "-11px -13px -11px -8px", color: "var(--fg-3)" }} />}
                 </div>
               ))}
+              {isOpen && cooking.includes(o) && <CkBusyButton style={{ width: "100%", height: 44, marginTop: 6, justifyContent: "center", fontWeight: 600 }} onClick={() => setDialog({ notes: o })}>{o.notes || o.items.some((i) => i.notes && !i.cancelled_at) ? "Editar observações" : "Adicionar observação"}</CkBusyButton>}
               {isOpen && ready && <CkBusyButton style={{ width: "100%", height: 44, marginTop: 6, justifyContent: "center", fontWeight: 600, borderColor: "var(--ok)", color: "var(--ok)" }} onClick={() => d.run("status", { order: o.id, status: "delivered" })}>Marcar entregue</CkBusyButton>}
             </section>
           );
@@ -1231,8 +1232,26 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
           <FormRow label="Motivo"><input className="input" autoFocus maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: forma de pagamento errada" style={{ height: 44 }} /></FormRow>
         </PdvForm>
       )}
+      {dialog?.notes && <PdvOrderNotes d={d} o={dialog.notes} mobile={mobile} onClose={close} />}
       {dialog?.remove && <PdvRemoveItem d={d} tab={tab} item={dialog.remove} mobile={mobile} last={active === 1 && !payments.length} onClose={close} onEmptied={onClose} />}
     </PdvFrame>
+  );
+}
+
+// Observações de um pedido que ainda está na cozinha: a geral e a de cada item, como no link do garçom.
+// Dos itens só vai o que mudou.
+function PdvOrderNotes({ d, o, mobile, onClose }) {
+  const [obs, setObs] = useState(o.notes || "");
+  const [byItem, setByItem] = useState({});
+  const items = Object.entries(byItem).filter(([id, v]) => v !== (o.items.find((i) => i.id === id).notes || "")).map(([id, notes]) => ({ id, notes }));
+  return (
+    <PdvForm mobile={mobile} title={`Observações · nº ${o.number}`} label="Salvar observações" disabled={!items.length && obs === (o.notes || "")} onClose={onClose}
+      onSubmit={() => d.run("order_notes", { order: o.id, notes: obs, items }, "Observações enviadas para a cozinha")}>
+      <FormRow label="Observações do pedido"><textarea className="input" autoFocus rows={2} maxLength={200} value={obs} onChange={(e) => setObs(e.target.value)} placeholder="Ex.: alergia a camarão, servir tudo junto" style={{ height: "auto", padding: 10 }} /></FormRow>
+      {o.items.filter((i) => !i.cancelled_at).map((i) => (
+        <FormRow key={i.id} label={`${i.qty}x ${i.name}`}><input className="input" maxLength={200} value={byItem[i.id] ?? i.notes ?? ""} onChange={(e) => setByItem({ ...byItem, [i.id]: e.target.value })} placeholder="Observação (ex.: sem cebola)" style={{ height: 44 }} /></FormRow>
+      ))}
+    </PdvForm>
   );
 }
 
