@@ -142,10 +142,10 @@ export function pdvCategories(items) {
 }
 
 // Destino de uma categoria (mesma regra de app.pdv_route). Sem registro: tela da cozinha + impressora padrão.
-// fast: a categoria passa na frente na fila da cozinha.
+// fast: a categoria passa na frente na fila da cozinha. hide_qr / hide_online: não aparece no QR code das mesas / no cardápio digital.
 export function pdvRoute(routes, category) {
   const r = routes?.[category] || {};
-  return { kds: r.kds !== false, print: r.print !== false, printer: (r.print !== false && r.printer) || null, fast: r.fast === true && r.kds !== false };
+  return { kds: r.kds !== false, print: r.print !== false, printer: (r.print !== false && r.printer) || null, fast: r.fast === true && r.kds !== false, hide_qr: r.hide_qr === true, hide_online: r.hide_online === true };
 }
 
 // Pedidos que ainda precisam sair na impressora (mais antigo primeiro). Fora da tela da cozinha, o pedido já nasce entregue.

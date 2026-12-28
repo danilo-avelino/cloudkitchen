@@ -112,6 +112,7 @@
     return h("section", { class: "card" },
       h("div", { class: "row" }, h("span", { class: "muted num" }, h("b", { style: "color:var(--ink);font-size:16px" }, "Pedido nº " + o.number), " · " + time(o.created_at) + (!steps && o.by ? " · " + o.by : "")), !live && h("span", { class: "tag " + o.status }, STATUS[o.status])),
       o.guest && h("p", { class: "muted guest" }, "Pedido de ", h("b", {}, o.guest)),
+      o.notes && h("p", { class: "note", style: "margin-top:4px;overflow-wrap:anywhere" }, "Obs.: " + o.notes),
       live && h("div", { class: "steps", role: "img", "aria-label": "Situação: " + STATUS[o.status] }, flow.map(function (f, n) { return h("span", { class: n < at ? "past" : n === at ? "now" : "" }, STATUS[f]); })),
       queue && queue.places[o.id] && button(queue.places[o.id] + "º na fila · Ver fila", "full place num", function () { queueSheet(o, queue); }, "clock"),
       o.items.map(function (i) {
@@ -191,13 +192,14 @@
   // Carrinho: { chave: { id, qty, notes, options } }; a chave é o item + complementos. A chave do pedido só muda quando o carrinho muda,
   // então reenviar depois de uma queda de sinal não duplica.
   function Cart() {
-    var self = { lines: {}, key: crypto.randomUUID(), onchange: function () {} };
+    var self = { lines: {}, obs: "", key: crypto.randomUUID(), onchange: function () {} };
     self.set = function (key, qty, id, options) {
       if (qty <= 0) delete self.lines[key]; else self.lines[key] = Object.assign({ id: id || key, notes: "", options: options || [] }, self.lines[key], { qty: Math.min(99, qty) });
       self.key = crypto.randomUUID(); self.onchange();
     };
     self.note = function (id, text) { if (self.lines[id]) { self.lines[id].notes = text; self.key = crypto.randomUUID(); } };
-    self.clear = function () { self.lines = {}; self.key = crypto.randomUUID(); self.onchange(); };
+    self.setObs = function (text) { self.obs = text; self.key = crypto.randomUUID(); }; // observação do pedido inteiro
+    self.clear = function () { self.lines = {}; self.obs = ""; self.key = crypto.randomUUID(); self.onchange(); };
     self.items = function () { return Object.keys(self.lines).map(function (k) { return self.lines[k]; }); };
     self.qtyOf = function (id) { return self.items().reduce(function (s, l) { return s + (l.id === id ? l.qty : 0); }, 0); };
     self.count = function () { return self.items().reduce(function (s, l) { return s + l.qty; }, 0); };
@@ -353,8 +355,14 @@
     return root;
   }
 
+  // Campo da observação do pedido inteiro.
+  function obsField(value, oninput) {
+    return h("label", {}, h("span", {}, "Observações do pedido"), h("textarea", { rows: 2, maxlength: 200, placeholder: "Ex.: alergia a camarão, servir tudo junto", oninput: function () { oninput(this.value); } }, value));
+  }
+
   // Revisão do pedido com observações. send(cart, way, guest) devolve promise com { number }.
   // guest { label, value, required, names, missing, top } = campo do nome no fim (top: antes dos itens); names viram botões de um toque.
+  // opts.obs (garcom.html): mostra o campo Observações do pedido inteiro, guardado em cart.obs.
   // opts (cardapio.html): title, ways [{ id, name, hint, off }] = como receber, obrigatório; send = texto do botão.
   function reviewOrder(menu, cart, note, send, done, opts) {
     opts = opts || {};
@@ -394,7 +402,8 @@
           }));
       }
       draw();
-      return g && g.top ? [who, body, foot] : [body, who, foot];
+      var obs = opts.obs ? h("section", { class: "group" }, obsField(cart.obs, cart.setObs)) : ""; // fora de draw(), como o nome
+      return g && g.top ? [who, body, obs, foot] : [body, who, obs, foot];
     });
   }
 
@@ -403,5 +412,5 @@
     return h("button", { type: "button", class: "primary num go", onclick: onclick }, h("em", {}, String(cart.count())), h("span", {}, "Conferir pedido"), brl(cart.total(menu)));
   }
 
-  window.PDV = { paint: paint, brandMark: brandMark, icon: icon, photo: photo, ink: ink, cartButton: cartButton, h: h, call: call, brl: brl, time: time, toast: toast, button: button, sheet: sheet, orderCard: orderCard, updateQueue: function (q) { if (redrawQueue) redrawQueue(q); }, totals: totals, byGuest: byGuest, guestNames: function (orders) { return guests(orders).filter(function (g) { return g.key; }).map(function (g) { return g.name; }); }, Cart: Cart, menuView: menuView, reviewOrder: reviewOrder };
+  window.PDV = { paint: paint, brandMark: brandMark, icon: icon, photo: photo, ink: ink, cartButton: cartButton, h: h, call: call, brl: brl, time: time, toast: toast, button: button, sheet: sheet, orderCard: orderCard, updateQueue: function (q) { if (redrawQueue) redrawQueue(q); }, totals: totals, byGuest: byGuest, guestNames: function (orders) { return guests(orders).filter(function (g) { return g.key; }).map(function (g) { return g.name; }); }, Cart: Cart, menuView: menuView, obsField: obsField, reviewOrder: reviewOrder };
 })();

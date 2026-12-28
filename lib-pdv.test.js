@@ -80,10 +80,10 @@ test("chamou o garçom: um aviso por chamado, o mais antigo primeiro", () => {
 });
 
 test("destino da categoria", () => {
-  const routes = { Bebidas: { kds: false, print: true, printer: "Bar", fast: true }, Doces: { kds: true, print: false, printer: "Bar", fast: true } };
-  assert.deepEqual(pdvRoute(routes, "Bebidas"), { kds: false, print: true, printer: "Bar", fast: false });
-  assert.deepEqual(pdvRoute(routes, "Doces"), { kds: true, print: false, printer: null, fast: true });
-  for (const r of [routes, {}, null]) assert.deepEqual(pdvRoute(r, "Pratos"), { kds: true, print: true, printer: null, fast: false });
+  const routes = { Bebidas: { kds: false, print: true, printer: "Bar", fast: true, hide_qr: true }, Doces: { kds: true, print: false, printer: "Bar", fast: true, hide_online: true } };
+  assert.deepEqual(pdvRoute(routes, "Bebidas"), { kds: false, print: true, printer: "Bar", fast: false, hide_qr: true, hide_online: false });
+  assert.deepEqual(pdvRoute(routes, "Doces"), { kds: true, print: false, printer: null, fast: true, hide_qr: false, hide_online: true });
+  for (const r of [routes, {}, null]) assert.deepEqual(pdvRoute(r, "Pratos"), { kds: true, print: true, printer: null, fast: false, hide_qr: false, hide_online: false });
 });
 
 test("categorias: ordem do cardápio, contagem e foto do primeiro item com foto", () => {

@@ -189,6 +189,21 @@
     });
   }
 
+  // Observações de um pedido que ainda está na cozinha: a geral e a de cada item. Só vai o que mudou nos itens.
+  function notesSheet(o) {
+    var obs = o.notes || "", items = o.items.filter(function (i) { return !i.cancelled; }).map(function (i) { return { id: i.id, name: i.name, qty: i.qty, was: i.notes || "", notes: i.notes || "" }; });
+    P.sheet("Observações · nº " + o.number, function (close) {
+      return [h("div", { class: "stack" }, P.obsField(obs, function (v) { obs = v; }),
+        items.map(function (i) {
+          return h("label", {}, h("span", {}, i.qty + "x " + i.name), h("input", { maxlength: 200, placeholder: "Observação (ex.: sem cebola)", value: i.notes, oninput: function () { i.notes = this.value; } }));
+        })),
+        h("div", { class: "foot" }, P.button("Salvar observações", "primary full", function () {
+          return after(act("order_notes", { order: o.id, notes: obs, items: items.filter(function (i) { return i.notes !== i.was; }).map(function (i) { return { id: i.id, notes: i.notes }; }) }))
+            .then(function () { close(); P.toast("Observações enviadas para a cozinha"); });
+        }))];
+    });
+  }
+
   function tabView() {
     var tab = state.tabs.find(function (t) { return t.id === view.id; });
     if (!tab) { P.toast("Esta conta foi fechada no caixa."); return go({ name: "tables" }); }
@@ -206,7 +221,8 @@
           } }, "Pedir a conta"))),
         P.byGuest(tab),
         tab.orders.map(function (o) {
-          return P.orderCard(o, o.status === "ready" ? P.button("Marcar entregue", "full", function () { return after(act("status", { order: o.id, status: "delivered" })); }) : null);
+          var cooking = o.status === "new" || o.status === "preparing", noted = o.notes || o.items.some(function (i) { return i.notes && !i.cancelled; });
+          return P.orderCard(o, cooking ? h("button", { type: "button", class: "full", style: "margin-top:8px", onclick: function () { notesSheet(o); } }, noted ? "Editar observações" : "Adicionar observação") : o.status === "ready" ? P.button("Marcar entregue", "full", function () { return after(act("status", { order: o.id, status: "delivered" })); }) : null);
         }),
         !tab.orders.length && h("p", { class: "muted", style: "text-align:center;padding:20px 0" }, "Nenhum pedido ainda.")),
     ].filter(Boolean));
@@ -221,8 +237,8 @@
         var tab = view.id, open = state.tabs.find(function (t) { return t.id === tab; });
         var named = !!(open && open.table_id); // mesa: o nome separa a conta. Comanda avulsa já é de uma pessoa.
         P.reviewOrder(menu, cart, null, function (c, way, guest) {
-          return act("order", { tab: tab, key: c.key, items: c.items(), guest: guest || undefined }).catch(function (e) { if (e.status === 409) load(true).catch(function () {}); throw e; });
-        }, function () { load(false).catch(function () {}).then(back); }, { guest: { label: named ? "Nome do cliente" : "Nome do cliente (opcional)", names: P.guestNames(open ? open.orders : []), required: named, missing: "Informe o nome do cliente.", top: true } });
+          return act("order", { tab: tab, key: c.key, items: c.items(), guest: guest || undefined, notes: c.obs.trim() || undefined }).catch(function (e) { if (e.status === 409) load(true).catch(function () {}); throw e; });
+        }, function () { load(false).catch(function () {}).then(back); }, { guest: { label: named ? "Nome do cliente" : "Nome do cliente (opcional)", names: P.guestNames(open ? open.orders : []), required: named, missing: "Informe o nome do cliente.", top: true }, obs: true });
       })] : []);
     }
     cart.onchange = draw;

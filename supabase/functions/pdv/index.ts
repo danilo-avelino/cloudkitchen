@@ -11,6 +11,8 @@
 //   Caixa (JWT do usuário com o módulo 'pdv' na unidade `tenant`):
 //     staff.<ação de atendimento> e staff.<ação de caixa>
 //   split = conta separada por pessoa (true) ou junta (false): em table.bill, waiter.request_bill e staff.request_bill.
+//   notes (opcional) = observação do pedido inteiro: em waiter.order e staff.order.
+//   order_notes { order, notes, items: [{ id, notes }] } muda as observações até a cozinha marcar pronto.
 //   guest (opcional) = nome da pessoa da mesa: em waiter.order, staff.order (quem pediu) e staff.pay (por quem se pagou).
 //
 // As regras ficam no banco (funções pdv_*, só service_role). Erro P0001 = mensagem para o usuário.
@@ -120,7 +122,7 @@ async function requireWaiter(b: Body) {
 // Prioridade na fila da cozinha é só do caixa. Se já havia vaga, o pedido começou e não há o que adiantar.
 async function addOrder(b: Body, tenant: string, by: string, origin: "waiter" | "cashier") {
   const key = uuid(b.key, "Pedido inválido");
-  const out = await rpc("pdv_add_order", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_origin: origin, p_by: by, p_key: key, p_items: items(b.items), p_guest: text(b.guest) });
+  const out = await rpc("pdv_add_order", { p_tenant: tenant, p_tab: uuid(b.tab, "Conta inválida"), p_origin: origin, p_by: by, p_key: key, p_items: items(b.items), p_guest: text(b.guest), p_notes: text(b.notes) });
   if (origin === "cashier" && b.priority === true) await rpc("pdv_order_priority", { p_tenant: tenant, p_order: null, p_key: key, p_on: true });
   return out;
 }
@@ -138,6 +140,10 @@ function service(action: string, b: Body, tenant: string, by: string, origin: "w
       return rpc("pdv_open_tab", { p_tenant: tenant, p_table: b.table ? uuid(b.table, "Mesa inválida") : null, p_label: text(b.label), p_by: by });
     case "order":
       return addOrder(b, tenant, by, origin);
+    case "order_notes": {
+      const lines = (Array.isArray(b.items) ? b.items : []).slice(0, 60).map((i) => ({ id: uuid(i?.id, "Item inválido"), notes: text(i?.notes) }));
+      return rpc("pdv_order_notes", { p_tenant: tenant, p_order: uuid(b.order, "Pedido inválido"), p_notes: text(b.notes), p_items: lines });
+    }
     case "status":
       return orderStatus(tenant, uuid(b.order, "Pedido inválido"), text(b.status), b.method ? uuid(b.method, "Forma de pagamento inválida") : null);
     case "request_bill":
@@ -270,7 +276,7 @@ async function cashier(action: string, b: Body, tenant: string, actor: string, b
     case "pay": {
       const tab = uuid(b.tab, "Conta inválida");
       await setPeople(tenant, tab, b.people);
-      return rpc("pdv_pay", { p_tenant: tenant, p_actor: actor, p_tab: tab, p_method: uuid(b.method, "Escolha a forma de pagamento"), p_amount: num(b.amount), p_key: uuid(b.key, "Pagamento inválido"), p_guest: text(b.guest) });
+      return rpc("pdv_pay", { p_tenant: tenant, p_actor: actor, p_tab: tab, p_method: uuid(b.method, "Escolha a forma de pagamento"), p_amount: num(b.amount), p_key: uuid(b.key, "Pagamento inválido"), p_guest: text(b.guest), p_extra: num(b.extra) ?? 0 });
     }
     case "void_payment":
       return rpc("pdv_void_payment", { p_tenant: tenant, p_actor: actor, p_payment: uuid(b.payment, "Pagamento inválido"), p_reason: text(b.reason) });
