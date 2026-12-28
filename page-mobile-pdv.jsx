@@ -17,7 +17,7 @@ function MobilePdv() {
     <MobilePage>
       <CkChips tabs={window.pdvTabsOf(d)} value={tab} onChange={setTab} />
       <MobileScroll>
-        <div className={tab === "floor" ? undefined : "pdv-dark"} style={tab === "floor" ? { minHeight: "100%", display: "grid", background: "#261b17" } : { minHeight: "100%", boxSizing: "border-box", padding: "14px 14px 28px" }}>
+        <div className={tab === "floor" ? undefined : "pdv-dark"} style={tab === "floor" ? { minHeight: "100%", display: "grid", background: "var(--pw-floor)" } : { minHeight: "100%", boxSizing: "border-box", padding: "14px 14px 28px" }}>
           {d.stale && <div role="status" style={{ marginBottom: 12, padding: "10px 12px", borderRadius: 10, fontSize: 13.5, color: "var(--warn)", background: "var(--warn-soft)" }}>Sem conexão: os dados podem estar desatualizados.</div>}
           {d.neemo?.error && <div role="alert" style={{ marginBottom: 12, padding: "10px 12px", borderRadius: 10, fontSize: 13.5, color: "var(--crit)", background: "var(--crit-soft)" }}>Neemo: {d.neemo.error}</div>}
           {tab === "floor" && <PdvFloor d={d} mobile onOpen={open} />}

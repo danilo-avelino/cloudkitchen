@@ -80,6 +80,13 @@ export function App() {
     document.documentElement.setAttribute("data-theme", t.theme);
   }, [t.theme]);
 
+  // PDV na madeira escura só no programa do Windows e no link da cozinha; no navegador segue o tema.
+  const pdvWood = PDV_APP || rawHash === KITCHEN_SLUG;
+  useEffect(() => {
+    if (pdvWood) document.documentElement.setAttribute("data-pdv", "wood");
+    else document.documentElement.removeAttribute("data-pdv");
+  }, [pdvWood]);
+
   // Se o usuário trocar o tema antes da conta responder, a escolha dele prevalece.
   const themeTouched = useRef(false);
   const setTweak = (key, val) => {

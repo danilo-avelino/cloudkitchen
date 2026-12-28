@@ -404,7 +404,7 @@ input, select, textarea { font-family: inherit; }
 .toast-wrap {
   position: fixed; bottom: 16px; right: 16px;
   display: flex; flex-direction: column; gap: 8px;
-  z-index: 100;
+  z-index: 500; /* acima dos modais e da Tela da cozinha */
   pointer-events: none;
 }
 .toast {
@@ -563,7 +563,7 @@ input, select, textarea { font-family: inherit; }
 .pdv-table { transition: background 500ms ease, box-shadow 500ms ease, transform 140ms ease; }
 .pdv-table:hover { transform: translateY(-3px); }
 .pdv-table:active { transform: scale(0.97); }
-.pdv-table:focus-visible { outline: 3px solid #fff; outline-offset: 6px; }
+.pdv-table:focus-visible { outline: 3px solid var(--pw-sel); outline-offset: 6px; }
 @keyframes pdvPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
 .pdv-pulse { animation: pdvPulse 1.1s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .pdv-table { transition: none; } .pdv-pulse { animation: none; } }
@@ -581,10 +581,36 @@ input, select, textarea { font-family: inherit; }
 .pdv-no-photo [data-photo] { display: none; }
 .pdv-tight { row-gap: 0.2em !important; }
 
-/* PDV · mesma madeira escura do salão em Cozinha, Caixa e Cardápio, nos dois temas do sistema.
-   pdv-paper = comanda clara e pdv-lime = pedido pronto, por cima da madeira. */
+/* PDV · cores próprias (PDV_WOOD em page-pdv.jsx). No navegador seguem o tema claro ou escuro do sistema;
+   no programa do Windows e no link da cozinha (data-pdv="wood" no <html>, posto pelo App) é a madeira escura. */
+:root {
+  --pw-bar: var(--bg-1); --pw-floor: var(--bg-0); --pw-stage: var(--bg-0); --pw-seam: var(--bg-0);
+  --pw-line: var(--line); --pw-ink: var(--fg-0); --pw-dim: var(--fg-3); --pw-box: var(--bg-3); --pw-edge: var(--line-strong);
+  --pw-gold: var(--accent-bright); --pw-gold-fg: var(--accent-fg); --pw-crit: var(--crit);
+  --pw-table: var(--bg-1); --pw-table-fg: var(--fg-2); --pw-chair: var(--line-strong);
+  --pw-lit: #cfe2e9; --pw-lit-fg: #0b4457; --pw-lit-chair: #8fb6c5;
+  --pw-tag: #16181b; --pw-tag-fg: #ffffff; --pw-place: #16181b;
+  --pw-sel: var(--fg-0); --pw-glow: transparent; --pw-glow-sel: transparent;
+  --pw-cream: #dfe3e6; --pw-up: var(--ok); --pw-attn: var(--warn); --pw-chart: color-mix(in srgb, var(--accent-bright) 50%, var(--bg-1)); --pw-mute: #646973; --pw-other: #8e8980;
+}
+[data-theme="dark"] {
+  --pw-lit: #24414d; --pw-lit-fg: #cfe9f2; --pw-lit-chair: #3f7186;
+  --pw-tag: #ffffff; --pw-tag-fg: #16181b; --pw-place: #ffffff;
+}
+[data-pdv="wood"] {
+  --pw-bar: #1c1411; --pw-floor: #261b17; --pw-stage: #2b1f1a; --pw-seam: #281c18;
+  --pw-line: #3a2a23; --pw-ink: #fff6ea; --pw-dim: #cdb9aa; --pw-box: #2f221d; --pw-edge: #6d5345;
+  --pw-gold: #ffdb70; --pw-gold-fg: #1d1d1b; --pw-crit: #ff9d92;
+  --pw-table: #5a4236; --pw-table-fg: #ebd8c6; --pw-chair: #4a372d;
+  --pw-lit: #efd9b8; --pw-lit-fg: #6b4428; --pw-lit-chair: #8a5a3c;
+  --pw-tag: #ffffff; --pw-tag-fg: #1d1d1b; --pw-place: #fff6ea;
+  --pw-sel: #ffffff; --pw-glow: rgba(255, 219, 112, 0.28); --pw-glow-sel: rgba(255, 219, 112, 0.45);
+  --pw-cream: #fff6ea; --pw-up: #bfe03a; --pw-attn: #ffdb70; --pw-chart: #b98f4e; --pw-mute: #6d5345; --pw-other: #8f7160;
+}
+/* pdv-dark = fundo das seções do PDV; pdv-paper = comanda; pdv-lime = pedido pronto. */
 .pdv-dark, .pdv-paper, .pdv-lime { color: var(--fg-1); }
-.pdv-dark {
+.pdv-dark { background: var(--bg-0); }
+[data-pdv="wood"] .pdv-dark {
   --bg-0: #261b17; --bg-1: #1c1411; --bg-2: #2f221d; --bg-3: #3a2a23; --bg-hover: #2f221d;
   --line: #3a2a23; --line-soft: #33251f; --line-strong: #6d5345;
   --fg-0: #fff6ea; --fg-1: #efe1d2; --fg-2: #dccabb; --fg-3: #cdb9aa; --fg-4: #8f7868;
@@ -600,7 +626,7 @@ input, select, textarea { font-family: inherit; }
 /* Requisições dentro do PDV do Windows: tela de toque. */
 .pdv-requests .btn, .pdv-requests .input, .pdv-requests .select { min-height: 44px; }
 .pdv-requests .btn[data-variant="primary"] svg { color: inherit !important; }
-.pdv-paper, .pdv-lime {
+[data-pdv="wood"] .pdv-paper, .pdv-lime {
   --bg-0: #fff6ea; --bg-1: #fff6ea; --bg-2: #fdeeda; --bg-3: #efd9b8; --bg-hover: #fdeeda;
   --line: #e6d2b5; --line-soft: #eedfc8; --line-strong: #c9ad86;
   --fg-0: #1d1d1b; --fg-1: #35291f; --fg-2: #54433a; --fg-3: #6b5647; --fg-4: #9a8572;
@@ -610,4 +636,4 @@ input, select, textarea { font-family: inherit; }
   --crit: #c40a12; --crit-soft: rgba(221, 12, 21, 0.12); --on-tone: #ffffff;
   color-scheme: light;
 }
-.pdv-lime { --bg-1: #a5c715; --bg-3: #93b30f; --line: #a5c715; --fg-3: #2c3300; --line-strong: #6f8800; }
+.pdv-lime, [data-pdv="wood"] .pdv-lime { --bg-1: #a5c715; --bg-3: #93b30f; --line: #a5c715; --fg-3: #2c3300; --line-strong: #6f8800; }

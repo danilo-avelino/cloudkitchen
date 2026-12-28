@@ -4,13 +4,13 @@ import { pdvSales, pdvSalesRange, pdvSalesDay, pdvAbc } from "./lib-pdv-sales.js
 import { PdvIc, PdvH2, PdvDialog, _pdvCard, _pdvBRL } from "./page-pdv.jsx";
 
 const PDV_SALES_WINDOW = 60; // dias sempre carregados: 30 e os 30 anteriores
-const PDV_BAR = "#b98f4e";
+const PDV_BAR = "var(--pw-chart)";
 const PDV_CLASS = {
-  A: { bg: "var(--accent-bright)", fg: "#1d1d1b", text: "Não podem faltar" },
+  A: { bg: "var(--accent-bright)", fg: "var(--accent-fg)", text: "Não podem faltar" },
   B: { bg: "#d98a4a", fg: "#1d1d1b", text: "Têm espaço para crescer" },
-  C: { bg: "#6d5345", fg: "#fff6ea", text: "Reveja preço, foto ou se ficam" },
+  C: { bg: "var(--pw-mute)", fg: "#fff6ea", text: "Reveja preço, foto ou se ficam" },
 };
-const PDV_FROM = { waiter: ["Garçom", "var(--accent-bright)"], qr: ["QR code da mesa", "#d98a4a"], online: ["Cardápio digital", "#a5c715"], cashier: ["Caixa", "#8f7160"] };
+const PDV_FROM = { waiter: ["Garçom", "var(--accent-bright)"], qr: ["QR code da mesa", "#d98a4a"], online: ["Cardápio digital", "#a5c715"], cashier: ["Caixa", "var(--pw-other)"] };
 const PDV_WEEK = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
 
 const _n0 = (v) => Math.round(v).toLocaleString("pt-BR");
@@ -29,7 +29,7 @@ function PdvDelta({ now, old, units, size = 14 }) {
   const d = now - old, text = units && old < 10 ? `${_n0(Math.abs(d))} un` : _pc0(Math.abs(d) / old);
   const same = text === "0%" || text === "0 un";
   return (
-    <span className="tnum" role="img" aria-label={same ? "igual" : `${d > 0 ? "subiu" : "caiu"} ${text}`} style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: size, fontWeight: 600, whiteSpace: "nowrap", color: same ? "var(--fg-3)" : d > 0 ? "#bfe03a" : "var(--warn)" }}>
+    <span className="tnum" role="img" aria-label={same ? "igual" : `${d > 0 ? "subiu" : "caiu"} ${text}`} style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: size, fontWeight: 600, whiteSpace: "nowrap", color: same ? "var(--fg-3)" : d > 0 ? "var(--pw-up)" : "var(--warn)" }}>
       {same ? "=" : <><PdvIc d={d > 0 ? "up" : "fall"} size={14} w={2.6} /></>}{text}
     </span>
   );
@@ -231,7 +231,7 @@ function PdvSales({ d, mobile, onMenu }) {
 
     grow: () => {
       const max = Math.max(1, ...s.ups.slice(0, 1).map((x) => x.diff), ...s.downs.slice(0, 1).map((x) => -x.diff));
-      const side = (t, list, up) => { const color = up ? "#bfe03a" : "var(--warn)"; return box(<>
+      const side = (t, list, up) => { const color = up ? "var(--pw-up)" : "var(--warn)"; return box(<>
         <div style={{ display: "flex", alignItems: "center", gap: 10, color }}><PdvIc d={up ? "up" : "fall"} size={20} w={2.4} /><PdvH2 style={{ fontSize: 17, fontWeight: 700 }}>{t}</PdvH2></div>
         {list.length ? <div>{list.slice(0, 6).map((x) => (
           <div key={x.key} style={{ display: "grid", gap: 7, padding: "12px 0", borderTop: _line }}>
@@ -253,15 +253,16 @@ function PdvSales({ d, mobile, onMenu }) {
 
     hours: () => {
       if (!s.hours.length) return box(<PdvNone>Nenhum pedido neste período.</PdvNone>);
+      const wood = document.documentElement.dataset.pdv === "wood"; // no navegador o fundo fica fraco, para o número ler bem nos dois temas
       const max = Math.max(...s.heat.flatMap((r) => r.cells)), slow = Math.max(0, ...s.prep.map((p) => p.min)), avg = s.heat.length > 0 && !s.hourly;
       const grid = { display: "grid", gridTemplateColumns: `${mobile ? 40 : 92}px repeat(${s.hours.length}, minmax(${mobile ? 40 : 34}px, 1fr))`, gap: mobile ? 4 : 6, alignItems: "center" };
       return cols(s.hours.length > 9 ? "minmax(0, 1fr)" : "minmax(0, 1.7fr) minmax(0, 1fr)", // muitas horas: o mapa usa a largura toda
        
-        box(<>{title("Pedidos por hora", avg ? "Média dos dias com venda. Quanto mais claro, mais movimento." : "Quanto mais claro, mais movimento.")}
+        box(<>{title("Pedidos por hora", avg ? "Média dos dias com venda. Quanto mais forte a cor, mais movimento." : "Quanto mais forte a cor, mais movimento.")}
           <div style={{ overflowX: "auto", display: "grid", gap: mobile ? 4 : 6 }}>
             <div style={{ ...grid, fontSize: 13.5, textAlign: "center", color: "var(--fg-3)" }}><span />{s.hours.map((h) => <span key={h} className="tnum">{h}h</span>)}</div>
             {s.heat.map((r) => <div key={r.weekday} style={grid}><b style={{ ..._strong, fontSize: 14 }}>{mobile ? PDV_WEEK[r.weekday].slice(0, 3) : PDV_WEEK[r.weekday]}</b>{r.cells.map((v, i) => { const a = v / max, t = v.toLocaleString("pt-BR", { maximumFractionDigits: 1 }); return (
-              <span key={i} className="tnum" aria-label={`${PDV_WEEK[r.weekday]}, ${s.hours[i]}h: ${t} pedidos`} style={{ display: "grid", placeItems: "center", height: mobile ? 44 : 50, borderRadius: 10, fontSize: 15, fontWeight: 700, background: `rgba(255,219,112,${(0.06 + a * 0.94).toFixed(2)})`, color: a > 0.47 ? "#1d1d1b" : "var(--fg-0)" }}>{t}</span>); })}</div>)}
+              <span key={i} className="tnum" aria-label={`${PDV_WEEK[r.weekday]}, ${s.hours[i]}h: ${t} pedidos`} style={{ display: "grid", placeItems: "center", height: mobile ? 44 : 50, borderRadius: 10, fontSize: 15, fontWeight: 700, background: `color-mix(in srgb, var(--accent-bright) ${((0.06 + a * 0.94) * (wood ? 100 : 55)).toFixed(0)}%, transparent)`, color: wood && a > 0.47 ? "#1d1d1b" : "var(--fg-0)" }}>{t}</span>); })}</div>)}
           </div></>),
         box(<>{title("Tempo de preparo", "Da cozinha começar até ficar pronto.")}{s.prep.length ? <div style={{ display: "grid", gap: 14 }}>{s.prep.map((p) => (
           <div key={p.hour} style={{ display: "grid", gridTemplateColumns: "38px minmax(0, 1fr) 62px", gap: 12, alignItems: "center", minHeight: 30, fontSize: 14.5, color: "var(--fg-0)" }}><b className="tnum" style={{ fontWeight: 600 }}>{p.hour}h</b><PdvBar w={slow ? p.min / slow : 0} height={12} color={p.min === slow ? "var(--warn)" : PDV_BAR} /><span className="tnum" style={{ textAlign: "right" }}>{p.min} min</span></div>))}</div>
@@ -282,7 +283,7 @@ function PdvSales({ d, mobile, onMenu }) {
         box(<>{title("Garçons", "Só o que cada um lançou no celular.")}{s.team.length ? <div>{s.team.map((w) => (
           <div key={w.name} style={{ display: "grid", gap: 12, padding: "16px 0", borderTop: _line }}>
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <span aria-hidden="true" style={{ flex: "none", display: "grid", placeItems: "center", width: 42, height: 42, borderRadius: "50%", background: "#fff6ea", color: "#1d1d1b", fontSize: 14, fontWeight: 800 }}>{w.name.slice(0, 2).toUpperCase()}</span>
+              <span aria-hidden="true" style={{ flex: "none", display: "grid", placeItems: "center", width: 42, height: 42, borderRadius: "50%", background: "var(--pw-cream)", color: "#1d1d1b", fontSize: 14, fontWeight: 800 }}>{w.name.slice(0, 2).toUpperCase()}</span>
               <span style={{ flex: 1, minWidth: 0, display: "grid", gap: 7, fontSize: 16, color: "var(--fg-0)" }}><span style={{ display: "flex", justifyContent: "space-between", gap: 10 }}><b style={{ fontWeight: 600 }}>{w.name}</b><b className="tnum" style={{ fontWeight: 700 }}>{_rs(w.v)}</b></span><PdvBar w={w.v / max} color="var(--accent-bright)" /></span>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 12, paddingLeft: mobile ? 0 : 54 }}>{stat("Mesas", _n0(w.tabs))}{stat("Média por mesa", _pdvBRL(w.perTab))}{w.dessert != null && stat("Com sobremesa", _pc0(w.dessert))}</div>
