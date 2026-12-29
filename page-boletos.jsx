@@ -246,6 +246,7 @@ const bolArquivos = (b) => [
   b.file_path && { label: "Ver boleto", busyLabel: "Abrindo…", onClick: () => bolOpenFile(b) },
   b.invoice_file_path && { label: "Ver nota", busyLabel: "Abrindo…", onClick: () => bolOpenFile(b, "invoice_file_path") },
 ].filter(Boolean);
+const BolArquivosBotoes = ({ bill }) => bolArquivos(bill).map((x) => <CkBusyButton key={x.label} size="sm" onClick={x.onClick} busyLabel={x.busyLabel}>{x.label}</CkBusyButton>);
 function BolArquivos({ bill, children }) {
   const a = bolArquivos(bill);
   if (!a.length) return children;
@@ -716,7 +717,7 @@ function Boletos({ user }) {
       {cur === "pay" && <StoneBar data={data} stone={stone} style={{ margin: "16px 32px 0" }} />}
       {cur === "pay" && (
         <CkTableCard title="A pagar" sub={stone.ready ? "Agende pela Stone ou marque o que foi feito no banco. A aprovação final do pagamento é sempre do dono, no app do banco." : "Agende no app do banco e marque aqui. A aprovação final do pagamento é sempre do dono, no banco."}
-          cols={`110px 120px minmax(200px, 1.4fr) minmax(240px, 1.5fr) 120px 150px ${(stone.ready ? 340 : 230) + (data.isOwner ? 40 : 0)}px`} minWidth={(stone.ready ? 1330 : 1200) + (data.isOwner ? 40 : 0)}
+          cols={`110px 120px minmax(200px, 1.4fr) minmax(240px, 1.5fr) 120px 150px ${(stone.ready ? 520 : 410) + (data.isOwner ? 40 : 0)}px`} minWidth={(stone.ready ? 1510 : 1380) + (data.isOwner ? 40 : 0)}
           head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Linha digitável" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
           empty={emptyMsg("Nenhum boleto a pagar.")}
           rows={F(toPay).map((b) => ({
@@ -724,11 +725,12 @@ function Boletos({ user }) {
             cells: [
               <CkCell2 tnum main={_bolDate(b.due_date)} sub={b.status === "scheduled" && b.scheduled_for ? `agendado p/ ${_bolDate(b.scheduled_for)}` : null} />,
               compCell(b),
-              <BolArquivos bill={b}><CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={b.status === "ready" && b.payment_error ? `Stone: ${b.payment_error}` : subLine(b)} /></BolArquivos>,
+              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={b.status === "ready" && b.payment_error ? `Stone: ${b.payment_error}` : subLine(b)} />,
               <span className="tnum" style={{ fontSize: 12, color: "var(--fg-2)", wordBreak: "break-all" }}>{_bolLine(b.digitable_line)}</span>,
               <span className="tnum" style={{ fontWeight: 600 }}>{_bolBRL(b.amount)}</span>,
               <BolStatusPill bill={b} />,
               <span style={{ display: "inline-flex", gap: 6, justifyContent: "flex-end" }}>
+                <BolArquivosBotoes bill={b} />
                 <CkBusyButton size="sm" onClick={() => bolCopyLine(b)} busyLabel="…" title="Copiar linha digitável">Copiar</CkBusyButton>
                 {b.status === "ready" && stone.ready && <button className="btn" data-size="sm" onClick={() => setStoneBill(b)}>Agendar na Stone</button>}
                 {b.status === "ready"
@@ -787,19 +789,22 @@ function Boletos({ user }) {
       )}
 
       {cur === "history" && (
-        <CkTableCard title="Histórico" cols={`110px 120px minmax(200px, 1.5fr) minmax(200px, 1.5fr) 120px 110px${data.isOwner ? " 40px" : ""}`} minWidth={920}
-          head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Detalhe" }, { label: "Valor", align: "right" }, { label: "Status" }, ...(data.isOwner ? [{ label: "", align: "right" }] : [])]}
+        <CkTableCard title="Histórico" cols={`110px 120px minmax(200px, 1.5fr) minmax(200px, 1.5fr) 120px 110px ${data.isOwner ? 230 : 180}px`} minWidth={1110}
+          head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Detalhe" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
           empty={emptyMsg("Nada por aqui ainda.")}
           rows={F(history).map((b) => ({
             key: b.id, onClick: b.file_path ? () => bolOpenFile(b) : undefined,
             cells: [
               <span className="tnum">{_bolDate(b.due_date)}</span>,
               compCell(b),
-              <BolArquivos bill={b}><CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={subLine(b)} /></BolArquivos>,
+              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={subLine(b)} />,
               <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{b.status === "paid" ? `Pago em ${b.paid_at ? new Date(b.paid_at).toLocaleDateString("pt-BR") : "—"}` : (b.status_reason || "—")}</span>,
               <span className="tnum">{b.amount != null ? _bolBRL(b.amount) : "—"}</span>,
               <BolStatusPill bill={b} />,
-              ...(data.isOwner ? [<BolDeleteButton bill={b} onDelete={setDelBill} />] : []),
+              <span onClick={(e) => e.stopPropagation()} style={{ display: "inline-flex", gap: 6, justifyContent: "flex-end" }}>
+                <BolArquivosBotoes bill={b} />
+                {data.isOwner && <BolDeleteButton bill={b} onDelete={setDelBill} />}
+              </span>,
             ],
           }))} />
       )}
