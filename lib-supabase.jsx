@@ -3429,7 +3429,7 @@ async function dbGetSignedUrl(path, expiresInSeconds = 3600) {
 // Fluxo e regras no banco: bill_advance / bill_review / bill_set_status /
 // supplier_approve_payment (migration 20261215130000_bills_module).
 // =====================================================================
-const _BILL_FIELDS = "*, supplier:suppliers(id, name, cnpj, payment_approved_at), subcategory:dre_subcategories(id, name)";
+const _BILL_FIELDS = "*, supplier:suppliers(id, name, cnpj, payment_approved_at, default_subcategory_id), subcategory:dre_subcategories(id, name)";
 
 async function dbBillsList(tenantId) {
   if (!isDbOnline() || !_client) return { data: [], error: new Error("DB offline") };
@@ -3564,9 +3564,10 @@ async function dbBillSetStatus(billId, status, { date = null, reason = null } = 
   return { data, error };
 }
 
-async function dbSupplierApprovePayment(supplierId, approve = true) {
+// Aprovar exige a categoria da DRE: ela classifica sozinha os próximos boletos do fornecedor.
+async function dbSupplierApprovePayment(supplierId, approve = true, subcategoryId = null) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
-  const { data, error } = await _client.rpc("supplier_approve_payment", { p_supplier: supplierId, p_approve: approve });
+  const { data, error } = await _client.rpc("supplier_approve_payment", { p_supplier: supplierId, p_approve: approve, p_subcategory: subcategoryId });
   return { data, error };
 }
 

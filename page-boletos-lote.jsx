@@ -1,14 +1,14 @@
 // page-boletos-lote.jsx — Boletos em lote: fotografa tudo, a IA junta as notas aos boletos, a pessoa confere.
 //
 // 1. Ler       → no celular a câmera abre direto e tira quantas fotos precisar; no computador, escolhe arquivos.
-//                O código de barras é decodificado aqui e a IA lê o resto (CNPJ, nº do documento…).
+//                A IA lê a foto inteira; o código de barras, quando aparece, só confere os números.
 //                Depois das fotos vem o resultado: tudo certo, ou quais fotos reenviar (com a miniatura).
 // 2. Conferir  → grupos nota + boletos (parcelas); dá para trocar o boleto de nota.
 // 3. Cadastrar → mesmo fluxo dos outros envios (fornecedor novo segue para aprovação).
 // Regras de leitura em supabase/functions/bill-batch/lote.js; a IA roda na edge fn bill-batch.
-// O lote fica salvo no aparelho até ser cadastrado. Usado no desktop e no celular (window.BoletoLoteModal).
+// Nada fica salvo entre uma abertura e outra: cada lote começa vazio. Usado no desktop e no celular (window.BoletoLoteModal).
 
-import { refazer, mesmaLeitura, notaDoGrupo, outroRecebedor } from "./supabase/functions/bill-batch/lote.js";
+import { mesmaLeitura, notaDoGrupo, outroRecebedor } from "./supabase/functions/bill-batch/lote.js";
 
 const LOTE_MAX = 100;
 const LOTE_TIPOS = "image/jpeg,image/png,image/webp,application/pdf";
@@ -28,17 +28,13 @@ async function loteReduz(file, max = 2200) {
 
 function BoletoLoteModal({ data, mobile, onClose }) {
   const { _bolBRL, _bolDate, _bolCnpj } = window;
-  const guarda = `ck_bol_lote_${data.tid}`;
-  const [leituras, setLeituras] = useState(() => {
-    try { return JSON.parse(localStorage.getItem(guarda) || "[]").map((c) => ({ ...refazer(c), ordem: c.ordem })).filter((l) => !l.erro); } catch { return []; }
-  });
+  const [leituras, setLeituras] = useState([]);
   const atual = useRef(leituras); // três fotos terminam de ler ao mesmo tempo
   const [msg, setMsg] = useState(null);
-  const [camera, setCamera] = useState(mobile && !leituras.length); // no celular abre direto; lote guardado vem antes
+  const [camera, setCamera] = useState(!!mobile); // no celular abre direto
   const [ia, setIa] = useState(null);           // resposta do classify
   const [destino, setDestino] = useState({});   // código do boleto → chave da nota | null
   const [nomes, setNomes] = useState({});       // chave da nota ou do boleto sem nota → nome digitado
-  const [cats, setCats] = useState({});
   const [extra, setExtra] = useState({});       // código do boleto → { vencimento, valor } quando o código não traz
   const [fornecedores, setFornecedores] = useState([]);
   const [fotos, setFotos] = useState([]);       // em leitura ou com erro: { id, nome, file, url, ordem, erro, tentar }
@@ -46,13 +42,15 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   const [resultado, setResultado] = useState(false);    // depois das fotos: "tudo certo" ou "reenvie estas"
   const ordem = useRef(Date.now());             // posição na pilha: as fotos terminam de ler fora de ordem
 
-  const grava = (l) => {
-    atual.current = l; setLeituras(l);
-    try { l.length ? localStorage.setItem(guarda, JSON.stringify(l)) : localStorage.removeItem(guarda); } catch { /* sem espaço: segue só na tela */ }
-  };
+  const grava = (l) => { atual.current = l; setLeituras(l); };
+  // Apaga do servidor a foto que nenhum papel do lote usa. As que foram para o cadastro nunca saem.
+  const cadastradas = useRef(new Set());
+  const apagaFoto = (path) => { if (path && !cadastradas.current.has(path) && !atual.current.some((l) => l.foto === path)) dbBillPhotosRemove([path]); };
   // Acrescenta uma leitura; o mesmo papel fotografado duas vezes entra uma vez só.
   const junta = (l) => {
-    if (atual.current.some((x) => mesmaLeitura(x, l))) return false;
+    const igual = atual.current.find((x) => mesmaLeitura(x, l));
+    if (igual && !(igual.semCodigo && !l.semCodigo) && !(igual.semChave && !l.semChave)) return false;
+    if (igual) { grava(atual.current.map((x) => (x === igual ? { ...l, ordem: x.ordem } : x))); apagaFoto(igual.foto); return true; } // a foto nova leu melhor
     grava([...atual.current, l].sort((a, b) => a.ordem - b.ordem));
     return true;
   };
@@ -73,10 +71,10 @@ function BoletoLoteModal({ data, mobile, onClose }) {
       path = up.data;
       const { data: r, error } = await dbBillBatch("read", { tenantId: data.tid, path, mime: pdf ? "application/pdf" : "image/jpeg", codigos });
       if (error) return falha(error.message, true);
-      if (!r.leituras.length) return falha(r.falhas ? "Não deu para ler o código. Fotografe mais de perto e com luz." : r.semTotal ? "Li um pedido, mas não achei o total. Fotografe a folha onde aparece o total, ou dispense esta." : "Não encontrei boleto, nota nem pedido nesta foto.");
+      if (!r.leituras.length) return falha(r.falhas ? "Achei um boleto, mas não li o valor. Fotografe mais de perto e com luz." : r.semTotal ? "Achei a nota, mas não li o total. Fotografe a folha onde aparece o total, ou dispense esta." : "Não encontrei boleto, nota nem pedido nesta foto.");
       if (atual.current.length + r.leituras.length > LOTE_MAX) return falha(`O lote aceita até ${LOTE_MAX} papéis. Cadastre este antes de continuar.`, true);
       const novas = r.leituras.filter((l, i) => junta({ ...l, ordem: f.ordem + i / 100 })).length;
-      if (!atual.current.some((l) => l.foto === path)) dbBillPhotosRemove([path]); // papel repetido: a primeira foto já está guardada
+      apagaFoto(path); // papel repetido: a primeira foto já está guardada
       if (r.falhas) return marca(`Li ${r.leituras.length} papel(éis) desta foto, mas faltou ${r.falhas}. Fotografe só o que faltou.`);
       tiraFoto(f);
       if (!novas) setMsg(`${f.nome}: este papel já estava no lote.`);
@@ -107,10 +105,21 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   const vivas = useRef(fotos); vivas.current = fotos;
   useEffect(() => () => vivas.current.forEach((f) => URL.revokeObjectURL(f.url)), []);
   const ruins = fotos.filter((f) => f.erro).length, lendo = fotos.length - ruins;
-  const fechar = () => (lendo || processando ? window.showToast?.("Espere terminar de processar", { tone: "warn" }) : onClose());
+  // Fechar descarta o lote; com papéis lidos, pede um segundo toque.
+  const avisou = useRef(false);
+  const fechar = () => {
+    if (lendo || processando) return window.showToast?.("Espere terminar de processar", { tone: "warn" });
+    if (atual.current.length && !avisou.current) {
+      avisou.current = true; setTimeout(() => { avisou.current = false; }, 5000);
+      return window.showToast?.(`Feche de novo para descartar ${atual.current.length} papel(éis) deste lote`, { tone: "warn", ttl: 5000 });
+    }
+    const paths = new Set(atual.current.map((l) => l.foto));
+    atual.current = []; paths.forEach(apagaFoto);
+    onClose();
+  };
   const tirar = (l) => {
     grava(atual.current.filter((x) => x.chave !== l.chave)); setMsg(null);
-    if (l.foto && !atual.current.some((x) => x.foto === l.foto)) dbBillPhotosRemove([l.foto]);
+    apagaFoto(l.foto);
   };
 
   const notas = leituras.filter((l) => l.tipo === "nota"), boletos = leituras.filter((l) => l.tipo === "boleto");
@@ -124,7 +133,8 @@ function BoletoLoteModal({ data, mobile, onClose }) {
     const [{ data: r, error }, f] = await Promise.all([dbBillBatch("classify", { tenantId: data.tid, leituras: atual.current }), dbListSuppliers(data.tid)]);
     if (error) { window.showToast?.(`Erro: ${error.message}`, { tone: "crit", ttl: 6000 }); return; }
     if (r.duplicados.length) {
-      grava(atual.current.filter((l) => !r.duplicados.includes(l.chave)));
+      const saem = atual.current.filter((l) => r.duplicados.includes(l.chave));
+      grava(atual.current.filter((l) => !saem.includes(l))); saem.forEach((l) => apagaFoto(l.foto));
       window.showToast?.(`${r.duplicados.length} boleto(s) já enviado(s) antes saíram do lote`, { tone: "warn", ttl: 6000 });
     }
     setFornecedores((f?.data || []).filter((s) => !String(s.cnpj || "").replace(/\D/g, "")));
@@ -139,7 +149,7 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   const venc = (b) => b.vencimento || (extra[b.chave]?.vencimento ?? b.sugestao?.vencimento) || "";
   const valorTxt = (b) => extra[b.chave]?.valor ?? (b.sugestao?.valor ? String(b.sugestao.valor).replace(".", ",") : "");
   const valor = (b) => b.valor || _loteNum(valorTxt(b));
-  const nomeDe = (g) => nomes[g.id] ?? (g.nota ? g.nota.nome : g.boletos[0].nome) ?? "";
+  const nomeDe = (g) => nomes[g.id] ?? (g.nota && !g.nota.semChave ? g.nota.nome : g.nota?.nome || g.boletos[0]?.nome) ?? "";
   const grupos = !ia ? [] : [
     ...notas.map((n) => {
       const bs = boletos.filter((b) => destino[b.chave] === n.chave), nota = notaDoGrupo(n, bs);
@@ -160,12 +170,13 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   const total = boletos.reduce((s, b) => s + (valor(b) || 0), 0);
 
   const cadastrar = async () => {
+    comBoleto.forEach((g) => [g.nota, ...g.boletos].forEach((l) => l?.foto && cadastradas.current.add(l.foto)));
     const { data: r, error } = await dbBillBatch("save", {
       tenantId: data.tid,
       grupos: comBoleto.map((g) => {
         const nome = nomeDe(g).trim(), existente = nome && fornecedores.find((s) => s.name.toLowerCase() === nome.toLowerCase());
         return {
-          nota: g.nota, subcategory_id: cats[g.id] || null,
+          nota: g.nota,
           fornecedor: g.forn ? null : { id: existente?.id || null, nome },
           boletos: g.boletos.map((b) => ({ leitura: b, vencimento: venc(b), valor: valor(b), sugestao: ia.sugestoes?.[b.chave] })),
         };
@@ -178,11 +189,8 @@ function BoletoLoteModal({ data, mobile, onClose }) {
     window.showToast?.(partes.filter(([n]) => n).map(([n, t]) => `${n} ${t}`).join(" · "), { tone: erros.length ? "warn" : "ok", ttl: 8000 });
     await data.reload();
     if (!erros.length) {
-      // Nota sem boleto não é cadastrada: a foto dela não fica solta no servidor.
-      const usadas = new Set(comBoleto.flatMap((g) => [g.nota, ...g.boletos]).map((l) => l?.foto));
-      const soltas = notas.map((n) => n.foto).filter((f) => f && !usadas.has(f));
-      if (soltas.length) dbBillPhotosRemove(soltas);
-      grava([]); onClose(); return;
+      grava([]); new Set(notas.map((n) => n.foto)).forEach(apagaFoto); // nota sem boleto não é cadastrada
+      onClose(); return;
     }
     const ficam = new Set(erros.flatMap((x) => [x.codigo, destino[x.codigo]]));
     grava(atual.current.filter((l) => ficam.has(l.chave)));
@@ -192,10 +200,10 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   const linha = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px", padding: "9px 0", borderTop: "1px solid var(--line-soft)", fontSize: 13 };
   const nomeNota = (n) => `${n.pedido ? "Pedido" : "Nota"} ${n.numero || "sem número"}`;
   const titulo = (l) => (l.tipo === "nota" ? nomeNota(l) : _bolBRL(valor(l)));
-  const detalhe = (l) => (l.tipo === "nota" ? [l.mes && `emitida em ${_loteMes(l.mes)}`, l.total && `total ${_bolBRL(l.total)}`].filter(Boolean).join(" · ") : l.consumo ? "conta de consumo" : venc(l) ? `vence ${_bolDate(venc(l))}` : "sem vencimento no código");
+  const detalhe = (l) => (l.tipo === "nota" ? [l.mes && `emitida em ${_loteMes(l.mes)}`, l.total && `total ${_bolBRL(l.total)}`].filter(Boolean).join(" · ") : l.consumo ? "conta de consumo" : venc(l) ? `vence ${_bolDate(venc(l))}` : "sem vencimento");
 
   if (camera) {
-    return <window.CameraFotos dica="Um papel por foto, com o código de barras inteiro" onClose={() => (leituras.length || fotos.length ? setCamera(false) : onClose())} onFinalizar={(l) => { setCamera(false); processa(l); }} />;
+    return <window.CameraFotos dica="Um papel por foto, inteiro e com luz" onClose={() => (leituras.length || fotos.length ? setCamera(false) : onClose())} onFinalizar={(l) => { setCamera(false); processa(l); }} />;
   }
   if (processando) {
     const { texto, feitas, total: n } = processando;
@@ -296,7 +304,7 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   }
 
   return (
-    <Modal title="Conferir o lote" subtitle={`${boletos.length} boleto(s) · ${_bolBRL(total)}. Compare com o papel antes de cadastrar.`} onClose={onClose} width={820}
+    <Modal title="Conferir o lote" subtitle={`${boletos.length} boleto(s) · ${_bolBRL(total)}. Compare com o papel antes de cadastrar.`} onClose={fechar} width={820}
       footer={<>
         <button className="btn" onClick={() => setIa(null)} style={{ marginRight: "auto" }}>Voltar</button>
         <CkBusyButton variant="primary" onClick={cadastrar} disabled={!boletos.length || faltando > 0} busyLabel="Cadastrando…">{faltando ? `Falta completar ${faltando}` : `Cadastrar ${boletos.length} boleto(s)`}</CkBusyButton>
@@ -318,6 +326,7 @@ function BoletoLoteModal({ data, mobile, onClose }) {
               </div>
               {g.contaNova && <div style={{ fontSize: 13, color: "var(--warn)", fontWeight: 600, marginBottom: 8 }}>A conta que recebe é diferente dos boletos anteriores deste fornecedor. Vai para o Financeiro revisar.</div>}
               {g.outro && <div style={{ fontSize: 13, color: "var(--warn)", fontWeight: 600, marginBottom: 8 }}>Quem recebe o boleto ({g.outro.nome || _bolCnpj(g.outro.cnpj)}) não é quem emitiu a nota. Confira se estão juntos certo; se cadastrar assim, vai para o Financeiro revisar.</div>}
+              {g.boletos.some((b) => b.semCodigo) && <div style={{ fontSize: 13, color: "var(--warn)", fontWeight: 600, marginBottom: 8 }}>Não li a linha digitável {g.boletos.length > 1 ? "de um destes boletos" : "deste boleto"}. Ele entra com os dados da foto e vai para Revisar, para digitar a linha antes de pagar.</div>}
               {!g.boletos.length && <div style={linha}><span style={{ color: "var(--fg-3)" }}>Nenhum boleto nesta nota. Ela não será cadastrada.</span></div>}
               {g.boletos.map((b, i) => (
                 <div key={b.chave} style={linha}>
@@ -334,21 +343,11 @@ function BoletoLoteModal({ data, mobile, onClose }) {
                   )}
                 </div>
               ))}
-              {g.boletos.length > 0 && (!g.forn || (data.canFinance && !g.forn.categoria)) && (
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12, paddingTop: 10 }}>
-                  {!g.forn && (
-                    <FormRow label="Fornecedor" hint={g.nota ? "Escolha um já cadastrado ou digite o nome. O CNPJ da nota fica salvo para as próximas." : g.boletos[0].cnpj ? "Confira o nome lido no boleto ou escolha um já cadastrado." : "Sem nota, o Financeiro confirma o CNPJ na revisão."}>
-                      <input className="input" list="lote-fornecedores" value={nomeDe(g)} onChange={(e) => setNomes((p) => ({ ...p, [g.id]: e.target.value }))} />
-                    </FormRow>
-                  )}
-                  {data.canFinance && !g.forn?.categoria && (
-                    <FormRow label="Categoria da DRE" hint="Sem categoria, o boleto vai para Revisar">
-                      <select className="input" value={cats[g.id] || ""} onChange={(e) => setCats((p) => ({ ...p, [g.id]: e.target.value }))}>
-                        <option value="">Selecione…</option>
-                        {data.subs.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                      </select>
-                    </FormRow>
-                  )}
+              {g.boletos.length > 0 && !g.forn && (
+                <div style={{ paddingTop: 10 }}>
+                  <FormRow label="Fornecedor" hint={g.nota ? "Escolha um já cadastrado ou digite o nome. O CNPJ da nota fica salvo para as próximas." : g.boletos[0].cnpj ? "Confira o nome lido no boleto ou escolha um já cadastrado." : "Sem nota, o Financeiro confirma o CNPJ na revisão."}>
+                    <input className="input" list="lote-fornecedores" value={nomeDe(g)} onChange={(e) => setNomes((p) => ({ ...p, [g.id]: e.target.value }))} />
+                  </FormRow>
                 </div>
               )}
             </section>

@@ -203,12 +203,36 @@ async function bolSetStatus(data, bill, status, opts, okMsg) {
   window.showToast?.(okMsg, { tone: "ok" });
   return true;
 }
-async function bolApproveSupplier(data, supplierId) {
-  const { data: n, error } = await dbSupplierApprovePayment(supplierId, true);
+async function bolApproveSupplier(data, supplierId, subcategoryId) {
+  const { data: n, error } = await dbSupplierApprovePayment(supplierId, true, subcategoryId);
   if (error) { window.showToast?.(`Erro: ${error.message}`, { tone: "crit", ttl: 5000 }); return false; }
   await data.reload();
   window.showToast?.(`Fornecedor aprovado · ${n || 0} boleto(s) cadastrado(s)`, { tone: "ok" });
   return true;
+}
+// Fornecedor novo: aprova e classifica de uma vez. Os próximos boletos dele entram sozinhos.
+function BoletoFornecedorModal({ data, grupo, onClose }) {
+  const [sub, setSub] = useState(grupo.bills.find((b) => b.subcategory_id)?.subcategory_id || grupo.supplier?.default_subcategory_id || "");
+  const aprovar = async () => { if (await bolApproveSupplier(data, grupo.supplierId, sub)) onClose(); };
+  return (
+    <Modal title="Aprovar fornecedor" subtitle={`${grupo.supplier?.name || grupo.bills[0].beneficiary_name || "Fornecedor"} · CNPJ ${_bolCnpj(grupo.supplier?.cnpj || grupo.bills[0].beneficiary_cnpj)}`} onClose={onClose} width={480}
+      footer={<>
+        <button className="btn" onClick={onClose}>Cancelar</button>
+        <CkBusyButton variant="primary" onClick={aprovar} disabled={!sub} busyLabel="Aprovando…">Aprovar e classificar</CkBusyButton>
+      </>}>
+      <div style={{ display: "grid", gap: 14 }}>
+        {grupo.bills.map((b) => (
+          <BolArquivos key={b.id} bill={b}><div className="tnum" style={{ fontSize: 13.5 }}><strong>{_bolBRL(b.amount)}</strong> · vence {_bolDate(b.due_date)}</div></BolArquivos>
+        ))}
+        <FormRow label="Categoria da DRE" hint="Vale para estes boletos e para os próximos deste fornecedor">
+          <select className="input" value={sub} onChange={(e) => setSub(e.target.value)}>
+            <option value="">Selecione…</option>
+            {data.subs.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </FormRow>
+      </div>
+    </Modal>
+  );
 }
 // Mensagem pós-envio conforme onde o boleto parou.
 function bolSubmitToast(bill, extractError) {
@@ -577,6 +601,7 @@ function Boletos({ user }) {
   const [payBill, setPayBill] = useState(null); // { bill, status }
   const [stoneBill, setStoneBill] = useState(null);
   const [delBill, setDelBill] = useState(null);
+  const [aprovar, setAprovar] = useState(null);
   const [q, setQ] = useState("");
 
   if (data.loading) return <PageLoading label="Carregando boletos…" />;
@@ -677,14 +702,14 @@ function Boletos({ user }) {
       {cur === "suppliers" && (
         <div style={{ padding: "16px 32px 0", display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ fontSize: 12.5, color: "var(--fg-2)", padding: "10px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 10 }}>
-            Confira o CNPJ no boleto e no seu cadastro antes de aprovar — é a principal proteção contra boleto falso. Aprovado, os próximos boletos desse CNPJ entram direto no contas a pagar. Agentes de IA não aprovam fornecedores.
+            Confira o CNPJ no boleto e no seu cadastro antes de aprovar — é a principal proteção contra boleto falso. Aprovado e classificado, os próximos boletos desse CNPJ entram direto no contas a pagar. Agentes de IA não aprovam fornecedores.
           </div>
           {suppliers.length > 0 && q && !suppliers.some((g) => g.bills.some((b) => bolMatch(b, q))) && <CkCard><span style={{ fontSize: 13, color: "var(--fg-3)" }}>{emptyMsg("")}</span></CkCard>}
           {suppliers.length === 0 && <CkCard><span style={{ fontSize: 13, color: "var(--fg-3)" }}>Nenhum fornecedor aguardando aprovação.</span></CkCard>}
           {suppliers.filter((g) => g.bills.some((b) => bolMatch(b, q))).map((g) => (
             <CkCard key={g.supplierId || g.bills[0].id} title={g.supplier?.name || g.bills[0].beneficiary_name || "Fornecedor"}
               sub={`CNPJ ${_bolCnpj(g.supplier?.cnpj || g.bills[0].beneficiary_cnpj)} · ${g.bills.length} boleto(s) · ${_bolBRL(sum(g.bills))}`}
-              right={g.supplierId && <CkBusyButton variant="primary" size="sm" busyLabel="Aprovando…" onClick={() => bolApproveSupplier(data, g.supplierId)}>Aprovar fornecedor</CkBusyButton>}>
+              right={g.supplierId && <button className="btn" data-variant="primary" data-size="sm" onClick={() => setAprovar(g)}>Aprovar e classificar</button>}>
               {g.bills.map((b) => (
                 <div key={b.id} className="sk-row-hover" onClick={() => setReviewBill(b)} style={{ display: "flex", gap: 12, alignItems: "center", padding: "8px 0", borderTop: "1px solid var(--line-soft)", fontSize: 13, cursor: "pointer" }}>
                   <span className="tnum" style={{ width: 90 }}>{_bolDate(b.due_date)}</span>
@@ -746,6 +771,7 @@ function Boletos({ user }) {
       {reviewBill && <BoletoReviewModal data={data} bill={reviewBill} onClose={() => setReviewBill(null)} />}
       {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}
       {stoneBill && <StoneScheduleModal data={data} bill={stoneBill} onClose={() => setStoneBill(null)} />}
+      {aprovar && <BoletoFornecedorModal data={data} grupo={aprovar} onClose={() => setAprovar(null)} />}
       {delBill && <BoletoDeleteModal data={data} bill={delBill} onClose={() => setDelBill(null)} />}
     </div>
   );
@@ -777,6 +803,6 @@ function BoletoPayModal({ data, bill, status, onClose }) {
 Object.assign(window, {
   Boletos, useBoletosData, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BolStatusPill,
   useStoneStatus, StoneBar, StoneScheduleModal, bolStoneCancel, BOL_STONE_STATUS,
-  bolCopyLine, BolCopyTodayButton, bolOpenFile, bolArquivos, bolMatch, bolSetStatus, bolApproveSupplier, bolSubmitToast,
+  bolCopyLine, BolCopyTodayButton, bolOpenFile, bolArquivos, bolMatch, bolSetStatus, bolApproveSupplier, BoletoFornecedorModal, bolSubmitToast,
   _bolBRL, _bolDate, _bolDays, _bolCnpj, _bolLine, BOL_STATUS,
 });

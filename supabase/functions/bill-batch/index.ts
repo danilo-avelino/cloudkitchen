@@ -12,10 +12,10 @@
 //   numeração do boleto e a conta que recebeu boletos anteriores do mesmo fornecedor.
 //   Sem IA, agrupa pela ordem das fotos. Nada é gravado: uma pessoa confere antes.
 //
-// POST { action: "save", tenantId, grupos: [{ nota, fornecedor, subcategory_id, boletos: [{ codigo, vencimento, valor }] }] }
+// POST { action: "save", tenantId, grupos: [{ nota, fornecedor, boletos: [{ codigo, vencimento, valor }] }] }
 //   → { resultados: [{ codigo, status, motivo }] }
 //   Insere como o usuário (RLS) e avança pelo mesmo motor dos outros envios (bill_advance):
-//   fornecedor só pelo CNPJ e, se novo, com aprovação de uma pessoa.
+//   fornecedor só pelo CNPJ e, se novo, com aprovação de uma pessoa, que também escolhe a categoria da DRE.
 //   Boleto cuja conta difere das anteriores do fornecedor, ou cujo recebedor não é o emitente da nota,
 //   para em "Revisar" (proteção contra boleto falso).
 //
@@ -167,7 +167,7 @@ async function classificar(leituras: Leitura[], fornecedores: Map<string, any>, 
     ? { n: i + 1, tipo: l.pedido ? "pedido" : "nota", numero: l.numero, mes: l.mes, emitente: l.doc, fornecedor: fornecedores.get(l.doc)?.name || l.nome, total: l.total, parcelas: l.parcelas?.length ? l.parcelas : undefined }
     : {
       n: i + 1, tipo: l.consumo ? "conta de consumo" : "boleto", valor: l.valor ?? l.sugestao?.valor, vencimento: l.vencimento ?? l.sugestao?.vencimento, banco: l.banco,
-      numero_documento: l.numeroDoc, cnpj_recebedor: l.cnpj, nome_recebedor: l.nome, conta: l.conta, campo_livre: l.chave.slice(19), fornecedor_da_conta: porConta.get(l.conta)?.name,
+      numero_documento: l.numeroDoc, cnpj_recebedor: l.cnpj, nome_recebedor: l.nome, conta: l.conta, campo_livre: l.semCodigo ? undefined : l.chave.slice(19), fornecedor_da_conta: porConta.get(l.conta)?.name,
     });
   const anthropic = new Anthropic({ apiKey: ANTHROPIC_API_KEY, timeout: 60_000, maxRetries: 1 });
   const resp = await anthropic.messages.create({
@@ -204,11 +204,13 @@ async function read(asUser: any, path: string, mime: string, codigos: unknown[])
     return { ...lerFoto(codigos, docs, hojeSP()) as { leituras: Leitura[]; falhas: number; semTotal: number }, outros: docs.filter((d) => d.tipo === "outro").length };
   };
   let r = await ler("low");
-  if (r.falhas || !r.leituras.length) {
-    const r2 = await ler("medium", " Uma leitura anterior falhou: os dígitos não conferiram. Copie a linha digitável ou a chave de acesso dígito por dígito, e confira o CNPJ.");
-    if (r2.leituras.length > r.leituras.length || (r2.leituras.length === r.leituras.length && r2.falhas < r.falhas)) r = r2;
+  // Segunda leitura só quando falta algo que faz diferença: o valor, o total ou a linha digitável do boleto.
+  const falta = (x: typeof r) => x.falhas + x.semTotal + x.leituras.filter((l) => l.semCodigo).length;
+  if (falta(r) || !r.leituras.length) {
+    const r2 = await ler("medium", " Uma leitura anterior ficou incompleta. Copie a linha digitável do boleto dígito por dígito, e procure o valor, o total, o número e o CNPJ.").catch(() => null);
+    if (r2 && (r2.leituras.length > r.leituras.length || (r2.leituras.length === r.leituras.length && falta(r2) < falta(r)))) r = r2;
   }
-  console.log(`foto lida: ${r.leituras.map((l) => (l.pedido ? "pedido" : l.tipo)).join(",") || "nada"} falhas ${r.falhas} semTotal ${r.semTotal} outros ${r.outros}`);
+  console.log(`foto lida: ${r.leituras.map((l) => (l.pedido ? "pedido" : l.tipo) + (l.semChave || l.semCodigo ? " sem código" : "")).join(",") || "nada"} falhas ${r.falhas} semTotal ${r.semTotal} outros ${r.outros}`);
   return { ...r, leituras: r.leituras.map((l) => ({ ...l, foto: path, mime })) };
 }
 
@@ -305,7 +307,6 @@ async function save(admin: any, asUser: any, userId: string, tenantId: string, g
         nfe_key: /^\d{44}$/.test(g.nota?.chave || "") ? g.nota.chave : null, invoice_number: g.nota?.numero ?? l.numeroDoc ?? null,
         issue_date: emissao ?? null, competence_date: emissao ?? (g.nota?.mes ? `${g.nota.mes}-01` : null),
         beneficiary_cnpj: outro ? l.cnpj : doc, beneficiary_name: outro ? l.nome || null : quem, supplier_id: daConta?.id ?? null,
-        subcategory_id: g.subcategory_id || null,
         description: ordenados.length > 1 && g.nota ? `Boleto ${quem || ""} ${i + 1}/${ordenados.length}`.replace(/\s+/g, " ") : null,
       }).select("id").single();
       if (error) { resultados.push({ codigo, status: "erro", motivo: error.message }); continue; }
@@ -314,7 +315,7 @@ async function save(admin: any, asUser: any, userId: string, tenantId: string, g
       const motivo = outro ? `Quem recebe este boleto (${l.nome || l.cnpj}) não é quem emitiu a nota ${g.nota.numero || ""} (${quem || g.nota.doc}). Confira se o boleto é verdadeiro.`
         : antigas?.size && l.conta && !antigas.has(l.conta) ? "A conta que recebe é diferente dos boletos anteriores deste fornecedor. Confira se o boleto é verdadeiro." : null;
       if (motivo) {
-        const { error: upErr } = await admin.from("bills").update({ status: "needs_review", status_reason: motivo, barcode: l.chave }).eq("id", ins.id);
+        const { error: upErr } = await admin.from("bills").update({ status: "needs_review", status_reason: motivo, barcode: l.semCodigo ? null : l.chave }).eq("id", ins.id);
         resultados.push(upErr ? { codigo, status: "uploaded", motivo: upErr.message } : { codigo, status: "needs_review", motivo });
         continue;
       }

@@ -82,11 +82,19 @@ test("foto: o código de barras completa o boleto que a IA não leu inteiro", ()
   assert.deepEqual([b.chave, b.cnpj, b.numeroDoc, b.sugestao], [EQUATORIAL, CNPJ, "4521/1", { valor: null, vencimento: "2027-01-10" }]);
 });
 
-test("foto: nota sem chave usa CNPJ, número e emissão; sem eles, falha", () => {
+test("foto: nota sem chave usa CNPJ, número e emissão; sem eles, basta o total", () => {
   const { leituras: [n] } = lerFoto([], [NF], HOJE);
   assert.deepEqual([n.chave, n.mes, n.emissao, n.total, n.parcelas.length], [`nf:${CNPJ}:4521`, "2026-12", "2026-12-10", 1977.7, 1]);
   assert.equal(refazer(n, HOJE).chave, n.chave);
-  assert.deepEqual(lerFoto([], [{ ...NF, cnpj: "06840748000188" }, BOL], HOJE), { leituras: [], falhas: 2, semTotal: 0 });
+  const { leituras: [s, b], falhas, semTotal } = lerFoto([], [{ ...NF, cnpj: "06840748000188" }, BOL], HOJE);
+  assert.deepEqual([s.chave, s.semChave, s.pedido, falhas, semTotal], ["nt:197770:4521:", true, undefined, 0, 0]);
+  assert.deepEqual([b.chave, b.semCodigo, b.linha, b.sugestao], [`bol:98885:2027-01-10:45211:${CNPJ}`, true, null, { valor: 988.85, vencimento: "2027-01-10" }]);
+  for (const l of [s, b]) assert.deepEqual(refazer(JSON.parse(JSON.stringify(l)), HOJE), l);
+  assert.deepEqual(lerFoto([], [{ ...NF, cnpj: null, valor: null }, { ...BOL, valor: null }], HOJE), { leituras: [], falhas: 1, semTotal: 1 });
+  assert.equal(mesmaLeitura(n, s), true);
+  const comCodigo = lerFoto([EQUATORIAL], [BOL], HOJE).leituras[0];
+  assert.equal(mesmaLeitura(comCodigo, b), true);
+  assert.equal(mesmaLeitura(b, lerFoto([], [{ ...BOL, vencimento: "2027-02-10" }], HOJE).leituras[0]), false); // outra parcela
 });
 
 test("foto com dois boletos: não troca os códigos; código sem documento também entra", () => {

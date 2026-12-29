@@ -13,6 +13,7 @@ function MobileBoletos({ user }) {
   const [payBill, setPayBill] = useState(null);
   const [stoneBill, setStoneBill] = useState(null);
   const [delBill, setDelBill] = useState(null);
+  const [aprovar, setAprovar] = useState(null);
   const [q, setQ] = useState("");
 
   if (data.loading) return <PageLoading label="Carregando boletos…" variant="cards" />;
@@ -89,7 +90,7 @@ function MobileBoletos({ user }) {
         {cur === "suppliers" && (
           <>
             <div style={{ margin: "12px 14px 0", fontSize: 12.5, color: "var(--fg-2)", padding: "10px 12px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 10 }}>
-              Confira o CNPJ no boleto antes de aprovar. Aprovado, os próximos boletos dele entram direto no contas a pagar. Agentes de IA não aprovam.
+              Confira o CNPJ no boleto antes de aprovar. Aprovado e classificado, os próximos boletos dele entram direto no contas a pagar. Agentes de IA não aprovam.
             </div>
             <CkMTitle>Fornecedores novos</CkMTitle>
             <CkMList empty={emptyMsg("Nenhum fornecedor aguardando.")} rows={suppliers.filter((g) => g.bills.some((b) => window.bolMatch(b, q))).map((g) => ({
@@ -97,7 +98,7 @@ function MobileBoletos({ user }) {
               title: g.supplier?.name || g.bills[0].beneficiary_name || "Fornecedor",
               sub: `CNPJ ${_bolCnpj(g.supplier?.cnpj || g.bills[0].beneficiary_cnpj)} · ${g.bills.length} boleto(s)`,
               value: _bolBRL(sum(g.bills)),
-              actions: g.supplierId ? [{ label: "Aprovar fornecedor", primary: true, busyLabel: "Aprovando…", onClick: () => window.bolApproveSupplier(data, g.supplierId) }] : [],
+              actions: g.supplierId ? [{ label: "Aprovar e classificar", primary: true, onClick: () => setAprovar(g) }] : [],
             }))} />
             {data.isOwner && pendingSup.length > 0 && <>
               <CkMTitle>Boletos esperando a aprovação</CkMTitle>
@@ -148,6 +149,7 @@ function MobileBoletos({ user }) {
       {reviewBill && <BoletoReviewModal data={data} bill={reviewBill} onClose={() => setReviewBill(null)} />}
       {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}
       {stoneBill && <StoneScheduleModal data={data} bill={stoneBill} onClose={() => setStoneBill(null)} />}
+      {aprovar && <window.BoletoFornecedorModal data={data} grupo={aprovar} onClose={() => setAprovar(null)} />}
       {delBill && <BoletoDeleteModal data={data} bill={delBill} onClose={() => setDelBill(null)} />}
     </MobilePage>
   );
