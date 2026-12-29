@@ -2344,13 +2344,6 @@ const AGENT_LEVEL_LABELS = { read: "Só consulta", entries: "Consulta + entradas
 const agentAccessLabel = (k) => k.user_id ? "Igual ao login" : (k.modules || []).map((id) =>
   `${AGENT_MODULES.find((m) => m.id === id)?.label || id} (${(AGENT_LEVEL_LABELS[k.access?.[id]] || AGENT_LEVEL_LABELS.read).toLowerCase()})`).join(", ");
 const agentMcpUrl = () => `${window.SK_CONFIG?.supabaseUrl || ""}/functions/v1/mcp`;
-// Pedido que a pessoa cola na conversa do Muse. A chave fica de fora: ela entra só no campo seguro de credenciais.
-const agentMusePrompt = () => `Crie um conector personalizado chamado "Cloud Kitchen" para um servidor MCP remoto.
-Endereço: ${agentMcpUrl()}
-Transporte: Streamable HTTP
-Autenticação: cabeçalho Authorization com o valor Bearer seguido da minha chave de API. Peça a chave pelo campo seguro de credenciais, nunca na conversa.
-Depois de conectar, liste as ferramentas, chame get_context para testar e salve o conector como uma habilidade para usar nas próximas conversas.
-Antes de qualquer lançamento, me mostre o item, a quantidade e a unidade e espere eu confirmar.`;
 
 async function dbListAgentKeys(tenantId) {
   if (!isDbOnline() || !_client) return { data: [], error: null };
@@ -5344,7 +5337,7 @@ Object.assign(window, {
   dbListInventories, dbLastInventory, dbInsertInventory, dbUpdateInventory, dbDeleteInventory,
   dbListMembers, dbInviteMember, dbUpdateMember, dbUpdateMemberRole, dbUpdateMemberProfile, dbRemoveMember,
   dbListAgentKeys, dbCreateAgentKey, dbRevokeAgentKey, dbGetMyAgentKey, dbConnectMyAgent, dbDisconnectMyAgent,
-  AGENT_MODULES, AGENT_LEVEL_LABELS, AGENT_USER_LEVELS, agentAccessLabel, agentMcpUrl, agentMusePrompt,
+  AGENT_MODULES, AGENT_LEVEL_LABELS, AGENT_USER_LEVELS, agentAccessLabel, agentMcpUrl,
   dbAgilizoneListAccounts, dbAgilizoneSaveAccount, dbAgilizoneToggleAccount, dbAgilizoneDiscoverBrands, dbAgilizoneSaveBrandMap,
   dbAgilizoneListBrandMap, dbAgilizoneSync, dbAgilizoneIntegrationActive,
   dbFoodyListAccounts, dbFoodySaveAccount, dbFoodyToggleAccount, dbFoodyListPointMap, dbFoodyDiscoverPoints,

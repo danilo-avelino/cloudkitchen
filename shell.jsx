@@ -48,6 +48,8 @@ function getAllowedModules(user) {
   }
   if (!loyaltyEnabled(user.tenantId)) mods = mods.filter((m) => m !== "loyalty");
   if (!pdvEnabled(user.tenantId)) mods = mods.filter((m) => m !== "pdv");
+  // Agentes de IA: aberto a todo login da unidade, por isso fora de APP_MODULES e do cadastro.
+  if (user.tenantId) mods = [...mods, "agents"];
   // Superadmin que também é membro de um tenant: módulos do tenant + plataforma.
   return isSuper ? [...mods, ...SUPERADMIN_MODULES] : mods;
 }
@@ -182,6 +184,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     { id: "finance",    label: "Financeiro",      icon: I.Finance, badge: (financeOverdue || financeSoon) || null, badgeTone: financeOverdue > 0 ? "crit" : "warn" },
     { id: "boletos",    label: "Boletos",         icon: I.Boleto },
     { id: "dre",        label: "DRE & Fechamento", icon: I.Lock },
+    { id: "agents",     label: "Agentes de IA",   icon: I.Command },
     { id: "settings",   label: "Configurações",   icon: I.Settings },
   ].filter((item) => has(item.id))
    // Módulos da rede: além do gate de módulos, dependem do tipo/vínculo do
@@ -300,8 +303,11 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
         )}
       </nav>
 
-      {navById.settings && (
-        <div style={{ padding: "0 12px 8px" }}>{renderNavItem(navById.settings)}</div>
+      {(navById.agents || navById.settings) && (
+        <div style={{ padding: "0 12px 8px", display: "flex", flexDirection: "column", gap: 2 }}>
+          {navById.agents && renderNavItem(navById.agents)}
+          {navById.settings && renderNavItem(navById.settings)}
+        </div>
       )}
 
       {/* Usuário */}
@@ -333,7 +339,6 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
   const op = MOCK.opById(scope);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef(null);
-  const [agentOpen, setAgentOpen] = useState(false);
   const [tenantMenuOpen, setTenantMenuOpen] = useState(false);
   const tenantMenuRef = useRef(null);
   const tenants = Array.isArray(user?.tenants) ? user.tenants : [];
@@ -376,6 +381,7 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
     cmv: "CMV & margem",
     finance: "Financeiro",
     dre: "DRE & Fechamento",
+    agents: "Agentes de IA",
     settings: "Configurações",
   };
   const initials = user?.avatar || user?.name?.split(" ").map((n) => n[0]).slice(0, 2).join("") || "?";
@@ -479,16 +485,6 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
                   {ROLE_LABEL[user.role] || user.role}
                 </div>
               </div>
-              {user.tenantId && (
-                <button className="sk-menuitem" onClick={() => { setUserMenuOpen(false); setAgentOpen(true); }} style={{
-                  display: "flex", alignItems: "center", gap: 8,
-                  width: "100%", padding: "9px 10px", marginTop: 4,
-                  background: "transparent", border: "none", borderRadius: 8,
-                  color: "var(--fg-1)", fontSize: 13, fontWeight: 500, cursor: "pointer", textAlign: "left",
-                }}>
-                  <I.Command size={13} />Meu agente de IA (Muse)
-                </button>
-              )}
               <button className="sk-menuitem" onClick={onLogout} style={{
                 display: "flex", alignItems: "center", gap: 8,
                 width: "100%", padding: "9px 10px", marginTop: 4,
@@ -501,7 +497,6 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
           )}
         </div>
       )}
-      {agentOpen && <window.AgentConnect user={user} onClose={() => setAgentOpen(false)} />}
     </header>
   );
 }

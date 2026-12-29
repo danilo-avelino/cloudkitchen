@@ -36,8 +36,6 @@ function MobileSettings() {
   const [users, setUsers] = useState([]);
   const [editOp, setEditOp] = useState(null);     // { initial } | { create:true }
   const [editUser, setEditUser] = useState(null); // { initial } | { create:true }
-  const [agentKeys, setAgentKeys] = useState([]);
-  const [agentSheet, setAgentSheet] = useState(null); // { create:true } | { key }
 
   useEffect(() => {
     if (dbStatus.state === "checking") return;
@@ -52,11 +50,10 @@ function MobileSettings() {
         if (!tid) return;
         setOwnerId(ctx.member?.role === "owner" ? ctx.user.id : null);
         setSource("db");
-        const [opsRes, memRes, keysRes] = await Promise.all([dbListOperations(tid), dbListMembers?.(tid) || { data: [] }, dbListAgentKeys(tid)]);
+        const [opsRes, memRes] = await Promise.all([dbListOperations(tid), dbListMembers?.(tid) || { data: [] }]);
         if (cancelled) return;
         if (opsRes.source === "db") setOps((opsRes.data || []).map((r) => ({ id: r.id, slug: r.slug, name: r.name, short: r.short_label, color: r.color, iFood: r.ifood_handle })));
         if (memRes?.data) setUsers(memRes.data);
-        if (keysRes?.data) setAgentKeys(keysRes.data);
       } finally { if (!cancelled) setPageLoading(false); }
     })();
     return () => { cancelled = true; };
@@ -64,7 +61,6 @@ function MobileSettings() {
 
   const reloadOps = async () => { if (tenantId) { const { data } = await dbListOperations(tenantId); if (data) setOps(data.map((r) => ({ id: r.id, slug: r.slug, name: r.name, short: r.short_label, color: r.color, iFood: r.ifood_handle }))); } };
   const reloadUsers = async () => { if (tenantId) { const r = await dbListMembers?.(tenantId); if (r?.data) setUsers(r.data); } };
-  const reloadAgentKeys = async () => { if (tenantId) { const r = await dbListAgentKeys(tenantId); if (r?.data) setAgentKeys(r.data); } };
 
   // ===== operações =====
   const saveOp = async (draft, initial) => {
@@ -113,7 +109,6 @@ function MobileSettings() {
       <SegTabs value={tab} onChange={setTab} options={[
         { id: "operations", label: "Operações", count: ops.length },
         { id: "users", label: "Usuários", count: users.length },
-        { id: "agents", label: "Agentes", count: agentKeys.filter((k) => !k.revoked_at).length },
       ]} />
 
       {tab === "operations" ? (
@@ -143,35 +138,6 @@ function MobileSettings() {
           </MobileScroll>
           <MobileBottomBar>
             <MPrimaryButton onClick={() => setEditOp({ create: true })}><I.Plus size={16} />Nova operação</MPrimaryButton>
-          </MobileBottomBar>
-        </>
-      ) : tab === "agents" ? (
-        <>
-          <MobileScroll style={{ padding: "12px 14px" }}>
-            <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginBottom: 10 }}>
-              Cada pessoa conecta o próprio agente (Muse, Claude e outros) no menu, com o acesso do login dela. Aqui você vê e revoga todas as conexões e cria chaves avulsas. Tudo fica registrado.
-            </div>
-            {agentKeys.length === 0 ? (
-              <div style={{ textAlign: "center", padding: "32px 12px", color: "var(--fg-3)", fontSize: 13 }}>Nenhuma chave criada.</div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {agentKeys.map((k) => (
-                  <MobileCard key={k.id} onClick={() => setAgentSheet({ key: k })}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{k.name}</div>
-                        <div style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>{k.key_prefix}… · {agentAccessLabel(k)}</div>
-                      </div>
-                      <span style={{ fontSize: 11, fontWeight: 600, color: k.revoked_at ? "var(--crit)" : "var(--ok)", flexShrink: 0 }}>{k.revoked_at ? "Revogada" : "Ativa"}</span>
-                      <I.Chevron size={14} style={{ color: "var(--fg-3)", transform: "rotate(-90deg)", flexShrink: 0 }} />
-                    </div>
-                  </MobileCard>
-                ))}
-              </div>
-            )}
-          </MobileScroll>
-          <MobileBottomBar>
-            <MPrimaryButton onClick={() => setAgentSheet({ create: true })}><I.Plus size={16} />Nova chave</MPrimaryButton>
           </MobileBottomBar>
         </>
       ) : (
@@ -217,13 +183,6 @@ function MobileSettings() {
           onSave={async (u) => { const ok = await saveUser(u, editUser.initial || null); if (ok) setEditUser(null); return ok; }}
           onDelete={ownerId && editUser.initial?.userId && editUser.initial.userId !== ownerId ? () => removeUser(editUser.initial) : null}
         />
-      )}
-      {agentSheet?.create && (
-        <AgentKeyCreateSheet tenantId={tenantId} onClose={() => setAgentSheet(null)} onCreated={reloadAgentKeys} />
-      )}
-      {agentSheet?.key && (
-        <AgentKeyDetailSheet tenantId={tenantId} agentKey={agentSheet.key} onClose={() => setAgentSheet(null)}
-          onRevoked={() => { setAgentSheet(null); reloadAgentKeys(); }} />
       )}
     </MobilePage>
   );
@@ -430,116 +389,5 @@ function UserFormSheet({ initial, ops, onClose, onSave, onDelete }) {
 }
 
 const _stMini = { height: 44, padding: "0 12px", borderRadius: 8, flexShrink: 0, background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)", fontSize: 13, fontWeight: 600 };
-
-// ===== Agentes de IA (chaves de API do MCP) =====
-// Módulos, níveis de acesso e textos de conexão ficam em lib-supabase.jsx.
-const _stCopy = async (text, label) => { try { await navigator.clipboard.writeText(text); window.showToast?.(`${label} copiado`, { tone: "ok", ttl: 1800 }); } catch {} };
-const _stFmt = (iso) => iso ? new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "—";
-
-function AgentKeyCreateSheet({ tenantId, onClose, onCreated }) {
-  const [name, setName] = useState("");
-  const [access, setAccess] = useState({}); // { módulo: nível }; ausente = sem acesso
-  const [saving, setSaving] = useState(false);
-  const savingRef = useRef(false);
-  const [createdKey, setCreatedKey] = useState(null);
-  const valid = name.trim() && Object.keys(access).length > 0;
-  const setLevel = (id, level) => setAccess((cur) => {
-    const next = { ...cur };
-    if (level) next[id] = level; else delete next[id];
-    return next;
-  });
-
-  const submit = async () => {
-    if (savingRef.current || !valid) return;
-    savingRef.current = true; setSaving(true);
-    try {
-      const { data, error } = await dbCreateAgentKey(tenantId, { name: name.trim(), access });
-      if (error) { window.showToast?.(`Erro: ${error.message}`, { tone: "crit", ttl: 4500 }); return; }
-      setCreatedKey(data.key); onCreated();
-    } finally { savingRef.current = false; setSaving(false); }
-  };
-
-  if (createdKey) {
-    return (
-      <FullSheet title="Chave criada" subtitle="Copie agora: ela não será exibida de novo." onBack={onClose}
-        footer={<MPrimaryButton onClick={onClose}>Concluir</MPrimaryButton>}>
-        <MField label="Chave de API">
-          <div style={{ display: "flex", gap: 6 }}>
-            <input readOnly value={createdKey} style={{ ...mInput, flex: 1, fontFamily: "var(--mono)", fontSize: 12 }} />
-            <button onClick={() => _stCopy(createdKey, "Chave")} style={_stMini}>Copiar</button>
-          </div>
-        </MField>
-        <MField label="Mensagem para colar no Muse" hint="A chave vai só no campo seguro que o Muse abrir. Não cole a chave na conversa.">
-          <textarea readOnly rows={7} value={agentMusePrompt()} style={{ ...mInput, height: "auto", padding: 10, fontSize: 12, resize: "none" }} />
-          <button onClick={() => _stCopy(agentMusePrompt(), "Texto")} style={{ ..._stMini, width: "100%", marginTop: 6 }}>Copiar mensagem</button>
-        </MField>
-        <MField label="Endereço MCP" hint="Envie o cabeçalho Authorization: Bearer <chave>.">
-          <div style={{ display: "flex", gap: 6 }}>
-            <input readOnly value={agentMcpUrl()} style={{ ...mInput, flex: 1, fontFamily: "var(--mono)", fontSize: 12 }} />
-            <button onClick={() => _stCopy(agentMcpUrl(), "Endereço")} style={_stMini}>Copiar</button>
-          </div>
-        </MField>
-      </FullSheet>
-    );
-  }
-
-  return (
-    <FullSheet title="Nova chave de agente" subtitle="Chave avulsa, sem login. Escolha o acesso por módulo" onBack={saving ? undefined : onClose}
-      footer={<MPrimaryButton onClick={submit} disabled={!valid} loading={saving}>Criar chave</MPrimaryButton>}>
-      <MField label="Nome do agente"><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Muse do estoquista" autoFocus style={mInput} /></MField>
-      {AGENT_MODULES.map((m) => (
-        <MField key={m.id} label={m.label}>
-          <select value={access[m.id] || ""} onChange={(e) => setLevel(m.id, e.target.value)} style={mInput}>
-            <option value="">Sem acesso</option>
-            {m.levels.map((l) => <option key={l} value={l}>{AGENT_LEVEL_LABELS[l]}</option>)}
-          </select>
-        </MField>
-      ))}
-    </FullSheet>
-  );
-}
-
-function AgentKeyDetailSheet({ tenantId, agentKey, onClose, onRevoked }) {
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
-  const revoke = async () => {
-    if (busyRef.current) return;
-    busyRef.current = true; setBusy(true);
-    try {
-      const { error } = await dbRevokeAgentKey(tenantId, agentKey.id);
-      if (error) { window.showToast?.(`Erro: ${error.message}`, { tone: "crit", ttl: 4500 }); return; }
-      window.showToast?.(`Chave de ${agentKey.name} revogada`, { tone: "warn" }); onRevoked();
-    } finally { busyRef.current = false; setBusy(false); }
-  };
-  const row = (label, value) => (
-    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "10px 0", borderBottom: "1px solid var(--line)", fontSize: 13 }}>
-      <span style={{ color: "var(--fg-3)" }}>{label}</span><span style={{ color: "var(--fg-0)", textAlign: "right" }}>{value}</span>
-    </div>
-  );
-  return (
-    <FullSheet title={agentKey.name} subtitle={`${agentKey.key_prefix}…`} onBack={busy ? undefined : onClose}>
-      {row("Acesso", agentAccessLabel(agentKey))}
-      {row("Criada", _stFmt(agentKey.created_at))}
-      {row("Último uso", _stFmt(agentKey.last_used_at))}
-      {row("Status", agentKey.revoked_at ? `Revogada em ${_stFmt(agentKey.revoked_at)}` : "Ativa")}
-      {!agentKey.revoked_at && (
-        <div style={{ marginTop: 18 }}>
-          {!confirm ? (
-            <button onClick={() => setConfirm(true)} style={{ width: "100%", height: 48, borderRadius: 10, background: "transparent", border: "1px solid var(--crit-line)", color: "var(--crit)", fontSize: 14, fontWeight: 600 }}>Revogar chave</button>
-          ) : (
-            <div style={{ padding: 12, borderRadius: 10, background: "var(--crit-soft)", border: "1px solid var(--crit-line)" }}>
-              <div style={{ fontSize: 12.5, color: "var(--fg-1)", marginBottom: 10 }}>O agente perde o acesso na hora. Não dá para desfazer.</div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <button onClick={() => setConfirm(false)} disabled={busy} style={{ flex: 1, height: 46, borderRadius: 10, background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)", fontSize: 14 }}>Cancelar</button>
-                <button onClick={revoke} disabled={busy} style={{ flex: 1, height: 46, borderRadius: 10, background: "var(--crit)", border: "none", color: "#fff", fontSize: 14, fontWeight: 600, opacity: busy ? 0.7 : 1 }}>{busy ? "Revogando…" : "Revogar"}</button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </FullSheet>
-  );
-}
 
 window.MobileSettings = MobileSettings;

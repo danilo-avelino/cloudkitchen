@@ -1,9 +1,9 @@
 // mcp · servidor MCP remoto (Streamable HTTP, stateless) para agentes de IA.
 //
 // Auth: `Authorization: Bearer ck_...`, validada pelo hash SHA-256 em agent_api_keys.
-//   - chave pessoal (menu do usuário > Meu agente de IA): roda como o próprio login; módulos,
+//   - chave pessoal (módulo Agentes de IA): roda como o próprio login; módulos,
 //     marcas e o nível (só leitura ou total, em Configurações > Usuários) são relidos do banco a cada chamada.
-//   - chave de agente (Configurações > Agentes): roda como um usuário-bot, com nível por módulo.
+//   - chave de agente (módulo Agentes de IA, avulsa): roda como um usuário-bot, com nível por módulo.
 // Cada ferramenta roda numa transação Postgres com `SET LOCAL ROLE authenticated` e
 // `request.jwt.claims.sub` = esse usuário — ou seja, a RLS do app vale igual para o agente
 // (can_access_module, has_tenant_role, triggers). Toda chamada vai para agent_audit_log.

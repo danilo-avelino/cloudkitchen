@@ -15,6 +15,7 @@
 | 3 | `supabase/functions/agent-keys/index.ts` | `connect` / `disconnect` (qualquer membro, só para si); `create` com `access`; `revoke` de chave pessoal não remove a pessoa. Deploy com `verify_jwt = true`. |
 | 4 | `supabase/functions/update-member/index.ts`, `supabase/functions/invite-member/index.ts` | Gravam `agent_access`. **Correção de segurança:** só owner/admin edita usuários (antes, gestor podia virar dono ou trocar a senha dele); só owner mexe em owner; senha de conta usada em outra unidade ou de superadmin não é trocada; convite não sobrescreve quem já é da unidade. Deploy com o mesmo `verify_jwt` que já têm. |
 | 5 | `agent-connect.jsx` (novo), `src/legacy.js`, `shell.jsx`, `mobile-shell.jsx`, `lib-supabase.jsx`, `page-settings.jsx`, `page-mobile-settings.jsx` | "Meu agente de IA (Muse)" no menu do usuário, com a mensagem pronta já com a chave; lista em Configurações > Agentes. |
+| 6 | `page-agents.jsx`, `page-mobile-agents.jsx` (novos; substituem `agent-connect.jsx` e as abas de Configurações) | Publicado em 2026-12-29. Módulo "Agentes de IA" (`#/agentes`) para todos os logins da unidade; a lista de chaves só aparece para owner/admin. Só front. |
 
 **Ordem obrigatória:** as duas migrations → `mcp`, `agent-keys`, `update-member` e `invite-member` → front. A função `mcp` nova sem as colunas `access`, `user_id` e `agent_access` recusa todas as chaves.
 

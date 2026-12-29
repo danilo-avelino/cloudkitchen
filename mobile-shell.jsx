@@ -6,7 +6,7 @@
 // permite lançar mobile PÁGINA POR PÁGINA sem quebrar o resto.
 
 // id → componente mobile dedicado (lidos lazy do window no render).
-const MOBILE_PAGE_IDS = ["dashboard", "stock", "purchases", "requests", "revenue", "cmv", "production", "finance", "recipes", "settings", "dre", "delivery", "cardapio", "crm", "loyalty", "pdv", "staff", "supply", "distribution", "boletos"];
+const MOBILE_PAGE_IDS = ["dashboard", "stock", "purchases", "requests", "revenue", "cmv", "production", "finance", "recipes", "settings", "dre", "delivery", "cardapio", "crm", "loyalty", "pdv", "staff", "supply", "distribution", "boletos", "agents"];
 
 // Config de navegação (espelha shell.jsx · label + ícone por módulo).
 const MNAV = [
@@ -29,24 +29,24 @@ const MNAV = [
   { id: "finance",      label: "Financeiro",       icon: "Finance" },
   { id: "boletos",      label: "Boletos",          icon: "Boleto" },
   { id: "dre",          label: "DRE & Fechamento", icon: "Lock" },
+  { id: "agents",       label: "Agentes de IA", short: "Agentes", icon: "Command" },
   { id: "settings",     label: "Configurações",    icon: "Settings" },
 ];
 const MNAV_BY_ID = Object.fromEntries(MNAV.map((n) => [n.id, n]));
 
 // Ordem de prioridade pra escolher os 4 atalhos da bottom nav.
-const MNAV_PRIORITY = ["dashboard", "requests", "stock", "purchases", "production", "pdv", "revenue", "cmv", "finance", "boletos", "dre", "recipes", "delivery", "supply", "distribution", "cardapio", "crm", "loyalty", "staff", "settings"];
+const MNAV_PRIORITY = ["dashboard", "requests", "stock", "purchases", "production", "pdv", "revenue", "cmv", "finance", "boletos", "dre", "recipes", "delivery", "supply", "distribution", "cardapio", "crm", "loyalty", "staff", "settings", "agents"];
 
 const M_TITLE = {
   dashboard: "Dashboard", stock: "Estoque", production: "Produção", supply: "Cadeia de suprimentos",
   distribution: "Central", recipes: "Fichas técnicas", revenue: "Faturamento",
   delivery: "Logística", cardapio: "Cardápio", crm: "CRM", loyalty: "Cartão Fidelidade", pdv: "PDV", staff: "Escala", requests: "Requisições",
   purchases: "Compras", cmv: "CMV & margem", finance: "Financeiro", boletos: "Boletos", dre: "DRE",
-  settings: "Configurações", saas: "Gestão SaaS",
+  agents: "Agentes de IA", settings: "Configurações", saas: "Gestão SaaS",
 };
 
 function MobileApp({ t, setTweak, scope, setScope, page, setPage, toasts, user, onLogout, onSwitchTenant }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [agentOpen, setAgentOpen] = useState(false);
   const allowed = (typeof getAllowedModules === "function" ? getAllowedModules(user) : ["dashboard"])
     .filter((id) => id !== "saas"); // superadmin de plataforma não tem fluxo mobile
 
@@ -116,11 +116,9 @@ function MobileApp({ t, setTweak, scope, setScope, page, setPage, toasts, user, 
           onSwitchTenant={onSwitchTenant}
           onToggleTheme={() => setTheme(t?.theme === "dark" ? "light" : "dark")}
           onLogout={onLogout}
-          onOpenAgent={() => { setDrawerOpen(false); setAgentOpen(true); }}
           onClose={() => setDrawerOpen(false)}
         />
       )}
-      {agentOpen && <window.AgentConnect mobile user={user} onClose={() => setAgentOpen(false)} />}
 
       <Toasts toasts={toasts} />
     </div>
@@ -143,7 +141,7 @@ function BottomNavItem({ nav, active, onClick }) {
   );
 }
 
-function MobileDrawer({ allowed, page, user, theme, onNavigate, onSwitchTenant, onToggleTheme, onLogout, onOpenAgent, onClose }) {
+function MobileDrawer({ allowed, page, user, theme, onNavigate, onSwitchTenant, onToggleTheme, onLogout, onClose }) {
   const tenants = Array.isArray(user?.tenants) ? user.tenants : [];
   const items = allowed.map((id) => MNAV_BY_ID[id]).filter(Boolean);
   const initials = user?.name?.split(" ").map((n) => n[0]).slice(0, 2).join("") || "?";
@@ -229,13 +227,8 @@ function MobileDrawer({ allowed, page, user, theme, onNavigate, onSwitchTenant, 
           )}
         </div>
 
-        {/* Rodapé: agente + tema + sair */}
+        {/* Rodapé: tema + sair */}
         <div style={{ padding: "10px 10px calc(10px + env(safe-area-inset-bottom))", borderTop: "1px solid var(--line)" }}>
-          {user?.tenantId && (
-            <button onClick={onOpenAgent} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "12px 10px", borderRadius: 8, border: "none", background: "transparent", color: "var(--fg-1)", textAlign: "left" }}>
-              <I.Command size={17} /><span style={{ fontSize: 14 }}>Meu agente de IA (Muse)</span>
-            </button>
-          )}
           <button onClick={onToggleTheme} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "12px 10px", borderRadius: 8, border: "none", background: "transparent", color: "var(--fg-1)", textAlign: "left" }}>
             {theme === "dark" ? <I.Sun size={17} /> : <I.Moon size={17} />}
             <span style={{ fontSize: 14 }}>{theme === "dark" ? "Tema claro" : "Tema escuro"}</span>
@@ -283,7 +276,7 @@ function DesktopPageRender({ page, Comp, scope, setPage, user, onLogout }) {
 // Nome do componente mobile dedicado por página.
 function mobileCompName(page) {
   return { dashboard: "MobileDashboard", stock: "MobileStock", purchases: "MobilePurchases", requests: "MobileRequestsBoard", revenue: "MobileRevenue", cmv: "MobileCMV", production: "MobileProduction", finance: "MobileFinance", recipes: "MobileRecipes", settings: "MobileSettings",
-    dre: "MobileDre", delivery: "MobileDelivery", cardapio: "MobileCardapio", crm: "MobileCRM", loyalty: "MobileFidelidade", pdv: "MobilePdv", staff: "MobileEscala", boletos: "MobileBoletos", supply: "MobileSupply", distribution: "MobileDistribution" }[page] || null;
+    dre: "MobileDre", delivery: "MobileDelivery", cardapio: "MobileCardapio", crm: "MobileCRM", loyalty: "MobileFidelidade", pdv: "MobilePdv", staff: "MobileEscala", boletos: "MobileBoletos", supply: "MobileSupply", distribution: "MobileDistribution", agents: "MobileAgents" }[page] || null;
 }
 // Nome do componente desktop por página (globais).
 function desktopCompName(page) {
@@ -292,7 +285,7 @@ function desktopCompName(page) {
     distribution: "CentralDistribuicao", recipes: "Recipes", revenue: "Revenue",
     delivery: "DeliveryTimes", cardapio: "Cardapio", crm: "CRM", loyalty: "Fidelidade", pdv: "Pdv", staff: "Escala", requests: "Requests",
     purchases: "Purchases", cmv: "CMV", finance: "Finance", boletos: "Boletos", dre: "Dre",
-    settings: "Settings", saas: "SuperAdmin",
+    agents: "Agents", settings: "Settings", saas: "SuperAdmin",
   }[page] || null;
 }
 

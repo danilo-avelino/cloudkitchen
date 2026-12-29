@@ -32,6 +32,7 @@ const PAGE_SLUGS = {
   finance:   "financeiro",
   boletos:   "boletos",
   dre:       "dre",
+  agents:    "agentes",
   settings:  "configuracoes",
   saas:      "admin",
 };
@@ -142,7 +143,7 @@ export function App() {
   const page = allowedPages.includes(pageRaw) ? pageRaw : (allowedPages[0] || "dashboard");
   // Usuário "só-mobile": único módulo permitido é "requests" → entra direto na tela
   // mobile e não vê o "Abrir app completo" (não há mais nada pra abrir).
-  const mobileOnly = allowedPages.length === 1 && allowedPages[0] === "requests";
+  const mobileOnly = allowedPages.every((m) => m === "requests" || m === "agents") && allowedPages[0] === "requests";
   const setPage = (next) => {
     if (!allowedPages.includes(next)) {
       window.showToast?.("Sem acesso a esse módulo. Fale com o admin.", { tone: "warn", ttl: 3500 });
@@ -359,6 +360,7 @@ function AppShell({ t, setTweak, scope, setScope, page, setPage, opMenuOpen, set
           {page === "finance"   && <Finance />}
           {page === "boletos"   && <Boletos />}
           {page === "dre"       && <Dre />}
+          {page === "agents"    && <Agents user={user} />}
           {page === "settings"  && <Settings />}
         </div>
 
