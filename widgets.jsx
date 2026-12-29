@@ -255,6 +255,7 @@ const MOVEMENT_ORIGIN_META = {
   supply_transfer:         { label: "Rede",           tone: "info",    hint: "Transferência da rede de suprimentos" },
   supply_transfer_kitchen: { label: "Rede · cozinha", tone: "warn",    hint: "Recebido da rede direto na cozinha (consumo imediato)" },
   closing_count:           { label: "Inventário",     tone: "neutral", hint: "Ajuste de contagem física" },
+  receipt_photo:           { label: "Nota por foto",  tone: "neutral", hint: "Entrada conferida pela foto da nota" },
   kitchen_request:         { label: "Requisição",     tone: "neutral", hint: "Baixa por requisição da cozinha" },
 };
 function movementOrigin(mv) {

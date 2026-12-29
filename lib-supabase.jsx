@@ -3501,6 +3501,38 @@ async function dbBillPhotosRemove(paths) {
 }
 
 // Lote (edge fn bill-batch): read (IA lê uma foto) | classify (IA junta notas e boletos) | save.
+// Recebimento por foto da nota (edge fn receipt-read + RPC stock_receipt_confirm).
+async function dbReceiptRead(payload) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  try {
+    const { data: { session } } = await _client.auth.getSession();
+    if (!session) return { data: null, error: new Error("Não autenticado") };
+    const res = await fetch(window.SK_CONFIG?.supabaseUrl + "/functions/v1/receipt-read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + session.access_token },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json) return { data: null, error: Object.assign(new Error(json?.error || `[${res.status}] ${res.statusText}`), { status: res.status }) };
+    return { data: json, error: null };
+  } catch (e) {
+    return { data: null, error: e };
+  }
+}
+async function dbReceiptAliases(tenantId) {
+  const todas = [];
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await _client.from("stock_receipt_aliases").select("fornecedor, descricao, unidade, stock_item_id, fator")
+      .eq("tenant_id", tenantId).order("updated_at", { ascending: false }).order("descricao").range(de, de + 999);
+    if (error) return { data: null, error };
+    todas.push(...data);
+    if (data.length < 1000) return { data: todas, error: null };
+  }
+}
+async function dbReceiptConfirm(tenantId, id, nota, itens) {
+  return _client.rpc("stock_receipt_confirm", { p_tenant: tenantId, p_id: id, p_nota: nota, p_itens: itens });
+}
+
 async function dbBillBatch(action, payload) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   try {
@@ -5291,7 +5323,7 @@ Object.assign(window, {
   dbInsertDreSubcategory, dbUpdateDreSubcategory, dbDeleteDreSubcategory,
   dbRevenueDaily, dbRevenueMonthly, dbStockSummary, topConsumedItems, dbListConsumptionMovements, dbListSharedSplits, dbListSalmonRequested,
   dbUploadEvidence, dbGetSignedUrl,
-  dbBillsList, dbBillExtract, dbBillSubmit, dbBillBatch, dbBillPhotoUpload, dbBillPhotosRemove, dbBillReview, dbBillSetStatus, dbSupplierApprovePayment, dbBillDelete, dbBillFileUrl, dbStonePayments,
+  dbBillsList, dbBillExtract, dbBillSubmit, dbReceiptRead, dbReceiptAliases, dbReceiptConfirm, dbBillBatch, dbBillPhotoUpload, dbBillPhotosRemove, dbBillReview, dbBillSetStatus, dbSupplierApprovePayment, dbBillDelete, dbBillFileUrl, dbStonePayments,
   dbCrmListContacts, dbCrmInsertContact, dbCrmUpdateContact, dbCrmDeleteContact,
   dbCrmGetOrCreateDefaultPipeline, dbCrmListDeals, dbCrmInsertDeal, dbCrmUpdateDeal, dbCrmDeleteDeal,
   dbCrmWhatsappStatus,

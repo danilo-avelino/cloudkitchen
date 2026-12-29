@@ -1,0 +1,264 @@
+// page-recebimento-foto.jsx — Receber mercadoria pela foto da nota ou da notinha.
+//
+// 1. Fotos    → lidas pela edge fn receipt-read (uma chamada barata por foto; nada é gravado).
+// 2. Conferir → cada linha da nota aparece ao lado do insumo; a pessoa marca "Bateu" ou "Não entra".
+// 3. Entrada  → RPC stock_receipt_confirm: tudo ou nada, e guarda o casamento para a próxima nota.
+// Casamento, unidades e junção de folhas em supabase/functions/receipt-read/nota.js.
+// O que falta conferir fica salvo no aparelho. Usado no desktop e no celular (window.StockReceiptModal).
+
+import { candidatos, casar, chaveFornecedor, contaNaoFecha, fatorPadrao, juntarNotas, norm } from "./supabase/functions/receipt-read/nota.js";
+
+const RECEB_TIPOS = "image/jpeg,image/png,image/webp,application/pdf";
+const _rNum = (v) => { const s = String(v ?? "").trim(), n = Number(s.includes(",") ? s.replace(/\./g, "").replace(",", ".") : s); return n > 0 ? n : null; };
+const _rTxt = (n) => (n ? String(Math.round(n * 10000) / 10000).replace(".", ",") : "");
+const _rBRL = (n) => (n == null ? "—" : Number(n).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }));
+const _rDia = (iso) => (iso.length === 10 ? iso.split("-").reverse().join("/") : new Date(iso).toLocaleDateString("pt-BR"));
+const _rBase64 = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(",")[1]); r.onerror = () => no(new Error("Não foi possível abrir o arquivo.")); r.readAsDataURL(blob); });
+
+// Linha pronta para conferir: quantidade e custo já na unidade do estoque (texto, porque são editáveis).
+function recebCalcula(l, fator) {
+  const custo = l.q && fator && (l.vt || l.vu) ? (l.vt ? l.vt / l.q : l.vu) / fator : null;
+  return { ...l, fator: _rTxt(fator), qtd: _rTxt(l.q && fator ? l.q * fator : null), custo: _rTxt(custo), ok: null };
+}
+
+function StockReceiptModal({ items, tid, mobile, onClose, onDone }) {
+  const guarda = `ck_receb_${tid}`;
+  const insumos = useMemo(() => items.filter((i) => i.itemKind !== "transformed"), [items]);
+  const [notas, setNotas] = useState(() => { try { return JSON.parse(localStorage.getItem(guarda) || "[]"); } catch { return []; } });
+  const atual = useRef(notas);
+  const memoria = useRef(null);
+  const [fotos, setFotos] = useState([]);              // com erro ou sendo relidas: { id, nome, file, url, erro, tentar }
+  const [processando, setProcessando] = useState(null); // { feitas, total }
+  const [avisos, setAvisos] = useState([]);
+  const [confirmando, setConfirmando] = useState(false);
+  const [descarta, setDescarta] = useState(null);       // id da nota: o primeiro toque só pergunta
+
+  const grava = (n) => {
+    atual.current = n; setNotas(n);
+    try { n.length ? localStorage.setItem(guarda, JSON.stringify(n)) : localStorage.removeItem(guarda); } catch { /* sem espaço: segue só na tela */ }
+  };
+  const prepara = (n) => ({
+    ...n, id: n.id || crypto.randomUUID(),
+    itens: n.itens.map((l) => {
+      if ("itemId" in l) return l;
+      const c = casar(l, insumos, memoria.current, chaveFornecedor(n));
+      return { ...recebCalcula(l, c.fator), itemId: c.itemId, origem: c.origem };
+    }),
+  });
+  const carregaMemoria = async () => {
+    const { data, error } = await dbReceiptAliases(tid);
+    if (error) setAvisos((a) => [...a, "Não consegui abrir as conferências anteriores. Confira os insumos com mais atenção."]);
+    memoria.current = data || [];
+  };
+
+  // ---------- fotos ----------
+  const tiraFoto = (f) => { URL.revokeObjectURL(f.url); setFotos((p) => p.filter((x) => x.id !== f.id)); };
+  // → resposta da leitura, ou null (o erro fica na foto)
+  const lerFoto = async (f) => {
+    // tentar = o problema não é a foto: dá para repetir com o mesmo arquivo.
+    const falha = (erro, tentar) => { setFotos((p) => p.map((x) => (x.id === f.id ? { ...x, erro, tentar } : x))); return null; };
+    try {
+      const pdf = f.file.type === "application/pdf";
+      if (pdf && f.file.size > 5 * 1024 * 1024) return falha("PDF acima de 5 MB.");
+      const codigos = pdf ? [] : await import("./lib-leitor-camera.js").then((m) => m.lerImagem(f.file)).catch(() => []);
+      const { data: r, error } = await dbReceiptRead({ tenantId: tid, mime: pdf ? "application/pdf" : "image/jpeg", codigos, imagem: await _rBase64(pdf ? f.file : await window.loteReduz(f.file, 2000)) });
+      if (error) return falha(error.message, error.status !== 422);
+      if (!r.notas.length && !r.repetidas.length) return falha("Não encontrei produtos nesta foto. Fotografe a nota inteira, de perto e com luz.");
+      tiraFoto(f);
+      return r;
+    } catch (e) { return falha(e?.message || "Não foi possível abrir esta foto."); }
+  };
+  const junta = (respostas) => {
+    const lidas = respostas.filter(Boolean), novos = lidas.flatMap((r) => r.repetidas.map((d) => `A nota ${d.numero || ""} de ${d.fornecedor || "fornecedor sem nome"} já teve entrada em ${_rDia(d.quando)}. Ela ficou de fora.`));
+    const { notas: n, repetidas } = juntarNotas(atual.current, lidas.flatMap((r) => r.notas));
+    if (repetidas) novos.push(`${repetidas} foto(s) repetida(s) da mesma folha ficaram de fora.`);
+    setAvisos((a) => [...a, ...novos]);
+    grava(n.map(prepara));
+  };
+  const escolheu = async (e) => {
+    const lista = [...e.target.files].map((file) => ({ id: crypto.randomUUID(), file, nome: file.name, url: URL.createObjectURL(file) }));
+    e.target.value = "";
+    if (!lista.length) return;
+    let feitas = 0;
+    setAvisos([]); setFotos((p) => [...p, ...lista]); setProcessando({ feitas, total: lista.length });
+    const fila = lista.map((f, i) => [f, i]), respostas = [];
+    // Três por vez; a junção espera todas para respeitar a ordem das folhas.
+    await Promise.all([memoria.current || carregaMemoria(), ...[0, 1, 2].map(async () => {
+      while (fila.length) { const [f, i] = fila.shift(); respostas[i] = await lerFoto(f); setProcessando({ feitas: ++feitas, total: lista.length }); }
+    })]);
+    junta(respostas);
+    setProcessando(null);
+  };
+  const repete = async (f, file) => {
+    const n = { ...f, erro: null, ...(file ? { file, nome: file.name, url: URL.createObjectURL(file) } : {}) };
+    if (file) URL.revokeObjectURL(f.url);
+    setFotos((p) => p.map((x) => (x.id === f.id ? n : x)));
+    if (!memoria.current) await carregaMemoria();
+    junta([await lerFoto(n)]);
+  };
+  const vivas = useRef(fotos); vivas.current = fotos;
+  useEffect(() => () => vivas.current.forEach((f) => URL.revokeObjectURL(f.url)), []);
+  const lendo = fotos.some((f) => !f.erro);
+  const fechar = () => (lendo || processando || confirmando ? window.showToast?.("Espere terminar de processar", { tone: "warn" }) : onClose());
+
+  // ---------- conferência ----------
+  const nota = notas[0];
+  const muda = (i, troca) => grava(atual.current.map((n, j) => (j ? n : { ...n, itens: n.itens.map((l, k) => (k === i ? troca(l) : l)) })));
+  const passa = () => grava(atual.current.slice(1));
+  const confirmar = async () => {
+    setConfirmando(true);
+    try {
+      const { data: n, error } = await dbReceiptConfirm(tid, nota.id,
+        { chave: nota.chave, numero: nota.numero, cnpj: nota.cnpj, fornecedor: nota.nome, emissao: nota.emissao, total: nota.total, fornecedor_chave: chaveFornecedor(nota) },
+        nota.itens.map((l) => ({
+          descricao: l.d, chave: norm(l.d), unidade: l.un, qtd_nota: l.q, valor_nota: l.vt, fator: _rNum(l.fator),
+          stock_item_id: l.ok === "sim" ? l.itemId : null, qty: l.ok === "sim" ? _rNum(l.qtd) : null, unit_cost: _rNum(l.custo),
+        })));
+      if (error) { window.showToast?.(`Nada entrou no estoque: ${error.message}`, { tone: "crit", ttl: 8000 }); return; }
+      memoria.current = null; // a próxima foto já usa o que acabou de ser confirmado
+      passa(); setAvisos([]);
+      window.showToast?.(n ? `${n} item(ns) entraram no estoque` : "Esta nota já tinha entrado", { tone: "ok" });
+      await onDone?.();
+      if (!atual.current.length && !fotos.length) onClose();
+    } finally { setConfirmando(false); }
+  };
+
+  const enviar = (texto, primario) => (
+    <label className="btn" data-variant={primario ? "primary" : undefined} style={{ height: primario ? 48 : undefined, justifyContent: "center", cursor: "pointer", position: "relative" }}>
+      <I.Camera size={16} /> {texto}
+      <input type="file" multiple accept={RECEB_TIPOS} onChange={escolheu} aria-label={texto} style={{ position: "absolute", inset: 0, width: "100%", opacity: 0, cursor: "pointer" }} />
+    </label>
+  );
+  const quadro = { fontSize: 13, padding: "10px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 10 };
+  const recados = avisos.map((a, i) => <div key={i} role="status" style={quadro}>{a}</div>);
+
+  if (processando) {
+    return (
+      <Modal title="Processando" subtitle="Não feche esta tela." onClose={fechar} width={640}>
+        <div role="status" style={{ display: "grid", justifyItems: "center", gap: 14, padding: "48px 0", textAlign: "center" }}>
+          <strong style={{ fontSize: 17, color: "var(--fg-0)" }}>Lendo as notas…</strong>
+          <progress value={processando.feitas} max={processando.total} aria-label="Lendo as notas" style={{ width: "min(320px, 100%)", height: 10, accentColor: "var(--accent)" }} />
+          <span className="tnum" style={{ fontSize: 13.5, color: "var(--fg-2)" }}>{processando.feitas} de {processando.total} foto(s)</span>
+        </div>
+      </Modal>
+    );
+  }
+
+  if (fotos.length || !nota) {
+    const seguir = () => fotos.forEach(tiraFoto);
+    return (
+      <Modal title={fotos.length ? "Reenvie as fotos abaixo" : "Receber por foto"} onClose={fechar} width={640}
+        subtitle={fotos.length ? `${fotos.length} foto(s) não deu para ler. ${notas.length ? `${notas.length} nota(s) já lida(s).` : ""}` : "Fotografe a nota fiscal ou a notinha. Você confere cada item antes de entrar no estoque."}
+        footer={<>
+          <button className="btn" onClick={fechar}>Fechar</button>
+          {fotos.length > 0 && nota && <button className="btn" data-variant="primary" onClick={seguir} disabled={lendo}>{lendo ? "Processando…" : "Continuar sem elas"}</button>}
+        </>}>
+        <div style={{ display: "grid", gap: 14 }}>
+          {recados}
+          {!fotos.length && enviar(mobile ? "Fotografar ou escolher fotos" : "Escolher fotos ou PDFs", true)}
+          {!fotos.length && <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Pode mandar várias notas de uma vez. Uma folha por foto, inteira e com luz.</span>}
+          {fotos.length > 0 && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))", gap: 12 }}>
+              {fotos.map((f) => (
+                <div key={f.id} style={{ display: "flex", flexDirection: "column", gap: 8, padding: 10, border: `1px solid ${f.erro ? "var(--crit)" : "var(--line)"}`, borderRadius: 12, fontSize: 12.5, minWidth: 0 }}>
+                  <a href={f.url} target="_blank" rel="noreferrer" title="Abrir a foto" style={{ display: "grid", placeItems: "center", height: 150, borderRadius: 8, overflow: "hidden", background: "var(--bg-2)", color: "var(--fg-2)", fontWeight: 600 }}>
+                    {f.file.type === "application/pdf" ? "PDF" : <img src={f.url} alt={f.nome} style={{ width: "100%", height: 150, objectFit: "cover" }} />}
+                  </a>
+                  <span role={f.erro ? "alert" : "status"} style={{ flex: 1, color: f.erro ? "var(--crit)" : "var(--fg-2)" }}>{f.erro || "Processando…"}</span>
+                  {f.erro && <>
+                    {f.tentar ? <CkBusyButton variant="primary" size="sm" busyLabel="Processando…" onClick={() => repete(f)}>Tentar de novo</CkBusyButton> : (
+                      <label className="btn" data-variant="primary" data-size="sm" style={{ justifyContent: "center", position: "relative", cursor: "pointer" }}>
+                        Reenviar foto
+                        <input type="file" accept={RECEB_TIPOS} aria-label={`Reenviar ${f.nome}`} onChange={(e) => e.target.files[0] && repete(f, e.target.files[0])} style={{ position: "absolute", inset: 0, width: "100%", opacity: 0, cursor: "pointer" }} />
+                      </label>
+                    )}
+                    <button type="button" className="btn" data-variant="ghost" data-size="sm" style={{ justifyContent: "center" }} onClick={() => tiraFoto(f)}>Dispensar</button>
+                  </>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Modal>
+    );
+  }
+
+  const faltam = nota.itens.filter((l) => !l.ok).length, entram = nota.itens.filter((l) => l.ok === "sim").length;
+  const soma = nota.itens.reduce((s, l) => s + (l.vt || 0), 0), somaErrada = nota.total && Math.abs(soma - nota.total) > Math.max(0.05, nota.total * 0.01);
+  const p = nota.parecida;
+  return (
+    <Modal title="Conferir a mercadoria" onClose={fechar} width={860}
+      subtitle={[nota.nome || "Fornecedor não lido", nota.numero && `nota ${nota.numero}`, nota.emissao && _rDia(nota.emissao), nota.total && _rBRL(nota.total), notas.length > 1 && `${notas.length} notas para conferir`].filter(Boolean).join(" · ")}
+      footer={<>
+        <button className="btn" data-variant="ghost" disabled={confirmando} style={{ marginRight: "auto" }}
+          onClick={() => (descarta === nota.id ? passa() : setDescarta(nota.id))}>{descarta === nota.id ? "Descartar mesmo?" : "Descartar nota"}</button>
+        <CkBusyButton variant="primary" onClick={confirmar} disabled={faltam > 0 || !entram} busyLabel="Dando entrada…">
+          {faltam ? `Falta conferir ${faltam}` : entram ? `Dar entrada em ${entram}` : "Nada para dar entrada"}
+        </CkBusyButton>
+      </>}>
+      <div key={nota.id} style={{ display: "grid", gap: 12 }}>
+        {recados}
+        {p && <div role="alert" style={quadro}>{p.compras
+          ? <>A nota {p.numero}{p.fornecedor ? ` de ${p.fornecedor}` : ""} já foi recebida em Compras em {_rDia(p.quando)}. Se for a mesma, descarte: o estoque ficaria dobrado.</>
+          : <>Outra nota de {p.fornecedor} com o mesmo valor entrou em {_rDia(p.quando)}. Se for a mesma, descarte: o estoque ficaria dobrado.</>}</div>}
+        {somaErrada && <div style={quadro}>Os itens lidos somam {_rBRL(soma)} e a nota diz {_rBRL(nota.total)}. Veja se faltou item ou se algum valor foi lido errado.</div>}
+        {nota.itens.map((l, i) => {
+          const it = insumos.find((x) => x.id === l.itemId), un = it?.unit || "un", qtd = _rNum(l.qtd), fator = _rNum(l.fator), custo = _rNum(l.custo);
+          const esperado = l.q && fator ? l.q * fator : null;
+          const alertas = [
+            contaNaoFecha(l) && "A conta desta linha não fecha. Compare quantidade e valor com o papel.",
+            esperado && qtd && Math.abs(qtd - esperado) > esperado * 0.001 && `A nota diz ${_rTxt(esperado)} ${un}. Vai entrar ${_rTxt(qtd)}.`,
+            it?.cost > 0 && custo && (custo > it.cost * 2 || custo < it.cost / 2) && `Custo muito diferente do atual (${_rBRL(it.cost)}). Confira a conversão.`,
+          ].filter(Boolean);
+          const campo = (k) => ({ className: "input tnum", inputMode: "decimal", disabled: confirmando, value: l[k], style: { width: "100%" } });
+          const Picker = mobile ? window.MStockPicker : window.StockItemPicker;
+          const parecidos = l.ok ? [] : candidatos(l.d, insumos).map((c) => c.insumo);
+          if (l.ok) {
+            return (
+              <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", border: "1px solid var(--line)", borderRadius: 12, fontSize: 13 }}>
+                <CkPill tone={l.ok === "sim" ? "ok" : "neutral"}>{l.ok === "sim" ? "Bateu" : "Não entra"}</CkPill>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  {l.ok === "sim" ? <><strong>{it?.name}</strong> <span className="tnum">+{l.qtd} {un}</span></> : l.d}
+                </span>
+                <button className="btn" data-variant="ghost" data-size="sm" disabled={confirmando} onClick={() => muda(i, (x) => ({ ...x, ok: null }))}>Mudar</button>
+              </div>
+            );
+          }
+          return (
+            <section key={i} aria-label={l.d} style={{ display: "grid", gap: 10, padding: "14px 16px", border: `1px solid ${alertas.length ? "var(--warn-line)" : "var(--line)"}`, borderRadius: 12 }}>
+              <div>
+                <strong style={{ fontSize: 14.5, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{l.d}</strong>
+                <div className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)", marginTop: 2 }}>
+                  Na nota: {l.q ? `${_rTxt(l.q)} ${l.un || ""}` : "quantidade não lida"} · {l.vt ? _rBRL(l.vt) : l.vu ? `${_rBRL(l.vu)} cada` : "sem valor"}
+                </div>
+              </div>
+              <div style={{ display: "grid", gap: 6 }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12.5, fontWeight: 500, color: "var(--fg-2)" }}>
+                  Insumo no estoque
+                  {it && l.origem && <CkPill tone={l.origem === "memoria" ? "ok" : "warn"}>{l.origem === "memoria" ? "Já conferido antes" : "Sugestão"}</CkPill>}
+                </div>
+                <Picker items={[...parecidos, ...insumos.filter((x) => !parecidos.includes(x))]} value={l.itemId || ""} placeholder="Escolha o insumo…"
+                  onChange={(id) => muda(i, (x) => ({ ...recebCalcula(x, fatorPadrao(x, insumos.find((y) => y.id === id))), itemId: id, origem: null }))} />
+              </div>
+              {it && (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10 }}>
+                  {l.q && norm(l.un) !== norm(un) && <FormRow label={`1 ${l.un || "un"} da nota = quantos ${un}?`}><input {...campo("fator")} onChange={(e) => muda(i, (x) => ({ ...recebCalcula(x, _rNum(e.target.value)), fator: e.target.value }))} /></FormRow>}
+                  <FormRow label={`Recebido (${un})`}><input {...campo("qtd")} onChange={(e) => muda(i, (x) => ({ ...x, qtd: e.target.value, ...(!x.q && x.vt && _rNum(e.target.value) ? { custo: _rTxt(x.vt / _rNum(e.target.value)) } : {}) }))} /></FormRow>
+                  <FormRow label={`Custo por ${un}`} hint={custo ? null : "Vazio mantém o atual"}><input {...campo("custo")} onChange={(e) => muda(i, (x) => ({ ...x, custo: e.target.value }))} /></FormRow>
+                </div>
+              )}
+              {alertas.map((a) => <div key={a} style={{ fontSize: 13, fontWeight: 600, color: "var(--warn)" }}>{a}</div>)}
+              <div style={{ display: "flex", gap: 8 }}>
+                <button className="btn" data-variant="primary" disabled={!it || !qtd || confirmando} style={{ flex: 1, justifyContent: "center", height: 42 }} onClick={() => muda(i, (x) => ({ ...x, ok: "sim" }))}>Bateu</button>
+                <button className="btn" disabled={confirmando} style={{ flex: 1, justifyContent: "center", height: 42 }} onClick={() => muda(i, (x) => ({ ...x, ok: "nao" }))}>Não entra</button>
+              </div>
+            </section>
+          );
+        })}
+        {!confirmando && enviar("Adicionar outra foto")}
+      </div>
+    </Modal>
+  );
+}
+
+window.StockReceiptModal = StockReceiptModal;

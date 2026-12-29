@@ -441,6 +441,8 @@ function Stock({ scope }) {
     return "ok";
   };
 
+  const [photoEntry, setPhotoEntry] = useState(false); // receber pela foto da nota
+
   const handleEntry = async (draft) => {
     // Aceita formato novo (multi-linha) e formato antigo (linha única) para retro-compat.
     const linesIn = Array.isArray(draft.lines) && draft.lines.length > 0
@@ -699,6 +701,11 @@ function Stock({ scope }) {
             <button className="btn" onClick={() => setShowCreate(true)}>
               <I.Plus size={14} />Novo insumo
             </button>
+            {source === "db" && tenantId && (
+              <button className="btn" onClick={() => setPhotoEntry(true)}>
+                <I.Camera size={14} />Receber por foto
+              </button>
+            )}
             <button className="btn" data-variant="primary" onClick={() => { setEntryItemId(null); setShowEntry(true); }}>
               <I.Plus size={14} />Registrar entrada
             </button>
@@ -892,6 +899,7 @@ function Stock({ scope }) {
       )}
 
       {showEntry  && <StockEntryModal items={items} initialItemId={entryItemId} onClose={() => setShowEntry(false)} onSave={handleEntry} />}
+      {photoEntry && <window.StockReceiptModal items={items} tid={tenantId} onClose={() => setPhotoEntry(false)} onDone={async () => { const { data } = await dbListStockItems(tenantId); if (data) setItems(data); }} />}
       {showHistory && <StockHistoryModal onClose={() => setShowHistory(false)} />}
       {showCreate && <NewStockItemModal items={items} categories={allCats} suppliers={suppliers} onCreateCategory={createCategory} onClose={() => setShowCreate(false)} onSave={handleCreateItem} />}
       {showAssistant && (

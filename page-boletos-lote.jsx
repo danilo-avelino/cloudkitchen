@@ -17,9 +17,9 @@ const _loteMes = (m) => `${m.slice(5)}/${m.slice(0, 4)}`;
 const _loteNum = (v) => { const n = Number(String(v || "").replace(/\./g, "").replace(",", ".")); return n > 0 ? n : null; };
 
 // Foto menor para subir rápido no 4G; o código de barras é lido antes, na original.
-async function loteReduz(file) {
+async function loteReduz(file, max = 2200) {
   const img = await createImageBitmap(file, { imageOrientation: "from-image" });
-  const k = Math.min(1, 2200 / Math.max(img.width, img.height)), c = document.createElement("canvas");
+  const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement("canvas");
   c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
   c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
   img.close();
@@ -407,3 +407,4 @@ function BoletoLoteModal({ data, mobile, onClose }) {
 }
 
 window.BoletoLoteModal = BoletoLoteModal;
+window.loteReduz = loteReduz;

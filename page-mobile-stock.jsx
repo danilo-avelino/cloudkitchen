@@ -47,6 +47,7 @@ function MobileStock({ scope = "all" }) {
   const [editing, setEditing] = useState(null);  // item em edição (form)
   const [creating, setCreating] = useState(false);
   const [entryOpen, setEntryOpen] = useState(false);
+  const [photoEntry, setPhotoEntry] = useState(false); // receber pela foto da nota
   const [flowDetail, setFlowDetail] = useState(null); // "in" | "out"
   const [valueModal, setValueModal] = useState(false);
   // Favoritos do usuário (user_favorite_items) — mesma regra do desktop.
@@ -525,8 +526,13 @@ function MobileStock({ scope = "all" }) {
               <button onClick={() => setCreating(true)} style={{ height: 52, padding: "0 16px", borderRadius: 10, flexShrink: 0, background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)", fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
                 <I.Plus size={16} />Novo
               </button>
+              {source === "db" && tenantId && (
+                <button onClick={() => setPhotoEntry(true)} aria-label="Receber por foto" title="Receber por foto" style={{ height: 52, padding: "0 16px", borderRadius: 10, flexShrink: 0, background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)", fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
+                  <I.Camera size={18} />Foto
+                </button>
+              )}
               <div style={{ flex: 1 }}>
-                <MPrimaryButton onClick={() => { setEntryItemId(null); setEntryOpen(true); }}><I.Plus size={16} />Registrar entrada</MPrimaryButton>
+                <MPrimaryButton onClick={() => { setEntryItemId(null); setEntryOpen(true); }}><I.Plus size={16} />Entrada</MPrimaryButton>
               </div>
             </div>
           </MobileBottomBar>
@@ -613,6 +619,8 @@ function MobileStock({ scope = "all" }) {
           } : null}
         />
       )}
+
+      {photoEntry && <window.StockReceiptModal items={items} tid={tenantId} mobile onClose={() => setPhotoEntry(false)} onDone={refetchItems} />}
 
       {entryOpen && (
         <StockEntrySheet
