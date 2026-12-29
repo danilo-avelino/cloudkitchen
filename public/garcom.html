@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer" />
 <meta name="theme-color" content="#1d1d1b" />
 <title>Garçom</title>
-<!-- Celular do garçom: link da unidade (?u=chave) + PIN. Abre mesa, lança pedido, marca
-     entregue, atende chamado e pede a conta. Receber pagamento e cancelar item é só no caixa. -->
+<!-- Celular do garçom: link da unidade (?u=chave) + PIN. Abre mesa, lança pedido,
+     atende chamado e pede a conta. Receber pagamento e cancelar item é só no caixa. -->
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" />
 <link rel="stylesheet" href="pdv-celular.css" />
@@ -38,10 +38,11 @@
       delete s.menu;
       var changed = JSON.stringify(s) !== last || withMenu || offline;
       last = JSON.stringify(s); state = s; offline = false; P.paint(s.brand);
-      // Vibra quando a cozinha marca algum pedido como pronto.
-      var ready = s.tabs.flatMap(function (t) { return t.orders; }).filter(function (o) { return o.status === "ready"; }).map(function (o) { return o.id; });
-      if (wasReady && navigator.vibrate && ready.some(function (id) { return wasReady.indexOf(id) < 0; })) navigator.vibrate([200, 100, 200]);
-      wasReady = ready;
+      // Vibra e mostra qual mesa quando a cozinha marca algum pedido como pronto.
+      var ready = s.tabs.flatMap(function (t) { return t.orders.filter(function (o) { return o.status === "ready"; }).map(function (o) { return { id: o.id, text: t.label + " (nº " + o.number + ")" }; }); });
+      var fresh = wasReady ? ready.filter(function (r) { return wasReady.indexOf(r.id) < 0; }) : [];
+      if (fresh.length) { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); P.toast("Pronto: " + fresh.map(function (r) { return r.text; }).join(", ")); }
+      wasReady = ready.map(function (r) { return r.id; });
       if (changed && (withMenu || view.name !== "order")) render();
     });
   }
@@ -101,9 +102,8 @@
     return after(act("open_tab", data)).then(function (id) { go({ name: "tab", id: id }); });
   }
 
-  var FLAG = { call: ["call", "Chamando", "bell"], bill: ["bill", "Pediu a conta", "bill"], ready: ["done2", "Pronto para servir", "check"] };
-  function readyOf(tab) { return tab && tab.orders.find(function (o) { return o.status === "ready"; }); }
-  function flagOf(tab, call) { return call ? "call" : tab && tab.bill_requested_at ? "bill" : readyOf(tab) ? "ready" : null; }
+  var FLAG = { call: ["call", "Chamando", "bell"], bill: ["bill", "Pediu a conta", "bill"] };
+  function flagOf(tab, call) { return call ? "call" : tab && tab.bill_requested_at ? "bill" : null; }
   function ago(iso) { var m = Math.max(0, Math.floor((Date.now() - new Date(iso)) / 60000)); return m < 60 ? m + " min" : Math.floor(m / 60) + "h" + String(m % 60).padStart(2, "0"); }
 
   function tablesView() {
@@ -132,17 +132,16 @@
     }
     function touch(t) { return function () { var tab = byTable[t.id]; if (tab) go({ name: "tab", id: tab.id }); else free(t); }; }
     var others = state.tabs.filter(function (t) { return !t.table_id; });
-    var rank = ["call", "bill", "ready"];
+    var rank = ["call", "bill"];
     var alerts = state.tables.map(function (t) { return { label: t.label, table: t, tab: byTable[t.id], call: t.call_at, open: touch(t) }; })
       .concat(others.map(function (t) { return { label: t.label, tab: t, open: openView(t.id) }; }))
       .map(function (x) { x.flag = flagOf(x.tab, x.call); return x; }).filter(function (x) { return x.flag; })
       .sort(function (a, b) { return rank.indexOf(a.flag) - rank.indexOf(b.flag); });
     function alertRow(x) {
-      var f = FLAG[x.flag], o = x.flag === "ready" && readyOf(x.tab);
+      var f = FLAG[x.flag];
       return h("div", {}, h("i", { class: f[0] }, P.icon(f[2], 20)),
-        h("button", { type: "button", class: "who", onclick: x.open }, x.label, h("span", { class: "num" }, o ? "Pronto · nº " + o.number : f[1] + " · há " + ago(x.flag === "call" ? x.call : x.tab.bill_requested_at))),
+        h("button", { type: "button", class: "who", onclick: x.open }, x.label, h("span", { class: "num" }, f[1] + " · há " + ago(x.flag === "call" ? x.call : x.tab.bill_requested_at))),
         x.flag === "call" ? P.button("Já atendi", "small", function () { return after(act("clear_call", { table: x.table.id })); })
-          : o ? P.button("Entregue", "small", function () { return after(act("status", { order: o.id, status: "delivered" })); })
           : h("button", { type: "button", class: "small", onclick: x.open }, "Ver conta"));
     }
     var busy = state.tables.filter(function (t) { return byTable[t.id]; }).length;
@@ -222,7 +221,7 @@
         P.byGuest(tab),
         tab.orders.map(function (o) {
           var cooking = o.status === "new" || o.status === "preparing", noted = o.notes || o.items.some(function (i) { return i.notes && !i.cancelled; });
-          return P.orderCard(o, cooking ? h("button", { type: "button", class: "full", style: "margin-top:8px", onclick: function () { notesSheet(o); } }, noted ? "Editar observações" : "Adicionar observação") : o.status === "ready" ? P.button("Marcar entregue", "full", function () { return after(act("status", { order: o.id, status: "delivered" })); }) : null);
+          return P.orderCard(o, cooking ? h("button", { type: "button", class: "full", style: "margin-top:8px", onclick: function () { notesSheet(o); } }, noted ? "Editar observações" : "Adicionar observação") : null);
         }),
         !tab.orders.length && h("p", { class: "muted", style: "text-align:center;padding:20px 0" }, "Nenhum pedido ainda.")),
     ].filter(Boolean));

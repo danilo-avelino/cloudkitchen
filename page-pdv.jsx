@@ -1,7 +1,7 @@
 // page-pdv.jsx — PDV de mesas (id 'pdv', slug #/pdv).
 //
 //   Mesas       → salão: abrir mesa, lançar pedido, conta, pagamento (parcial ou total).
-//   Cozinha     → KDS por setor: na fila → em produção (até kds_slots por vez) → pronto → entregue.
+//   Cozinha     → KDS por setor: na fila → em produção (até kds_slots por vez) → pronto.
 //   Caixa       → abrir, sangria/suprimento, contas fechadas e fechamento.
 //   Cardápio    → itens de venda (marca, categoria, preço, setor, foto, esgotado).
 //   Configurar  → marca que o cliente vê, mesas e QR codes, garçons (PIN), taxa de serviço.
@@ -842,7 +842,8 @@ const _pdvShort = (label) => { const m = /^(.*?)\s*(\d+)$/.exec(label); return m
 function _pdvTableState(tab, callAt, places) {
   const orders = tab?.orders || [], of = (s) => orders.filter((o) => o.status === s);
   const waiting = [...of("new"), ...of("preparing")], late = waiting.filter((o) => _pdvMin(o.created_at) >= PDV_LATE).sort((a, b) => a.created_at.localeCompare(b.created_at))[0];
-  const ready = of("ready").sort((a, b) => (a.ready_at || "").localeCompare(b.ready_at || ""))[0];
+  // Na mesa o pedido termina em pronto; só a retirada (cardápio digital) e a Neemo ainda têm saída para marcar.
+  const ready = (tab?.online || tab?.neemo) && of("ready").sort((a, b) => (a.ready_at || "").localeCompare(b.ready_at || ""))[0];
   const place = Math.min(...of("new").map((o) => places[o.id] || Infinity)); // Infinity = nada na fila
   const key = callAt ? "call" : tab?.bill_requested_at ? "bill" : ready ? "ready" : late ? "late" : of("preparing").length ? "make" : waiting.length ? "queue" : null;
   const f = PDV_FLAG[key], since = { call: callAt, bill: tab?.bill_requested_at, ready: ready?.ready_at, late: late?.created_at }[key];
@@ -1199,7 +1200,7 @@ function PdvTab({ d, tab, mobile, startPay, onClose }) {
                 </div>
               ))}
               {isOpen && cooking.includes(o) && <CkBusyButton style={{ width: "100%", height: 44, marginTop: 6, justifyContent: "center", fontWeight: 600 }} onClick={() => setDialog({ notes: o })}>{o.notes || o.items.some((i) => i.notes && !i.cancelled_at) ? "Editar observações" : "Adicionar observação"}</CkBusyButton>}
-              {isOpen && ready && <CkBusyButton style={{ width: "100%", height: 44, marginTop: 6, justifyContent: "center", fontWeight: 600, borderColor: "var(--ok)", color: "var(--ok)" }} onClick={() => d.run("status", { order: o.id, status: "delivered" })}>Marcar entregue</CkBusyButton>}
+              {isOpen && ready && tab.online && <CkBusyButton style={{ width: "100%", height: 44, marginTop: 6, justifyContent: "center", fontWeight: 600, borderColor: "var(--ok)", color: "var(--ok)" }} onClick={() => d.run("status", { order: o.id, status: "delivered" })}>Marcar entregue</CkBusyButton>}
             </section>
           );
         })}
@@ -1981,7 +1982,7 @@ const PdvPriority = ({ d, o }) => (
 const PDV_KDS_SUM = false;
 
 // Cozinha (KDS): no máximo kds_slots pedidos em produção por setor. O banco inicia o próximo
-// da fila quando abre uma vaga; aqui só se marca pronto e entregue.
+// da fila quando abre uma vaga; aqui só se marca pronto.
 // link: aberta pelo endereço próprio da cozinha, sem nenhum controle do caixa. No tablet, a largura toda é das comandas: fila e prontos ficam no PDV.
 function PdvKitchen({ d, mobile, full, onFull, link }) {
   const [sector, setSector] = useState(() => { try { return localStorage.getItem("sk_pdv_sector") || "all"; } catch { return "all"; } });
@@ -1995,7 +1996,7 @@ function PdvKitchen({ d, mobile, full, onFull, link }) {
   const orders = d.kitchen.filter((o) => current === "all" || o.sector === current);
   const by = (k) => (a, b) => (a[k] || a.created_at).localeCompare(b[k] || b.created_at);
   const making = pdvMaking(orders);
-  const ready = orders.filter((o) => o.status === "ready").sort(by("ready_at"));
+  const ready = orders.filter((o) => o.status === "ready" && o.tab?.status === "open").sort(by("ready_at")).reverse().slice(0, 12); // os últimos, para desfazer
   const queue = pdvQueue(orders);
   const slots = d.settings.kds_slots, one = sectors.length <= 1 || current !== "all"; // vagas são por setor
 
@@ -2075,7 +2076,6 @@ function PdvKitchen({ d, mobile, full, onFull, link }) {
           <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}><b style={{ flex: 1, minWidth: 0, fontSize: 18, fontWeight: 800, letterSpacing: "-0.02em", color: "var(--fg-0)", overflowWrap: "anywhere" }}>{o.tab?.label}</b><span className="tnum" style={{ fontSize: 13, color: "var(--fg-3)" }}>Nº {o.number}{o.ready_at ? ` · pronto há ${_pdvAgo(o.ready_at)}` : ""}</span></div>
           {!full && <div style={{ display: "grid", gap: 4 }}>{lines(o)}</div>}
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            <CkBusyButton style={{ flex: 1, height: 46, justifyContent: "center", fontWeight: 700, background: "#1d1d1b", borderColor: "#1d1d1b", color: "#fff" }} onClick={() => d.run("status", { order: o.id, status: "delivered" })}>Entregue</CkBusyButton>
             <CkBusyButton style={{ height: 46 }} title="Marcado como pronto sem querer" onClick={() => d.run("status", { order: o.id, status: "preparing" })}>Desfazer</CkBusyButton>
           </div>
         </article>

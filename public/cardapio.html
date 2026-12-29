@@ -123,7 +123,7 @@
       state.tabs.map(function (t) {
         var o = whole(t);
         return P.orderCard(o, h("div", { class: "sum" }, h("div", { class: "row num big" }, h("span", {}, "Total"), h("span", {}, P.brl(t.total))),
-          h("p", { class: "muted" }, o.status === "cancelled" ? "Pedido cancelado. Fale com a loja." : o.status === "ready" ? "Pode vir buscar. Informe o número do pedido." : o.status === "delivered" ? "Retirado. Obrigado!" : "Retirada no balcão. Avisamos aqui quando ficar pronto.")), true, state.queue);
+          h("p", { class: "muted" }, o.status === "cancelled" ? "Pedido cancelado. Fale com a loja." : o.status === "ready" ? "Pode vir buscar. Informe o número do pedido." : o.status === "delivered" ? "Retirado. Obrigado!" : "Retirada no balcão. Avisamos aqui quando ficar pronto.")), "pickup", state.queue);
       }))).filter(Boolean));
     drawBar(); scrollTo(0, y);
   }
