@@ -1,4 +1,4 @@
-// bill-batch · lançamento de boletos em lote a partir de bipes e fotos (boletos + notas fiscais).
+// bill-batch · lançamento de boletos em lote a partir de fotos (boletos + notas fiscais).
 //
 // POST { action: "read", tenantId, path, mime, codigos }
 //   → { leituras, falhas, outros }
@@ -10,7 +10,7 @@
 //   O Haiku junta os boletos às notas (uma nota pode ter várias parcelas). A chave da NF-e não traz
 //   valor, então os sinais são: nº do documento, CNPJ e parcelas impressas (só em foto), ordem da pilha, valores iguais com vencimentos em sequência,
 //   numeração do boleto e a conta que recebeu boletos anteriores do mesmo fornecedor.
-//   Sem IA, agrupa pela ordem dos bipes. Nada é gravado: uma pessoa confere antes.
+//   Sem IA, agrupa pela ordem das fotos. Nada é gravado: uma pessoa confere antes.
 //
 // POST { action: "save", tenantId, grupos: [{ nota, fornecedor, subcategory_id, boletos: [{ codigo, vencimento, valor }] }] }
 //   → { resultados: [{ codigo, status, motivo }] }
@@ -103,14 +103,14 @@ const SCHEMA = {
 };
 
 const SYSTEM =
-  "Você junta boletos às notas fiscais de um restaurante. O operador bipou ou fotografou uma pilha de papéis e você recebe as leituras na ordem. " +
+  "Você junta boletos às notas fiscais de um restaurante. O operador fotografou uma pilha de papéis e você recebe as leituras na ordem. " +
   "Devolva grupos: cada boleto em exatamente um grupo; cada nota em um grupo, mesmo sem boleto. " +
   "Uma nota pode ter vários boletos (parcelas): vencimentos diferentes, quase sempre valores iguais (a última pode variar centavos), " +
   "mesmo banco, mesma conta e campo_livre parecido, muitas vezes com numeração em sequência. " +
   "Sinais, do mais forte ao mais fraco: " +
   "1) fornecedor_da_conta (quem recebeu boletos anteriores nessa conta) igual ao fornecedor da nota; se for outro fornecedor, não junte. " +
   "2) Boletos com mesma conta, mesmo valor e vencimentos espaçados são parcelas da mesma nota. " +
-  "3) Ordem dos bipes: em geral a nota vem junto dos seus boletos, antes ou depois deles; descubra o padrão da pilha e aplique-o. " +
+  "3) Ordem das fotos: em geral a nota vem junto dos seus boletos, antes ou depois deles; descubra o padrão da pilha e aplique-o. " +
   "Se todas as notas vieram antes de todos os boletos, a ordem relativa costuma ser a mesma. " +
   "Papéis fotografados trazem sinais ainda mais fortes que os de cima: numero_documento do boleto contendo o número da nota (ex.: 4521/1, 004521-A); " +
   "cnpj_recebedor igual ao emitente (os 8 primeiros dígitos bastam); valor e vencimento presentes em parcelas da nota; soma dos boletos igual ao total da nota. " +

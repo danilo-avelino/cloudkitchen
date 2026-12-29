@@ -1,4 +1,4 @@
-// Regras do lançamento de boletos em lote (bipes). Usado pela edge fn bill-batch
+// Regras do lançamento de boletos em lote (fotos). Usado pela edge fn bill-batch
 // e pela tela (page-boletos-lote.jsx). Testes: bill-batch-lote.test.js.
 //
 // O código do boleto traz valor e, quase sempre, vencimento. A chave da NF-e traz mês
@@ -81,23 +81,23 @@ function lerNota(d) {
   };
 }
 
-// Um bipe (ou a linha digitada). Devolve a leitura ou { erro }.
+// Um código de barras (ou a linha digitável). Devolve a leitura ou { erro }.
 export function lerCodigo(bruto, hoje = new Date().toISOString().slice(0, 10)) {
   const txt = String(bruto || "").trim().toUpperCase();
   if (/^\d{6}(?=[\dA-Z]{0,13}[A-Z])[\dA-Z]{14}\d{24}$/.test(txt)) return { erro: "Nota de CNPJ com letras ainda não é aceita. Envie pela foto." };
   const d = txt.replace(/\D/g, "");
-  if (![44, 47, 48].includes(d.length)) return { erro: `Código com ${d.length} dígitos. Bipe de novo.` };
-  return (d.length === 44 && lerNota(d)) || lerBoleto(d, hoje) || { erro: "O código não confere. Bipe de novo." };
+  if (![44, 47, 48].includes(d.length)) return { erro: `Código com ${d.length} dígitos. Fotografe de novo.` };
+  return (d.length === 44 && lerNota(d)) || lerBoleto(d, hoje) || { erro: "O código não confere. Fotografe de novo." };
 }
 
-// Sem IA: cada boleto fica com a última nota bipada antes dele. Conta de consumo fica sem nota.
+// Sem IA: cada boleto fica com a última nota lida antes dele. Conta de consumo fica sem nota.
 export function agruparPorOrdem(leituras) {
   const grupos = [];
   let atual = null;
   for (const l of leituras) {
-    if (l.tipo === "nota") grupos.push(atual = { nota: l.chave, boletos: [], confianca: "baixa", motivo: "Agrupado só pela ordem dos bipes" });
+    if (l.tipo === "nota") grupos.push(atual = { nota: l.chave, boletos: [], confianca: "baixa", motivo: "Agrupado só pela ordem das fotos" });
     else if (atual && !l.consumo) atual.boletos.push(l.chave);
-    else grupos.push({ nota: null, boletos: [l.chave], confianca: "baixa", motivo: "Sem nota bipada antes" });
+    else grupos.push({ nota: null, boletos: [l.chave], confianca: "baixa", motivo: "Sem nota antes" });
   }
   return grupos;
 }
@@ -138,7 +138,7 @@ export function docValido(v) {
   return dv(d.slice(0, 9)) === +d[9] && dv(d.slice(0, 10)) === +d[10] ? d : null;
 }
 
-// Refaz uma leitura vinda do navegador (código bipado, ou objeto lido de foto): o código manda;
+// Refaz uma leitura vinda do navegador (código, ou objeto lido de foto): o código manda;
 // o que a IA leu do papel entra só como complemento. Nota sem chave (ex.: serviço) usa "nf:CNPJ:número".
 export function refazer(item, hoje) {
   const s = typeof item === "string" ? { chave: item } : item || {};
@@ -198,7 +198,7 @@ export function lerFoto(codigos, docs, hoje) {
   return { leituras: [...out, ...livres], falhas };
 }
 
-// Mesmo papel lido duas vezes (bipe e foto, ou nota com e sem a chave).
+// Mesmo papel lido duas vezes (duas fotos, ou nota com e sem a chave).
 export const mesmaLeitura = (a, b) => a.chave === b.chave || (a.tipo === "nota" && b.tipo === "nota" && !!a.doc && a.doc === b.doc && a.numero === b.numero);
 
 // O boleto diz que quem recebe é outra empresa? Compara a raiz: matriz e filial são a mesma.

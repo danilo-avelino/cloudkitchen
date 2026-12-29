@@ -266,7 +266,7 @@ function BoletoReviewModal({ data, bill, onClose }) {
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }));
   // Competência = emissão da NF; sem NF, o vencimento. Acompanha as duas datas
   // até o usuário mexer nela direto.
-  const [compTouched, setCompTouched] = useState(!!bill.nfe_key); // bipado: a competência é o mês da nota
+  const [compTouched, setCompTouched] = useState(!!bill.nfe_key); // nota lida: a competência é o mês da nota
   const setDate = (k) => (e) => {
     const v = e.target.value;
     setF((p) => {

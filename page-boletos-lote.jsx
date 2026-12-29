@@ -1,14 +1,14 @@
-// page-boletos-lote.jsx — Boletos em lote: bipa ou fotografa tudo, a IA junta as notas aos boletos, a pessoa confere.
+// page-boletos-lote.jsx — Boletos em lote: fotografa tudo, a IA junta as notas aos boletos, a pessoa confere.
 //
-// 1. Ler       → leitor USB (digita como teclado), câmera do celular ou várias fotos/PDFs, em qualquer ordem.
-//                Na foto, o código de barras é decodificado aqui e a IA lê o resto (CNPJ, nº do documento…).
+// 1. Ler       → no celular a câmera abre direto e tira quantas fotos precisar; no computador, escolhe arquivos.
+//                O código de barras é decodificado aqui e a IA lê o resto (CNPJ, nº do documento…).
 //                Depois das fotos vem o resultado: tudo certo, ou quais fotos reenviar (com a miniatura).
 // 2. Conferir  → grupos nota + boletos (parcelas); dá para trocar o boleto de nota.
 // 3. Cadastrar → mesmo fluxo dos outros envios (fornecedor novo segue para aprovação).
 // Regras de leitura em supabase/functions/bill-batch/lote.js; a IA roda na edge fn bill-batch.
 // O lote fica salvo no aparelho até ser cadastrado. Usado no desktop e no celular (window.BoletoLoteModal).
 
-import { lerCodigo, refazer, mesmaLeitura, outroRecebedor } from "./supabase/functions/bill-batch/lote.js";
+import { refazer, mesmaLeitura, outroRecebedor } from "./supabase/functions/bill-batch/lote.js";
 
 const LOTE_MAX = 100;
 const LOTE_TIPOS = "image/jpeg,image/png,image/webp,application/pdf";
@@ -26,52 +26,15 @@ async function loteReduz(file, max = 2200) {
   return new Promise((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("Foto inválida"))), "image/jpeg", 0.85));
 }
 
-let _loteAudio = null;
-function loteBipe(ok) {
-  try {
-    _loteAudio = _loteAudio || new (window.AudioContext || window.webkitAudioContext)();
-    const o = _loteAudio.createOscillator(), g = _loteAudio.createGain(), t = _loteAudio.currentTime;
-    o.frequency.value = ok ? 1200 : 220; g.gain.value = 0.08;
-    o.connect(g).connect(_loteAudio.destination); o.start(t); o.stop(t + (ok ? 0.08 : 0.35));
-  } catch { /* sem áudio */ }
-  if (!ok) navigator.vibrate?.(200); else navigator.vibrate?.(40);
-}
-
-function LoteCamera({ onCode, onClose }) {
-  const video = useRef(null), cb = useRef(onCode);
-  cb.current = onCode;
-  const [erro, setErro] = useState(null), [pronta, setPronta] = useState(false);
-  useEffect(() => {
-    let stop = null, saiu = false;
-    import("./lib-leitor-camera.js").then((m) => m.abrirCamera(video.current, (c) => cb.current(c)))
-      .then((s) => { if (saiu) s(); else { stop = s; setPronta(true); } })
-      .catch((e) => { if (!saiu) setErro(e?.name === "NotAllowedError" ? "Libere o acesso à câmera nas permissões do navegador." : "Não foi possível abrir a câmera."); });
-    return () => { saiu = true; stop?.(); };
-  }, []);
-  return (
-    <div style={{ display: "grid", gap: 8 }}>
-      {erro ? <span role="alert" style={{ fontSize: 13, color: "var(--crit)" }}>{erro}</span> : (
-        <div style={{ position: "relative", borderRadius: 12, overflow: "hidden", background: "#000" }}>
-          <video ref={video} playsInline muted style={{ display: "block", width: "100%", height: 220, objectFit: "cover" }} />
-          <span style={{ position: "absolute", left: 0, right: 0, bottom: 8, textAlign: "center", fontSize: 12.5, color: "#fff", textShadow: "0 1px 3px #000" }}>
-            {pronta ? "Aproxime até o código ocupar a largura da tela" : "Abrindo a câmera…"}
-          </span>
-        </div>
-      )}
-      <button className="btn" onClick={onClose} style={{ justifyContent: "center" }}>Fechar câmera</button>
-    </div>
-  );
-}
-
 function BoletoLoteModal({ data, mobile, onClose }) {
   const { _bolBRL, _bolDate, _bolCnpj } = window;
   const guarda = `ck_bol_lote_${data.tid}`;
   const [leituras, setLeituras] = useState(() => {
     try { return JSON.parse(localStorage.getItem(guarda) || "[]").map((c) => ({ ...refazer(c), ordem: c.ordem })).filter((l) => !l.erro); } catch { return []; }
   });
-  const atual = useRef(leituras); // a câmera e o leitor podem mandar dois códigos antes do próximo render
-  const [msg, setMsg] = useState(null); // { ok, texto }
-  const [camera, setCamera] = useState(false);
+  const atual = useRef(leituras); // três fotos terminam de ler ao mesmo tempo
+  const [msg, setMsg] = useState(null);
+  const [camera, setCamera] = useState(mobile && !leituras.length); // no celular abre direto; lote guardado vem antes
   const [ia, setIa] = useState(null);           // resposta do classify
   const [destino, setDestino] = useState({});   // código do boleto → chave da nota | null
   const [nomes, setNomes] = useState({});       // chave da nota ou do boleto sem nota → nome digitado
@@ -82,39 +45,17 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   const [processando, setProcessando] = useState(null); // { texto, feitas, total }: toma a tela inteira
   const [resultado, setResultado] = useState(false);    // depois das fotos: "tudo certo" ou "reenvie estas"
   const ordem = useRef(Date.now());             // posição na pilha: as fotos terminam de ler fora de ordem
-  const campo = useRef(null), timer = useRef(null), inicio = useRef(0);
 
   const grava = (l) => {
     atual.current = l; setLeituras(l);
     try { l.length ? localStorage.setItem(guarda, JSON.stringify(l)) : localStorage.removeItem(guarda); } catch { /* sem espaço: segue só na tela */ }
   };
-  // Acrescenta uma leitura; o mesmo papel bipado e fotografado vira um só, com os dados dos dois.
+  // Acrescenta uma leitura; o mesmo papel fotografado duas vezes entra uma vez só.
   const junta = (l) => {
-    const i = atual.current.findIndex((x) => mesmaLeitura(x, l));
-    if (i < 0) { grava([...atual.current, l].sort((a, b) => a.ordem - b.ordem)); return true; }
-    const x = atual.current[i];
-    if (!l.foto || x.foto) return false;
-    grava(atual.current.map((y, j) => (j === i ? { ...l, ...x, ...(x.chave.startsWith("nf:") ? { chave: l.chave } : {}) } : y)));
+    if (atual.current.some((x) => mesmaLeitura(x, l))) return false;
+    grava([...atual.current, l].sort((a, b) => a.ordem - b.ordem));
     return true;
   };
-  const bipar = (bruto, daCamera) => {
-    const l = { ...lerCodigo(bruto), ordem: ++ordem.current }, ja = !l.erro && atual.current.some((x) => mesmaLeitura(x, l));
-    if (ja && daCamera) return; // a câmera continua vendo o mesmo papel
-    const erro = l.erro || (ja && "Este código já está no lote.") || (atual.current.length >= LOTE_MAX && `O lote aceita até ${LOTE_MAX} papéis. Cadastre este antes de continuar.`);
-    loteBipe(!erro);
-    if (erro) { setMsg({ ok: false, texto: erro }); return; }
-    junta(l);
-    setMsg({ ok: true, texto: l.tipo === "nota" ? `Nota ${l.numero} lida` : `Boleto de ${_bolBRL(l.valor)} lido` });
-  };
-  // O leitor USB digita tudo de uma vez e costuma mandar Enter; se não mandar, o próprio ritmo indica o fim.
-  const enviaCampo = () => { clearTimeout(timer.current); const v = campo.current.value; campo.current.value = ""; if (v.trim()) bipar(v); };
-  const digitou = () => {
-    clearTimeout(timer.current);
-    const v = campo.current.value;
-    if (v.length <= 1) inicio.current = Date.now();
-    if (v.length === 44 && Date.now() - inicio.current < 1500) timer.current = setTimeout(enviaCampo, 200);
-  };
-  useEffect(() => () => clearTimeout(timer.current), []);
 
   // ---------- fotos ----------
   const tiraFoto = (f) => { URL.revokeObjectURL(f.url); setFotos((p) => p.filter((x) => x.id !== f.id)); };
@@ -138,20 +79,23 @@ function BoletoLoteModal({ data, mobile, onClose }) {
       if (!atual.current.some((l) => l.tipo === "boleto" && l.foto === path)) dbBillPhotosRemove([path]); // só a foto do boleto fica guardada
       if (r.falhas) return marca(`Li ${r.leituras.length} papel(éis) desta foto, mas faltou ${r.falhas}. Fotografe só o que faltou.`);
       tiraFoto(f);
-      if (!novas) setMsg({ ok: false, texto: `${f.nome}: este papel já estava no lote.` });
+      if (!novas) setMsg(`${f.nome}: este papel já estava no lote.`);
     } catch (e) { falha(e?.message || "Não foi possível abrir esta foto."); }
   };
-  const escolheuFotos = async (e) => {
-    const lista = [...e.target.files].map((file) => ({ id: ++ordem.current, ordem: ordem.current, file, nome: file.name, url: URL.createObjectURL(file) }));
-    e.target.value = "";
-    if (!lista.length) return;
+  const processa = async (novas) => {
+    const lista = novas.map((f) => ({ ...f, id: ++ordem.current, ordem: ordem.current }));
     let feitas = 0;
     const avanca = () => setProcessando({ texto: "Lendo as fotos", feitas, total: lista.length });
-    setMsg(null); setCamera(false); setFotos((p) => [...p, ...lista]); avanca();
+    setMsg(null); setFotos((p) => [...p, ...lista]); avanca();
     // Três por vez: rápido sem travar o celular.
     const fila = [...lista];
     await Promise.all([0, 1, 2].map(async () => { while (fila.length) { await lerUmaFoto(fila.shift()); feitas++; avanca(); } }));
     setProcessando(null); setResultado(true);
+  };
+  const escolheuFotos = (e) => {
+    const lista = [...e.target.files].map((file) => ({ file, nome: file.name, url: URL.createObjectURL(file) }));
+    e.target.value = "";
+    if (lista.length) processa(lista);
   };
   // Lê de novo só uma foto, no próprio cartão: com outro arquivo ou com o mesmo.
   const repete = (f, file) => {
@@ -165,7 +109,7 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   const ruins = fotos.filter((f) => f.erro).length, lendo = fotos.length - ruins;
   const fechar = () => (lendo || processando ? window.showToast?.("Espere terminar de processar", { tone: "warn" }) : onClose());
   const tirar = (l) => {
-    grava(atual.current.filter((x) => x.chave !== l.chave)); setMsg(null); campo.current?.focus({ preventScroll: true });
+    grava(atual.current.filter((x) => x.chave !== l.chave)); setMsg(null);
     if (l.tipo === "boleto" && l.foto && !atual.current.some((x) => x.tipo === "boleto" && x.foto === l.foto)) dbBillPhotosRemove([l.foto]);
   };
 
@@ -185,7 +129,7 @@ function BoletoLoteModal({ data, mobile, onClose }) {
     }
     setFornecedores((f?.data || []).filter((s) => !String(s.cnpj || "").replace(/\D/g, "")));
     setDestino(Object.fromEntries(r.grupos.flatMap((g) => g.boletos.map((b) => [b, g.nota]))));
-    setCamera(false); setResultado(false);
+    setResultado(false);
     if (boletos.length > r.duplicados.length) setIa(r);
   };
 
@@ -233,13 +177,16 @@ function BoletoLoteModal({ data, mobile, onClose }) {
     if (!erros.length) { grava([]); onClose(); return; }
     const ficam = new Set(erros.flatMap((x) => [x.codigo, destino[x.codigo]]));
     grava(atual.current.filter((l) => ficam.has(l.chave)));
-    setIa(null); setMsg({ ok: false, texto: erros[0].motivo });
+    setIa(null); setMsg(erros[0].motivo);
   };
 
   const linha = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px", padding: "9px 0", borderTop: "1px solid var(--line-soft)", fontSize: 13 };
   const titulo = (l) => (l.tipo === "nota" ? `Nota ${l.numero}` : _bolBRL(valor(l)));
   const detalhe = (l) => (l.tipo === "nota" ? `emitida em ${_loteMes(l.mes)}` : l.consumo ? "conta de consumo" : venc(l) ? `vence ${_bolDate(venc(l))}` : "sem vencimento no código");
 
+  if (camera) {
+    return <window.CameraFotos dica="Um papel por foto, com o código de barras inteiro" onClose={() => (leituras.length || fotos.length ? setCamera(false) : onClose())} onFinalizar={(l) => { setCamera(false); processa(l); }} />;
+  }
   if (processando) {
     const { texto, feitas, total: n } = processando;
     return (
@@ -270,8 +217,8 @@ function BoletoLoteModal({ data, mobile, onClose }) {
           {f.erro && <>
             {f.tentar ? <CkBusyButton variant="primary" size="sm" busyLabel="Processando…" onClick={() => repete(f)}>Tentar de novo</CkBusyButton> : (
               <label className="btn" data-variant="primary" data-size="sm" style={{ justifyContent: "center", position: "relative", cursor: "pointer" }}>
-                Reenviar foto
-                <input type="file" accept={LOTE_TIPOS} aria-label={`Reenviar ${f.nome}`} onChange={(e) => e.target.files[0] && repete(f, e.target.files[0])} style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }} />
+                {mobile ? "Tirar outra" : "Reenviar foto"}
+                <input type="file" accept={mobile ? "image/*" : LOTE_TIPOS} capture={mobile ? "environment" : undefined} aria-label={`Reenviar ${f.nome}`} onChange={(e) => e.target.files[0] && repete(f, e.target.files[0])} style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }} />
               </label>
             )}
             <button type="button" className="btn" data-variant="ghost" data-size="sm" style={{ justifyContent: "center" }} onClick={() => tiraFoto(f)}>Dispensar</button>
@@ -285,13 +232,13 @@ function BoletoLoteModal({ data, mobile, onClose }) {
     return (
       <Modal title={ruins ? "Reenvie as fotos abaixo" : lendo ? "Processando" : "Tudo certo"} onClose={fechar} width={640}
         subtitle={ruins ? `${ruins} foto(s) não deu para ler. O resto já está no lote.` : lendo ? "Lendo a foto reenviada." : "Todas as fotos foram lidas."}
-        footer={<><button className="btn" onClick={() => setResultado(false)} disabled={lendo > 0}>Adicionar mais</button>{seguir}</>}>
+        footer={<><button className="btn" onClick={() => (mobile ? setCamera(true) : setResultado(false))} disabled={lendo > 0}>{mobile ? "Tirar mais fotos" : "Adicionar mais"}</button>{seguir}</>}>
         <div style={{ display: "grid", gap: 14 }}>
           <div role="status" className="tnum" style={{ padding: "12px 14px", borderRadius: 10, border: "1px solid var(--line)", fontSize: 14 }}>
             <strong>{notas.length} nota(s) e {boletos.length} boleto(s)</strong> no lote · {_bolBRL(total)}
             {!boletos.length && <span style={{ display: "block", marginTop: 4, color: "var(--warn)" }}>Falta pelo menos um boleto para continuar.</span>}
           </div>
-          {msg && <div role="status" style={{ fontSize: 13.5, fontWeight: 600, color: "var(--warn)" }}>{msg.texto}</div>}
+          {msg && <div role="status" style={{ fontSize: 13.5, fontWeight: 600, color: "var(--warn)" }}>{msg}</div>}
           {reenviar}
         </div>
       </Modal>
@@ -300,14 +247,13 @@ function BoletoLoteModal({ data, mobile, onClose }) {
 
   if (!ia) {
     return (
-      <Modal title="Boletos em lote" subtitle="Bipe ou fotografe os boletos e as notas fiscais. A IA junta cada nota aos boletos dela." onClose={fechar} width={640}
+      <Modal title="Boletos em lote" subtitle="Fotografe os boletos e as notas fiscais. A IA junta cada nota aos boletos dela." onClose={fechar} width={640}
         footer={<>
           <button className="btn" onClick={fechar}>Fechar</button>
           {seguir}
         </>}>
         <div style={{ display: "grid", gap: 14 }}>
-          {camera ? <LoteCamera onCode={(c) => bipar(c, true)} onClose={() => setCamera(false)} />
-            : mobile && <button className="btn" data-variant="primary" onClick={() => setCamera(true)} style={{ height: 46, justifyContent: "center" }}><I.Camera size={17} /> Ler com a câmera</button>}
+          {mobile ? <button className="btn" data-variant="primary" onClick={() => setCamera(true)} style={{ height: 46, justifyContent: "center" }}><I.Camera size={17} /> Tirar fotos</button> : (
           <div>
             <label className="btn" style={{ height: 46, width: "100%", justifyContent: "center", cursor: "pointer", position: "relative" }}>
               <I.Plus size={16} /> Adicionar fotos ou PDFs
@@ -316,12 +262,9 @@ function BoletoLoteModal({ data, mobile, onClose }) {
             </label>
             <span style={{ display: "block", marginTop: 6, fontSize: 12, color: "var(--fg-3)" }}>Escolha várias de uma vez. Um papel por foto, inteiro e com luz.</span>
           </div>
+          )}
           {reenviar}
-          <FormRow label={mobile ? "Ou digite a linha digitável" : "Código de barras"} hint={mobile ? "Toque em concluir para adicionar" : "Deixe o cursor aqui e bipe um papel depois do outro. Também dá para digitar e apertar Enter."}>
-            <input ref={campo} className="input tnum" autoFocus={!mobile} inputMode="numeric" enterKeyHint="done" autoComplete="off" onInput={digitou}
-              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); enviaCampo(); } }} style={{ height: 46, fontSize: 15 }} />
-          </FormRow>
-          <div role="status" style={{ minHeight: 20, fontSize: 13.5, fontWeight: 600, color: msg?.ok ? "var(--ok)" : "var(--crit)" }}>{msg?.texto}</div>
+          {msg && <div role="status" style={{ fontSize: 13.5, fontWeight: 600, color: "var(--warn)" }}>{msg}</div>}
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 10, paddingBottom: 8, fontSize: 13, color: "var(--fg-2)" }}>
               <span className="tnum">{notas.length} nota(s) · {boletos.length} boleto(s)</span><span className="tnum" style={{ fontWeight: 600 }}>{_bolBRL(total)}</span>
