@@ -30,6 +30,7 @@ import "../page-pdv.jsx";
 import "../page-pdv-sales.jsx";
 import "../page-escala.jsx";
 import "../page-boletos.jsx";
+import "../page-boletos-lote.jsx";
 import "../page-bonus-nippon.jsx";
 import "../page-requests.jsx";
 import "../page-mobile-requests.jsx";

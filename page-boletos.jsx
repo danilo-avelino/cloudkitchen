@@ -262,7 +262,7 @@ function BoletoReviewModal({ data, bill, onClose }) {
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }));
   // Competência = emissão da NF; sem NF, o vencimento. Acompanha as duas datas
   // até o usuário mexer nela direto.
-  const [compTouched, setCompTouched] = useState(false);
+  const [compTouched, setCompTouched] = useState(!!bill.nfe_key); // bipado: a competência é o mês da nota
   const setDate = (k) => (e) => {
     const v = e.target.value;
     setF((p) => {
@@ -516,6 +516,7 @@ function Boletos({ user }) {
   const stone = useStoneStatus(data);
   const [tab, setTab] = useState(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [loteOpen, setLoteOpen] = useState(false);
   const [reviewBill, setReviewBill] = useState(null);
   const [payBill, setPayBill] = useState(null); // { bill, status }
   const [stoneBill, setStoneBill] = useState(null);
@@ -543,13 +544,14 @@ function Boletos({ user }) {
   // Abas e KPIs contam tudo; as listas mostram só o que casa com a busca.
   const F = (arr) => arr.filter((b) => bolMatch(b, q));
   const subLine = (b) => [b.description || b.subcategory?.name, b.invoice_number && `NF ${b.invoice_number}`].filter(Boolean).join(" · ");
-  const compCell = (b) => <CkCell2 tnum main={_bolDate(b.competence_date)} sub={b.issue_date ? "emissão da NF" : (b.competence_date ? "sem NF · vencimento" : null)} />;
+  const compCell = (b) => <CkCell2 tnum main={_bolDate(b.competence_date)} sub={b.issue_date ? "emissão da NF" : b.nfe_key ? "mês da NF" : (b.competence_date ? "sem NF · vencimento" : null)} />;
   const emptyMsg = (msg) => (q ? `Nada encontrado para “${q}”.` : msg);
 
   return (
     <div style={{ paddingBottom: 32 }}>
       <CkPageHead eyebrow="Contas a pagar" title="Boletos" actions={<>
         {data.canFinance && <BolCopyTodayButton bills={toPay} />}
+        <button className="btn" onClick={() => setLoteOpen(true)}>Enviar em lote</button>
         <button className="btn" data-variant="primary" onClick={() => setUploadOpen(true)}><I.Plus size={14} /> Enviar boleto</button>
       </>} />
 
@@ -678,6 +680,7 @@ function Boletos({ user }) {
           }))} />
       )}
 
+      {loteOpen && <window.BoletoLoteModal data={data} onClose={() => setLoteOpen(false)} />}
       {uploadOpen && <BoletoUploadModal tid={data.tid} onClose={() => setUploadOpen(false)} onDone={() => data.reload()} />}
       {reviewBill && <BoletoReviewModal data={data} bill={reviewBill} onClose={() => setReviewBill(null)} />}
       {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}

@@ -8,6 +8,7 @@ function MobileBoletos({ user }) {
   const stone = window.useStoneStatus(data);
   const [view, setView] = useState(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [loteOpen, setLoteOpen] = useState(false);
   const [reviewBill, setReviewBill] = useState(null);
   const [payBill, setPayBill] = useState(null);
   const [stoneBill, setStoneBill] = useState(null);
@@ -125,9 +126,11 @@ function MobileBoletos({ user }) {
       </MobileScroll>
 
       <MobileBottomBar>
+        <button className="btn" onClick={() => setLoteOpen(true)} style={{ width: "100%", height: 44, justifyContent: "center", marginBottom: 8 }}>Enviar em lote</button>
         <MPrimaryButton onClick={() => setUploadOpen(true)}><I.Camera size={18} /> Enviar boleto</MPrimaryButton>
       </MobileBottomBar>
 
+      {loteOpen && <window.BoletoLoteModal data={data} mobile onClose={() => setLoteOpen(false)} />}
       {uploadOpen && <BoletoUploadModal tid={data.tid} onClose={() => setUploadOpen(false)} onDone={() => data.reload()} />}
       {reviewBill && <BoletoReviewModal data={data} bill={reviewBill} onClose={() => setReviewBill(null)} />}
       {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}
