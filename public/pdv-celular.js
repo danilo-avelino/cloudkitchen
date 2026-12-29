@@ -106,9 +106,9 @@
     redrawQueue(queue);
   }
 
-  // steps: linha do tempo para o cliente; sem ela, só o selo da situação. queue: mostra a posição e abre a fila.
+  // steps: linha do tempo para o cliente ("pickup" = retirada, que ainda termina em Entregue); sem ela, só o selo da situação. queue: mostra a posição e abre a fila.
   function orderCard(o, extra, steps, queue) {
-    var flow = ["new", "preparing", "ready", "delivered"], at = flow.indexOf(o.status), live = steps && at >= 0 && at < 3;
+    var flow = ["new", "preparing", "ready"].concat(steps === "pickup" ? "delivered" : []), at = flow.indexOf(o.status), live = steps && at >= 0 && at < flow.length - 1;
     return h("section", { class: "card" },
       h("div", { class: "row" }, h("span", { class: "muted num" }, h("b", { style: "color:var(--ink);font-size:16px" }, "Pedido nº " + o.number), " · " + time(o.created_at) + (!steps && o.by ? " · " + o.by : "")), !live && h("span", { class: "tag " + o.status }, STATUS[o.status])),
       o.guest && h("p", { class: "muted guest" }, "Pedido de ", h("b", {}, o.guest)),
@@ -274,10 +274,13 @@
   }
 
   // Cardápio inteiro, uma seção por categoria; os botões do topo levam até ela.
-  // cart null = só leitura. opts: search e tiles (garçom), stars (destaques, cliente),
+  // cart null = só leitura. opts: search e tiles (garçom), stars (cliente: mostra destaques e esconde esgotados),
   // nav guarda a categoria à vista quando a tela é redesenhada.
   function menuView(menu, cart, opts) {
     var root = h("div"), list = h("div"), chips = h("nav", { class: "chips", "aria-label": "Categorias" }), cats = [], nav = opts.nav, term = "", search = null;
+    if (opts.stars) menu = menu.filter(function (i) { return !soldOut(i); }).map(function (i) {
+      return Object.assign({}, i, { options: (i.options || []).map(function (g) { return Object.assign({}, g, { options: g.options.filter(function (o) { return o.available; }) }); }).filter(function (g) { return g.options.length; }) });
+    });
     menu.forEach(function (i) { if (cats.indexOf(i.category) < 0) cats.push(i.category); });
     function norm(s) { return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
     if (cats.indexOf(nav.cat) < 0) nav.cat = cats[0];
@@ -294,15 +297,15 @@
     }
 
     function item(i) {
-      var off = soldOut(i), pickable = !off && !!options(i), box = h("div", { class: "pic" }), desc = i.description && h("p", { class: "desc", onclick: function () { desc.classList.toggle("open"); } }, i.description);
+      var pickable = !!options(i), box = h("div", { class: "pic" }), desc = i.description && h("p", { class: "desc", onclick: function () { desc.classList.toggle("open"); } }, i.description);
       function draw() {
         var n = cart ? cart.qtyOf(i.id) : 0;
         box.replaceChildren.apply(box, [i.photo && h("img", { src: photo(i.photo), alt: "", loading: "lazy" }),
-          !off && cart && (options(i) ? h("div", { class: "act" }, h("button", { type: "button", class: n ? "on num" : "", "aria-label": "Escolher " + i.name + (n ? ", " + n + " no pedido" : ""), onclick: choose(i, draw) }, n ? String(n) : icon("plus", 18)))
+          cart && (options(i) ? h("div", { class: "act" }, h("button", { type: "button", class: n ? "on num" : "", "aria-label": "Escolher " + i.name + (n ? ", " + n + " no pedido" : ""), onclick: choose(i, draw) }, n ? String(n) : icon("plus", 18)))
             : h("div", { class: "act" }, qty(cart, i)))].filter(Boolean));
       }
       draw();
-      return h("div", { class: "item" + (off ? " off" : "") + (pickable ? " pickable" : "") }, h("div", { class: "txt" }, h("b", {}, i.name), desc, h("p", { class: "num" }, off ? "Esgotado" : priceText(i)), pickable && more(i, draw)), box);
+      return h("div", { class: "item" + (pickable ? " pickable" : "") }, h("div", { class: "txt" }, h("b", {}, i.name), desc, h("p", { class: "num" }, priceText(i)), pickable && more(i, draw)), box);
     }
     function tile(i) {
       var off = soldOut(i), b = h("button", { type: "button", disabled: off || !cart, "aria-label": "Adicionar " + i.name, onclick: choose(i, draw) });
@@ -343,7 +346,7 @@
       if (seen && seen.dataset.cat !== nav.cat) { nav.cat = seen.dataset.cat; mark(); }
     };
     draw();
-    var stars = opts.stars ? menu.filter(function (i) { return i.featured && i.photo && !soldOut(i); }) : [];
+    var stars = opts.stars ? menu.filter(function (i) { return i.featured && i.photo; }) : [];
     if (stars.length) root.append(h("h2", { class: "lead" }, "Para começar"), h("div", { class: "stars" }, stars.map(function (i) {
       var tap = cart || options(i);
       return h("button", { type: "button", disabled: !tap, style: tap ? "" : "opacity:1", onclick: tap && choose(i, function () { draw(); toast(i.name + " no pedido"); }) }, h("img", { src: photo(i.photo), alt: "", loading: "lazy" }), h("b", {}, i.name), h("span", { class: "num" }, priceText(i)));
