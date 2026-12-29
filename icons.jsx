@@ -275,6 +275,14 @@ const I = {
       <circle cx="12" cy="9" r="2.5" />
     </Icon>
   ),
+  // Papel com linhas e código de barras
+  Boleto: (p) => (
+    <Icon {...p}>
+      <rect x="4" y="2.5" width="16" height="19" rx="1.5" />
+      <path d="M8 7 h8 M8 10 h5" />
+      <path d="M8 13.5 v4 M10.7 13.5 v4 M13.3 13.5 v4 M16 13.5 v4" />
+    </Icon>
+  ),
   // Estrela · passe fill="currentColor" para a versão preenchida (favoritado)
   Star: (p) => (
     <Icon {...p}>

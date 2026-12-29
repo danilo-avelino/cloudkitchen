@@ -27,7 +27,7 @@ const MNAV = [
   { id: "purchases",    label: "Compras",          icon: "ShoppingList" },
   { id: "cmv",          label: "CMV & margem",     icon: "CMV", short: "CMV" },
   { id: "finance",      label: "Financeiro",       icon: "Finance" },
-  { id: "boletos",      label: "Boletos",          icon: "Finance" },
+  { id: "boletos",      label: "Boletos",          icon: "Boleto" },
   { id: "dre",          label: "DRE & Fechamento", icon: "Lock" },
   { id: "settings",     label: "Configurações",    icon: "Settings" },
 ];
@@ -51,9 +51,9 @@ function MobileApp({ t, setTweak, scope, setScope, page, setPage, toasts, user, 
 
   const setTheme = (v) => setTweak && setTweak("theme", v);
 
-  // Atalhos da barra inferior: 4 primeiros por prioridade + CMV fixado + "Mais".
+  // Atalhos da barra inferior: 4 primeiros por prioridade + Boletos fixado + "Mais".
   let primary = MNAV_PRIORITY.filter((id) => allowed.includes(id)).slice(0, 4);
-  if (allowed.includes("cmv") && !primary.includes("cmv")) primary = [...primary, "cmv"];
+  if (allowed.includes("boletos") && !primary.includes("boletos")) primary = [...primary, "boletos"];
   const showMore = allowed.some((id) => !primary.includes(id));
 
   // Componente mobile dedicado (lazy do window) ou fallback desktop.

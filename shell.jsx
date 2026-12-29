@@ -180,7 +180,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     { id: "purchases",  label: "Compras",         icon: I.ShoppingList },
     { id: "cmv",        label: "CMV & margem",    icon: I.CMV },
     { id: "finance",    label: "Financeiro",      icon: I.Finance, badge: (financeOverdue || financeSoon) || null, badgeTone: financeOverdue > 0 ? "crit" : "warn" },
-    { id: "boletos",    label: "Boletos",         icon: I.Finance },
+    { id: "boletos",    label: "Boletos",         icon: I.Boleto },
     { id: "dre",        label: "DRE & Fechamento", icon: I.Lock },
     { id: "settings",   label: "Configurações",   icon: I.Settings },
   ].filter((item) => has(item.id))
