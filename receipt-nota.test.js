@@ -1,7 +1,7 @@
 // Testes do recebimento por foto. Rodar: `node --test receipt-nota.test.js`
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { candidatos, casar, contaNaoFecha, fatorPadrao, juntarNotas, limparNota, medida, norm } from "./supabase/functions/receipt-read/nota.js";
+import { candidatos, canetaLonge, casar, contaNaoFecha, fatorPadrao, juntarNotas, limparNota, medida, norm } from "./supabase/functions/receipt-read/nota.js";
 
 const HOJE = "2026-12-29", CNPJ = "11222333000181";
 const E = ["Tomate|kg", "Tomate Cereja [bandeja]|un", "Tomate Seco|un", "Molho de Tomate (1.7kg)|un", "Coca Cola Original [12 und]|un", "Coca Cola Zero [6 und]|un", "Arroz Branco (5kg)|un", "Arroz Integral [1kg]|un",
@@ -50,6 +50,17 @@ test("converte a unidade só quando dá para saber", () => {
   assert.equal(f("CREME DE LEITE", "KG", "Creme de Leite"), null);
 });
 
+test("caixa: usa o peso líquido da nota; sem ele, não adivinha", () => {
+  const pep = { d: "SALAME PEPPERONI FAT INST CAL 50", un: "CX", q: 5, pl: 10, e: "SPF5H1CX2.00", vu: 139.86, vt: 699.3 };
+  assert.equal(fatorPadrao(pep, { name: "PEPPERONI (1KG)", unit: "un" }), 2); // 5 caixas → 10 un
+  assert.equal(fatorPadrao(pep, { name: "Pepperoni", unit: "kg" }), 2);
+  assert.equal(fatorPadrao(pep, { name: "Pepperoni", unit: "un" }), null);
+  assert.equal(fatorPadrao({ ...pep, pl: null }, { name: "PEPPERONI (1KG)", unit: "un" }), null);
+  assert.equal(fatorPadrao({ ...pep, pl: 7 }, { name: "PEPPERONI (1KG)", unit: "un" }), null); // 1,4 por caixa: pergunta
+  const l = limparNota({ itens: [pep] }, [], HOJE).itens[0];
+  assert.deepEqual([l.pl, l.e], [10, "SPF5H1CX2.00"]);
+});
+
 test("medidas", () => {
   assert.deepEqual(medida("Batata (2,5kg)"), { g: 2500 });
   assert.deepEqual(medida("FARDO 12X350ML"), { ml: 350, pack: 12 });
@@ -63,6 +74,18 @@ test("nota: limpa a leitura e o código de barras manda no número e no CNPJ", (
   const n = limparNota({ numero: "000.004.527", cnpj: "11.222.333/0001-99", nome: " Horti ", emissao: "29/12/2026", total: 10, folha: null, itens: [{ d: "TOMATE", un: "kg", q: 2, vu: 5, vt: 10 }, { d: "", q: 1 }] }, [chave], HOJE);
   assert.deepEqual([n.chave, n.numero, n.cnpj, n.nome, n.emissao, n.folha, n.itens.length, n.itens[0].un], [chave, "4521", CNPJ, "Horti", null, 1, 1, "KG"]);
   assert.equal(limparNota({ itens: [] }, [], HOJE), null);
+});
+
+test("peso à caneta: separado do impresso, com ponto decimal e rasura", () => {
+  const le = (q, c) => limparNota({ itens: [{ d: "X", un: "KG", q, c, vu: 1, vt: q }] }, [], HOJE).itens[0];
+  assert.deepEqual([le(4.07, 4.1).q, le(4.07, 4.1).c], [4.07, 4.1]);
+  assert.equal(le(1.37, 1400).c, 1.4);
+  assert.equal(le(1.5, 1.5).c, null); // igual à nota: nada a corrigir
+  assert.equal(le(4.94, 0).c, 0); // rasurado
+  assert.equal(le(20, null).c, null);
+  assert.equal(le(20, undefined).c, null);
+  assert.equal(canetaLonge(le(4.07, 4.1)), false);
+  assert.equal(canetaLonge(le(5.2, 3.25)), true);
 });
 
 test("junta folhas na ordem e ignora foto repetida", () => {

@@ -6,7 +6,7 @@
 // Casamento, unidades e junção de folhas em supabase/functions/receipt-read/nota.js.
 // O que falta conferir fica salvo no aparelho. Usado no desktop e no celular (window.StockReceiptModal).
 
-import { candidatos, casar, chaveFornecedor, contaNaoFecha, fatorPadrao, juntarNotas, norm } from "./supabase/functions/receipt-read/nota.js";
+import { candidatos, canetaLonge, casar, chaveFornecedor, contaNaoFecha, fatorPadrao, juntarNotas, norm } from "./supabase/functions/receipt-read/nota.js";
 
 const RECEB_TIPOS = "image/jpeg,image/png,image/webp,application/pdf";
 const _rNum = (v) => { const s = String(v ?? "").trim(), n = Number(s.includes(",") ? s.replace(/\./g, "").replace(",", ".") : s); return n > 0 ? n : null; };
@@ -17,8 +17,19 @@ const _rBase64 = (blob) => new Promise((ok, no) => { const r = new FileReader();
 
 // Linha pronta para conferir: quantidade e custo já na unidade do estoque (texto, porque são editáveis).
 function recebCalcula(l, fator) {
-  const custo = l.q && fator && (l.vt || l.vu) ? (l.vt ? l.vt / l.q : l.vu) / fator : null;
-  return { ...l, fator: _rTxt(fator), qtd: _rTxt(l.q && fator ? l.q * fator : null), custo: _rTxt(custo), ok: null };
+  // Entra o peso da caneta, se houver; o custo por unidade continua o da nota. c = 0: anotação ilegível, a pessoa digita.
+  const q = l.q || l.c, entra = l.c ?? l.q;
+  const exato = l.vu && (!l.vt || Math.abs(q * l.vu - l.vt) <= 0.02); // senão o total tem desconto ou acréscimo: vale ele
+  const custo = q && fator && (l.vt || l.vu) ? (exato ? l.vu : l.vt / q) / fator : null;
+  // Sem conversão segura, ou a conta da linha não fecha: pergunta quantas unidades chegaram e o valor total.
+  if (!fator || !q || contaNaoFecha(l)) return { ...l, fator: "", qtd: "", custo: "", tot: _rTxt(l.vt), pergunta: true, ok: null };
+  return { ...l, fator: _rTxt(fator), qtd: _rTxt(entra * fator), custo: _rTxt(custo), pergunta: false, ok: null };
+}
+
+// Resposta da pergunta → custo por unidade e a conversão que fica guardada para a próxima nota.
+function recebResponde(l, troca) {
+  const x = { ...l, ...troca }, qtd = _rNum(x.qtd), tot = _rNum(x.tot), q = l.c || l.q;
+  return { ...x, custo: _rTxt(qtd && tot ? tot / qtd : null), fator: _rTxt(qtd && q && !contaNaoFecha(l) ? qtd / q : null) };
 }
 
 // Cadastro rápido do produto que ainda não existe. Nasce com saldo zero: a quantidade entra com a nota.
@@ -153,7 +164,9 @@ function StockReceiptModal({ items, categorias = [], tid, mobile, onClose, onDon
       const { data: n, error } = await dbReceiptConfirm(tid, nota.id,
         { chave: nota.chave, numero: nota.numero, cnpj: nota.cnpj, fornecedor: nota.nome, emissao: nota.emissao, total: nota.total, fornecedor_chave: chaveFornecedor(nota) },
         nota.itens.map((l) => ({
-          descricao: l.d, chave: norm(l.d), unidade: l.un, qtd_nota: l.q, valor_nota: l.vt, fator: _rNum(l.fator),
+          descricao: l.d, chave: norm(l.d), unidade: l.un, qtd_nota: l.q, qtd_caneta: l.c || null, valor_nota: l.vt,
+          // "un" com conversão quebrada (chegou incompleto) não serve de regra para a próxima.
+          fator: l.pergunta && !Number.isInteger(_rNum(l.fator)) && insumos.find((x) => x.id === l.itemId)?.unit.startsWith("un") ? null : _rNum(l.fator),
           stock_item_id: l.ok === "sim" ? l.itemId : null, qty: l.ok === "sim" ? _rNum(l.qtd) : null, unit_cost: _rNum(l.custo),
         })));
       if (error) { window.showToast?.(`Nada entrou no estoque: ${error.message}`, { tone: "crit", ttl: 8000 }); return; }
@@ -246,10 +259,12 @@ function StockReceiptModal({ items, categorias = [], tid, mobile, onClose, onDon
         {somaErrada && <div style={quadro}>Os itens lidos somam {_rBRL(soma)} e a nota diz {_rBRL(nota.total)}. Veja se faltou item ou se algum valor foi lido errado.</div>}
         {nota.itens.map((l, i) => {
           const it = insumos.find((x) => x.id === l.itemId), un = it?.unit || "un", qtd = _rNum(l.qtd), fator = _rNum(l.fator), custo = _rNum(l.custo);
-          const esperado = l.q && fator ? l.q * fator : null;
+          const escrito = l.c ?? l.q, esperado = escrito && fator ? escrito * fator : null;
           const alertas = [
-            contaNaoFecha(l) && "A conta desta linha não fecha. Compare quantidade e valor com o papel.",
-            esperado && qtd && Math.abs(qtd - esperado) > esperado * 0.001 && `A nota diz ${_rTxt(esperado)} ${un}. Vai entrar ${_rTxt(qtd)}.`,
+            contaNaoFecha(l) && "A conta desta linha não fecha: quantidade × unitário não dá o total.",
+            l.c === 0 && !qtd && !l.pergunta && "Tem anotação à caneta que não deu para ler. Digite a quantidade recebida.",
+            canetaLonge(l) && "O peso à caneta está longe do peso da nota. Confira no papel.",
+            esperado && qtd && Math.abs(qtd - esperado) > esperado * 0.001 && `${l.c ? "A caneta diz" : "A nota diz"} ${_rTxt(esperado)} ${un}. Vai entrar ${_rTxt(qtd)}.`,
             it?.cost > 0 && custo && (custo > it.cost * 2 || custo < it.cost / 2) && `Custo muito diferente do atual (${_rBRL(it.cost)}). Confira a conversão.`,
           ].filter(Boolean);
           const campo = (k) => ({ className: "input tnum", inputMode: "decimal", disabled: confirmando, value: l[k], style: { width: "100%" } });
@@ -271,7 +286,7 @@ function StockReceiptModal({ items, categorias = [], tid, mobile, onClose, onDon
               <div>
                 <strong style={{ fontSize: 14.5, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{l.d}</strong>
                 <div className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)", marginTop: 2 }}>
-                  Na nota: {l.q ? `${_rTxt(l.q)} ${l.un || ""}` : "quantidade não lida"} · {l.vt ? _rBRL(l.vt) : l.vu ? `${_rBRL(l.vu)} cada` : "sem valor"}
+                  Na nota: {l.q ? `${_rTxt(l.q)} ${l.un || ""}` : "quantidade não lida"}{l.c ? <strong style={{ color: "var(--accent-bright)" }}> · À caneta: {_rTxt(l.c)} {l.un}</strong> : null} · {l.vt ? _rBRL(l.vt) : l.vu ? `${_rBRL(l.vu)} cada` : "sem valor"}{l.e ? ` · embalagem ${l.e}` : ""}{l.pl ? ` · peso ${_rTxt(l.pl)} kg` : ""}
                 </div>
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 6 }}>
@@ -290,10 +305,20 @@ function StockReceiptModal({ items, categorias = [], tid, mobile, onClose, onDon
                   </button>
                 )}
               </div>
-              {it && (
+              {it && l.pergunta && (
+                <div style={{ display: "grid", gap: 10, padding: 12, background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 10 }}>
+                  <strong style={{ fontSize: 13 }}>Não deu para ter certeza da quantidade. Conte e responda:</strong>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
+                    <FormRow label={`Quantos ${un} chegaram ao todo?`}><input {...campo("qtd")} onChange={(e) => muda(i, (x) => recebResponde(x, { qtd: e.target.value }))} /></FormRow>
+                    <FormRow label="Valor total deste item na nota (R$)" hint={_rNum(l.tot) ? null : "Vazio mantém o custo atual"}><input {...campo("tot")} onChange={(e) => muda(i, (x) => recebResponde(x, { tot: e.target.value }))} /></FormRow>
+                  </div>
+                  {custo && <span className="tnum" style={{ fontSize: 13, fontWeight: 600 }}>Custo: {_rBRL(custo)} por {un}</span>}
+                </div>
+              )}
+              {it && !l.pergunta && (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10 }}>
-                  {l.q && norm(l.un) !== norm(un) && <FormRow label={`1 ${l.un || "un"} da nota = quantos ${un}?`}><input {...campo("fator")} onChange={(e) => muda(i, (x) => ({ ...recebCalcula(x, _rNum(e.target.value)), fator: e.target.value }))} /></FormRow>}
-                  <FormRow label={`Recebido (${un})`}><input {...campo("qtd")} onChange={(e) => muda(i, (x) => ({ ...x, qtd: e.target.value, ...(!x.q && x.vt && _rNum(e.target.value) ? { custo: _rTxt(x.vt / _rNum(e.target.value)) } : {}) }))} /></FormRow>
+                  {norm(l.un) !== norm(un) && <FormRow label={`1 ${l.un || "un"} da nota = quantos ${un}?`}><input {...campo("fator")} onChange={(e) => muda(i, (x) => ({ ...recebCalcula(x, _rNum(e.target.value)), fator: e.target.value, pergunta: false }))} /></FormRow>}
+                  <FormRow label={`Recebido (${un})`}><input {...campo("qtd")} onChange={(e) => muda(i, (x) => ({ ...x, qtd: e.target.value }))} /></FormRow>
                   <FormRow label={`Custo por ${un}`} hint={custo ? null : "Vazio mantém o atual"}><input {...campo("custo")} onChange={(e) => muda(i, (x) => ({ ...x, custo: e.target.value }))} /></FormRow>
                 </div>
               )}

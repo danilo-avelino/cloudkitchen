@@ -8,10 +8,17 @@ const dataOk = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || "") && !Number.isNaN(Date
 export const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9.,/%]+/g, " ").trim();
 
 // ---------- nota ----------
+// Peso conferido à caneta vale mais que o impresso. 0 = tem anotação, mas não deu para ler; null = sem anotação.
+// Na caneta, "4.100" é 4,1 kg: se a IA leu 4100, volta para a mesma grandeza da nota.
+function caneta(c, q) {
+  if (c == null || !(Number(c) >= 0)) return null;
+  const n = Number(c), certo = num(q) && n >= q * 100 ? n / 1000 : n;
+  return certo === num(q) ? null : certo;
+}
 // Resposta da IA → nota limpa, ou null se não houver itens.
 export function limparNota(n, codigos, hoje) {
   const itens = (Array.isArray(n?.itens) ? n.itens : []).slice(0, 200)
-    .map((i) => ({ d: String(i.d || "").trim().slice(0, 200), un: String(i.un || "").trim().toUpperCase().slice(0, 10), q: num(i.q), vu: num(i.vu), vt: num(i.vt) }))
+    .map((i) => ({ d: String(i.d || "").trim().slice(0, 200), un: String(i.un || "").trim().toUpperCase().slice(0, 10), q: num(i.q), c: caneta(i.c, i.q), e: String(i.e || "").trim().slice(0, 40), pl: num(i.pl), vu: num(i.vu), vt: num(i.vt) }))
     .filter((i) => i.d);
   if (!itens.length) return null;
   let numero = String(n.numero || "").replace(/\D/g, "").replace(/^0+/, ""), cnpj = docValido(n.cnpj);
@@ -45,6 +52,9 @@ export const chaveFornecedor = (n) => n.cnpj || norm(n.nome);
 // Quantidade × unitário não fecha com o total da linha: a leitura pode estar errada.
 export const contaNaoFecha = (i) => !!(i.q && i.vu && i.vt) && Math.abs(i.q * i.vu - i.vt) > Math.max(0.05, i.vt * 0.02);
 
+// Peso à caneta longe do impresso: pode ser leitura errada, não só quebra de balança.
+export const canetaLonge = (i) => !!(i.c && i.q) && Math.abs(i.c - i.q) > i.q * 0.2;
+
 // ---------- medidas ----------
 const MASSA = { kg: 1000, k: 1000, kgs: 1000, g: 1, gr: 1, grs: 1 }, VOLUME = { l: 1000, lt: 1000, lts: 1000, litro: 1000, litros: 1000, ml: 1 };
 const n2 = (s) => Number(String(s).replace(/\.(?=\d{3}\b)/, "").replace(",", "."));
@@ -62,9 +72,11 @@ const UNID = { kg: "kg", kgs: "kg", quilo: "kg", k: "kg", g: "g", gr: "g", l: "l
 // Quanto entra no estoque para cada 1 da nota. null = a pessoa precisa informar.
 export function fatorPadrao(item, insumo) {
   const u = UNID[norm(item.un).replace(/[^a-z]/g, "")] || "un", e = norm(insumo.unit).startsWith("un") ? "un" : norm(insumo.unit), md = medida(item.d), mi = medida(insumo.name);
+  const peso = item.pl && item.q ? item.pl / item.q : null; // peso líquido de cada caixa, quando a nota traz a coluna
   if (e === "kg" || e === "l") {
     if (u === e || (e === "l" && u === "lt")) return 1;
     if ((e === "kg" && u === "g") || (e === "l" && u === "ml")) return 0.001;
+    if (e === "kg" && peso) return Math.round(peso * 1000) / 1000;
     const cada = e === "kg" ? md.g : md.ml;
     if (["kg", "g", "l", "ml"].includes(u) || !cada) return null;
     if (u === "cx" && !md.pack) return null;
@@ -74,7 +86,10 @@ export function fatorPadrao(item, insumo) {
   if (u === "cx") {
     if (/\b(caixa|fardo)\b/.test(norm(insumo.name))) return 1;
     if (mi.pack && mi.pack === md.pack) return 1;
-    return !mi.pack && md.pack ? md.pack : null;
+    if (!mi.pack && md.pack) return md.pack;
+    // Caixa de 2 kg de um insumo de 1 kg = 2 unidades. Só vale se der número inteiro.
+    const n = !mi.pack && peso && mi.g ? (peso * 1000) / mi.g : 0;
+    return Math.round(n) >= 1 && Math.abs(n - Math.round(n)) <= 0.02 ? Math.round(n) : null;
   }
   return u === "dz" && !mi.pack ? 12 : null;
 }
