@@ -21,7 +21,48 @@ function recebCalcula(l, fator) {
   return { ...l, fator: _rTxt(fator), qtd: _rTxt(l.q && fator ? l.q * fator : null), custo: _rTxt(custo), ok: null };
 }
 
-function StockReceiptModal({ items, tid, mobile, onClose, onDone }) {
+// Cadastro rápido do produto que ainda não existe. Nasce com saldo zero: a quantidade entra com a nota.
+function RecebNovoInsumo({ l, insumos, categorias, tid, onClose, onCriado }) {
+  const u = norm(l.un);
+  const [nome, setNome] = useState(() => l.d.toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase()));
+  const [unit, setUnit] = useState(/^(kgs?|k|grs?|g)$/.test(u) ? "kg" : /^(l|lts?|litros?|ml)$/.test(u) ? "L" : "un");
+  const [cat, setCat] = useState("");
+  const [erro, setErro] = useState(null);
+  const igual = insumos.find((x) => norm(x.name) === norm(nome));
+  const criar = async () => {
+    setErro(null);
+    const { data, error } = await dbInsertStockItem(tid, { name: nome.trim(), unit, catId: cat || null, qty: 0, min: 0, max: 0, cost: _rNum(recebCalcula(l, fatorPadrao(l, { name: nome, unit })).custo) || 0 });
+    if (error) { setErro(`Não foi possível criar: ${error.message}`); return; }
+    window.showToast?.(`Insumo "${data.name}" criado`, { tone: "ok" });
+    onCriado(data);
+  };
+  return (
+    <div style={{ display: "grid", gap: 10, padding: 12, background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 10 }}>
+      <strong style={{ fontSize: 13 }}>Criar insumo novo</strong>
+      <FormRow label="Nome no estoque"><input className="input" value={nome} onChange={(e) => setNome(e.target.value)} style={{ width: "100%" }} /></FormRow>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10 }}>
+        <FormRow label="Unidade do estoque">
+          <select className="input" value={unit} onChange={(e) => setUnit(e.target.value)} style={{ width: "100%" }}>
+            <option value="kg">kg</option><option value="L">L</option><option value="un">un</option>
+          </select>
+        </FormRow>
+        <FormRow label="Categoria">
+          <select className="input" value={cat} onChange={(e) => setCat(e.target.value)} style={{ width: "100%" }}>
+            <option value="">Selecione…</option>
+            {categorias.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </FormRow>
+      </div>
+      {(igual || erro) && <div role="alert" style={{ fontSize: 13, fontWeight: 600, color: "var(--crit)" }}>{igual ? `"${igual.name}" já existe. Escolha ele na lista.` : erro}</div>}
+      <div style={{ display: "flex", gap: 8 }}>
+        <CkBusyButton variant="primary" busyLabel="Criando…" onClick={criar} disabled={!nome.trim() || !!igual || (categorias.length > 0 && !cat)}>Criar insumo</CkBusyButton>
+        <button type="button" className="btn" onClick={onClose}>Cancelar</button>
+      </div>
+    </div>
+  );
+}
+
+function StockReceiptModal({ items, categorias = [], tid, mobile, onClose, onDone, onCreated }) {
   const guarda = `ck_receb_${tid}`;
   const insumos = useMemo(() => items.filter((i) => i.itemKind !== "transformed"), [items]);
   const [notas, setNotas] = useState(() => { try { return JSON.parse(localStorage.getItem(guarda) || "[]"); } catch { return []; } });
@@ -31,6 +72,7 @@ function StockReceiptModal({ items, tid, mobile, onClose, onDone }) {
   const [processando, setProcessando] = useState(null); // { feitas, total }
   const [avisos, setAvisos] = useState([]);
   const [confirmando, setConfirmando] = useState(false);
+  const [novo, setNovo] = useState(null);               // `${nota}:${linha}` com o cadastro de insumo aberto
   const [descarta, setDescarta] = useState(null);       // id da nota: o primeiro toque só pergunta
 
   const grava = (n) => {
@@ -196,7 +238,7 @@ function StockReceiptModal({ items, tid, mobile, onClose, onDone }) {
           {faltam ? `Falta conferir ${faltam}` : entram ? `Dar entrada em ${entram}` : "Nada para dar entrada"}
         </CkBusyButton>
       </>}>
-      <div key={nota.id} style={{ display: "grid", gap: 12 }}>
+      <div key={nota.id} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12 }}>
         {recados}
         {p && <div role="alert" style={quadro}>{p.compras
           ? <>A nota {p.numero}{p.fornecedor ? ` de ${p.fornecedor}` : ""} já foi recebida em Compras em {_rDia(p.quando)}. Se for a mesma, descarte: o estoque ficaria dobrado.</>
@@ -225,20 +267,28 @@ function StockReceiptModal({ items, tid, mobile, onClose, onDone }) {
             );
           }
           return (
-            <section key={i} aria-label={l.d} style={{ display: "grid", gap: 10, padding: "14px 16px", border: `1px solid ${alertas.length ? "var(--warn-line)" : "var(--line)"}`, borderRadius: 12 }}>
+            <section key={i} aria-label={l.d} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 10, padding: "14px 16px", border: `1px solid ${alertas.length ? "var(--warn-line)" : "var(--line)"}`, borderRadius: 12 }}>
               <div>
                 <strong style={{ fontSize: 14.5, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{l.d}</strong>
                 <div className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)", marginTop: 2 }}>
                   Na nota: {l.q ? `${_rTxt(l.q)} ${l.un || ""}` : "quantidade não lida"} · {l.vt ? _rBRL(l.vt) : l.vu ? `${_rBRL(l.vu)} cada` : "sem valor"}
                 </div>
               </div>
-              <div style={{ display: "grid", gap: 6 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 6 }}>
                 <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12.5, fontWeight: 500, color: "var(--fg-2)" }}>
                   Insumo no estoque
                   {it && l.origem && <CkPill tone={l.origem === "memoria" ? "ok" : "warn"}>{l.origem === "memoria" ? "Já conferido antes" : "Sugestão"}</CkPill>}
                 </div>
                 <Picker items={[...parecidos, ...insumos.filter((x) => !parecidos.includes(x))]} value={l.itemId || ""} placeholder="Escolha o insumo…"
                   onChange={(id) => muda(i, (x) => ({ ...recebCalcula(x, fatorPadrao(x, insumos.find((y) => y.id === id))), itemId: id, origem: null }))} />
+                {novo === `${nota.id}:${i}` ? (
+                  <RecebNovoInsumo l={l} insumos={insumos} categorias={categorias} tid={tid} onClose={() => setNovo(null)}
+                    onCriado={(s) => { onCreated?.(s); muda(i, (x) => ({ ...recebCalcula(x, fatorPadrao(x, s)), itemId: s.id, origem: null })); setNovo(null); }} />
+                ) : (
+                  <button type="button" className="btn" data-variant="ghost" data-size="sm" disabled={confirmando} style={{ justifySelf: "start" }} onClick={() => setNovo(`${nota.id}:${i}`)}>
+                    <I.Plus size={13} /> Não existe? Criar insumo novo
+                  </button>
+                )}
               </div>
               {it && (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10 }}>

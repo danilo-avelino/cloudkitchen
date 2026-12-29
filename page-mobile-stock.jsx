@@ -620,7 +620,7 @@ function MobileStock({ scope = "all" }) {
         />
       )}
 
-      {photoEntry && <window.StockReceiptModal items={items} tid={tenantId} mobile onClose={() => setPhotoEntry(false)} onDone={refetchItems} />}
+      {photoEntry && <window.StockReceiptModal items={items} categorias={dbCategories} tid={tenantId} onCreated={(it) => setItems((prev) => [it, ...prev])} mobile onClose={() => setPhotoEntry(false)} onDone={refetchItems} />}
 
       {entryOpen && (
         <StockEntrySheet

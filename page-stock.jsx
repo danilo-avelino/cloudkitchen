@@ -899,7 +899,7 @@ function Stock({ scope }) {
       )}
 
       {showEntry  && <StockEntryModal items={items} initialItemId={entryItemId} onClose={() => setShowEntry(false)} onSave={handleEntry} />}
-      {photoEntry && <window.StockReceiptModal items={items} tid={tenantId} onClose={() => setPhotoEntry(false)} onDone={async () => { const { data } = await dbListStockItems(tenantId); if (data) setItems(data); }} />}
+      {photoEntry && <window.StockReceiptModal items={items} categorias={dbCategories} tid={tenantId} onCreated={(it) => setItems((prev) => [it, ...prev])} onClose={() => setPhotoEntry(false)} onDone={async () => { const { data } = await dbListStockItems(tenantId); if (data) setItems(data); }} />}
       {showHistory && <StockHistoryModal onClose={() => setShowHistory(false)} />}
       {showCreate && <NewStockItemModal items={items} categories={allCats} suppliers={suppliers} onCreateCategory={createCategory} onClose={() => setShowCreate(false)} onSave={handleCreateItem} />}
       {showAssistant && (
