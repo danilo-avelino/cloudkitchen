@@ -9,6 +9,8 @@
 // Regras ficam no banco (bill_advance etc.); a leitura é a edge fn bill-extract (Haiku).
 // Agendamento: pela Stone (edge fn stone-payments, quando configurada e com conta
 // vinculada) ou manual (marcar agendado/pago). A aprovação final é sempre no app do banco.
+// A parte da Stone está escondida (BOL_STONE_VISIVEL) a pedido do dono.
+// Excluir: o dono, qualquer boleto (RPC bill_delete); quem enviou, só antes do cadastro.
 // Compartilhado com page-mobile-boletos.jsx via window (useBoletosData, BoletoUploadModal…).
 
 const _bolBRL = (v) => "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -91,6 +93,7 @@ function useBoletosData(user) {
   const [subs, setSubs] = useState([]);
   const allowed = typeof getAllowedModules === "function" ? getAllowedModules(user || window.getStoredSession?.()) : [];
   const canFinance = allowed.includes("finance");
+  const [isOwner, setIsOwner] = useState(false); // dono da unidade ativa: pode excluir boletos
 
   const reload = async (t = tid) => {
     if (!t) return;
@@ -108,6 +111,7 @@ function useBoletosData(user) {
       if (cancelled) return;
       const t = ctx?.tenant?.id || null;
       setTid(t);
+      setIsOwner(ctx?.member?.role === "owner");
       if (t) {
         const [b, s] = await Promise.all([dbBillsList(t), canFinance ? dbListDreSubcategories(t) : Promise.resolve({ data: [] })]);
         if (cancelled) return;
@@ -142,7 +146,7 @@ function useBoletosData(user) {
     return { toPay, review, pendingSup, history, suppliers };
   }, [bills]);
 
-  return { dbStatus, tid, loading, bills, subs, canFinance, reload, groups };
+  return { dbStatus, tid, loading, bills, subs, canFinance, isOwner, reload, groups };
 }
 
 // ---------- Ações compartilhadas ----------
@@ -375,6 +379,9 @@ function BoletoReviewModal({ data, bill, onClose }) {
   } catch { /* sem sessionStorage: o usuário conecta de novo */ }
 })();
 
+// Escondida em 2026-12-29: sem faixa, sem botões e sem consulta à edge fn.
+const BOL_STONE_VISIVEL = false;
+
 // Situação da integração para a unidade: { configured, consentReady, account, access }.
 function useStoneStatus(data) {
   const [st, setSt] = useState(null);
@@ -386,7 +393,7 @@ function useStoneStatus(data) {
   };
 
   useEffect(() => {
-    if (!data.tid || !data.canFinance) return;
+    if (!BOL_STONE_VISIVEL || !data.tid || !data.canFinance) return;
     let cancelled = false;
     (async () => {
       await load();
@@ -510,6 +517,38 @@ function StoneScheduleModal({ data, bill, onClose }) {
   );
 }
 
+// ---------- Excluir (só o dono) ----------
+function BolDeleteButton({ bill, onDelete }) {
+  return (
+    <button type="button" className="btn" data-variant="ghost" data-size="sm" title="Excluir boleto" aria-label="Excluir boleto"
+      onClick={(e) => { e.stopPropagation(); onDelete(bill); }}><I.Trash size={14} /></button>
+  );
+}
+
+function BoletoDeleteModal({ data, bill, onClose }) {
+  const go = async () => {
+    const { error } = await dbBillDelete(bill);
+    if (error) { window.showToast?.(`Erro ao excluir: ${error.message}`, { tone: "crit", ttl: 6000 }); return; }
+    await data.reload();
+    window.showToast?.("Boleto excluído", { tone: "warn" });
+    onClose();
+  };
+  const noFinanceiro = ["ready", "scheduled", "paid"].includes(bill.status);
+  return (
+    <Modal title="Excluir boleto?" subtitle={`${bill.supplier?.name || bill.beneficiary_name || bill.file_name || "Boleto"}${bill.amount != null ? ` · ${_bolBRL(bill.amount)}` : ""}${bill.due_date ? ` · vence ${_bolDate(bill.due_date)}` : ""}`} onClose={onClose} width={440}
+      footer={<>
+        <button className="btn" onClick={onClose}>Cancelar</button>
+        <CkBusyButton variant="danger" onClick={go} busyLabel="Excluindo…">Excluir boleto</CkBusyButton>
+      </>}>
+      <div style={{ display: "grid", gap: 10, fontSize: 13.5, color: "var(--fg-1)" }}>
+        <span>Não dá para desfazer.{noFinanceiro ? " A despesa deste boleto também sai do Financeiro e da DRE." : ""}</span>
+        {bill.status === "scheduled" && <span style={{ color: "var(--warn)", fontWeight: 600 }}>Este boleto está agendado. Excluir aqui não cancela o pagamento: cancele também no app do banco.</span>}
+        {bill.status === "paid" && <span style={{ color: "var(--warn)", fontWeight: 600 }}>Este boleto já foi pago. Se ele estiver na conciliação bancária, o vínculo com o extrato também se perde.</span>}
+      </div>
+    </Modal>
+  );
+}
+
 // ---------- Página desktop ----------
 function Boletos({ user }) {
   const data = useBoletosData(user);
@@ -520,6 +559,7 @@ function Boletos({ user }) {
   const [reviewBill, setReviewBill] = useState(null);
   const [payBill, setPayBill] = useState(null); // { bill, status }
   const [stoneBill, setStoneBill] = useState(null);
+  const [delBill, setDelBill] = useState(null);
   const [q, setQ] = useState("");
 
   if (data.loading) return <PageLoading label="Carregando boletos…" />;
@@ -572,7 +612,7 @@ function Boletos({ user }) {
       {cur === "pay" && <StoneBar data={data} stone={stone} style={{ margin: "16px 32px 0" }} />}
       {cur === "pay" && (
         <CkTableCard title="A pagar" sub={stone.ready ? "Agende pela Stone ou marque o que foi feito no banco. A aprovação final do pagamento é sempre do dono, no app do banco." : "Agende no app do banco e marque aqui. A aprovação final do pagamento é sempre do dono, no banco."}
-          cols={`110px 120px minmax(200px, 1.4fr) minmax(240px, 1.5fr) 120px 150px ${stone.ready ? 340 : 230}px`} minWidth={stone.ready ? 1330 : 1200}
+          cols={`110px 120px minmax(200px, 1.4fr) minmax(240px, 1.5fr) 120px 150px ${(stone.ready ? 340 : 230) + (data.isOwner ? 40 : 0)}px`} minWidth={(stone.ready ? 1330 : 1200) + (data.isOwner ? 40 : 0)}
           head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Linha digitável" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
           empty={emptyMsg("Nenhum boleto a pagar.")}
           rows={F(toPay).map((b) => ({
@@ -593,6 +633,7 @@ function Boletos({ user }) {
                     ? <CkBusyButton size="sm" onClick={() => bolStoneCancel(data, b)} busyLabel="Cancelando…">Cancelar na Stone</CkBusyButton>
                     : <CkBusyButton size="sm" onClick={() => bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar")} busyLabel="…">Desagendar</CkBusyButton>)}
                 <button className="btn" data-size="sm" data-variant="primary" onClick={() => setPayBill({ bill: b, status: "paid" })}>Pago</button>
+                {data.isOwner && <BolDeleteButton bill={b} onDelete={setDelBill} />}
               </span>,
             ],
           }))} />
@@ -600,8 +641,8 @@ function Boletos({ user }) {
 
       {cur === "review" && (
         <CkTableCard title="Revisar" sub="Leitura incompleta, linha digitável inválida ou dado divergente. Clique para corrigir."
-          cols="130px minmax(200px, 1.3fr) minmax(260px, 2fr) 120px 110px" minWidth={900}
-          head={[{ label: "Enviado" }, { label: "Beneficiário" }, { label: "Motivo" }, { label: "Valor", align: "right" }, { label: "Status" }]}
+          cols={`130px minmax(200px, 1.3fr) minmax(260px, 2fr) 120px 110px${data.isOwner ? " 40px" : ""}`} minWidth={900}
+          head={[{ label: "Enviado" }, { label: "Beneficiário" }, { label: "Motivo" }, { label: "Valor", align: "right" }, { label: "Status" }, ...(data.isOwner ? [{ label: "", align: "right" }] : [])]}
           empty={emptyMsg("Nada para revisar.")}
           rows={F(review).map((b) => ({
             key: b.id, onClick: b.status === "uploaded" ? undefined : () => setReviewBill(b),
@@ -611,6 +652,7 @@ function Boletos({ user }) {
               <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{b.status === "uploaded" ? "Lendo o arquivo…" : (b.status_reason || b.extraction_error || "—")}</span>,
               <span className="tnum">{b.amount != null ? _bolBRL(b.amount) : "—"}</span>,
               <BolStatusPill bill={b} />,
+              ...(data.isOwner ? [<BolDeleteButton bill={b} onDelete={setDelBill} />] : []),
             ],
           }))} />
       )}
@@ -632,6 +674,7 @@ function Boletos({ user }) {
                   <span className="tnum" style={{ width: 130, color: "var(--fg-3)", fontSize: 12 }}>comp. {_bolDate(b.competence_date)}</span>
                   <span style={{ flex: 1, minWidth: 0, color: "var(--fg-2)" }}>{subLine(b) || "—"}</span>
                   <span className="tnum" style={{ fontWeight: 600 }}>{_bolBRL(b.amount)}</span>
+                  {data.isOwner && <BolDeleteButton bill={b} onDelete={setDelBill} />}
                 </div>
               ))}
             </CkCard>
@@ -640,8 +683,8 @@ function Boletos({ user }) {
       )}
 
       {cur === "history" && (
-        <CkTableCard title="Histórico" cols="110px 120px minmax(200px, 1.5fr) minmax(200px, 1.5fr) 120px 110px" minWidth={920}
-          head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Detalhe" }, { label: "Valor", align: "right" }, { label: "Status" }]}
+        <CkTableCard title="Histórico" cols={`110px 120px minmax(200px, 1.5fr) minmax(200px, 1.5fr) 120px 110px${data.isOwner ? " 40px" : ""}`} minWidth={920}
+          head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Detalhe" }, { label: "Valor", align: "right" }, { label: "Status" }, ...(data.isOwner ? [{ label: "", align: "right" }] : [])]}
           empty={emptyMsg("Nada por aqui ainda.")}
           rows={F(history).map((b) => ({
             key: b.id, onClick: b.file_path ? () => bolOpenFile(b) : undefined,
@@ -652,6 +695,7 @@ function Boletos({ user }) {
               <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{b.status === "paid" ? `Pago em ${b.paid_at ? new Date(b.paid_at).toLocaleDateString("pt-BR") : "—"}` : (b.status_reason || "—")}</span>,
               <span className="tnum">{b.amount != null ? _bolBRL(b.amount) : "—"}</span>,
               <BolStatusPill bill={b} />,
+              ...(data.isOwner ? [<BolDeleteButton bill={b} onDelete={setDelBill} />] : []),
             ],
           }))} />
       )}
@@ -685,6 +729,7 @@ function Boletos({ user }) {
       {reviewBill && <BoletoReviewModal data={data} bill={reviewBill} onClose={() => setReviewBill(null)} />}
       {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}
       {stoneBill && <StoneScheduleModal data={data} bill={stoneBill} onClose={() => setStoneBill(null)} />}
+      {delBill && <BoletoDeleteModal data={data} bill={delBill} onClose={() => setDelBill(null)} />}
     </div>
   );
 }
@@ -713,7 +758,7 @@ function BoletoPayModal({ data, bill, status, onClose }) {
 }
 
 Object.assign(window, {
-  Boletos, useBoletosData, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BolStatusPill,
+  Boletos, useBoletosData, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BolStatusPill,
   useStoneStatus, StoneBar, StoneScheduleModal, bolStoneCancel, BOL_STONE_STATUS,
   bolCopyLine, BolCopyTodayButton, bolOpenFile, bolMatch, bolSetStatus, bolApproveSupplier, bolSubmitToast,
   _bolBRL, _bolDate, _bolDays, _bolCnpj, _bolLine, BOL_STATUS,

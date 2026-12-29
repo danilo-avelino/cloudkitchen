@@ -3541,9 +3541,10 @@ async function dbSupplierApprovePayment(supplierId, approve = true) {
   return { data, error };
 }
 
+// Dono: qualquer boleto (a despesa criada por ele sai junto). Quem enviou: só antes do cadastro.
 async function dbBillDelete(bill) {
   if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
-  const { error } = await _client.from("bills").delete().eq("id", bill.id);
+  const { error } = await _client.rpc("bill_delete", { p_bill: bill.id });
   if (!error && bill.file_path) {
     // Uma foto do lote pode ter mais de um boleto: só apaga se nenhum outro usa.
     const { count, error: e2 } = await _client.from("bills").select("id", { count: "exact", head: true }).eq("file_path", bill.file_path);

@@ -12,6 +12,7 @@ function MobileBoletos({ user }) {
   const [reviewBill, setReviewBill] = useState(null);
   const [payBill, setPayBill] = useState(null);
   const [stoneBill, setStoneBill] = useState(null);
+  const [delBill, setDelBill] = useState(null);
   const [q, setQ] = useState("");
 
   if (data.loading) return <PageLoading label="Carregando boletos…" variant="cards" />;
@@ -19,7 +20,7 @@ function MobileBoletos({ user }) {
     return <MobilePage><div style={{ padding: 24 }}><div style={{ fontSize: 12.5, color: "var(--warn)", padding: "12px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 8 }}>Boletos só ficam disponíveis com o banco de dados online.</div></div></MobilePage>;
   }
 
-  const { BolStatusPill, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BolCopyTodayButton, StoneBar, StoneScheduleModal, _bolBRL, _bolDate, _bolDays, _bolCnpj } = window;
+  const { BolStatusPill, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BolCopyTodayButton, StoneBar, StoneScheduleModal, _bolBRL, _bolDate, _bolDays, _bolCnpj } = window;
   const { toPay, review, history, suppliers, pendingSup } = data.groups;
   const tabs = data.canFinance ? [
     { id: "pay", label: "A pagar", count: toPay.length },
@@ -34,6 +35,8 @@ function MobileBoletos({ user }) {
   const F = (arr) => arr.filter((b) => window.bolMatch(b, q));
   const meta = (b) => [b.competence_date && `comp. ${_bolDate(b.competence_date)}`, b.invoice_number && `NF ${b.invoice_number}`].filter(Boolean).join(" · ");
   const join = (...xs) => xs.filter(Boolean).join(" · ");
+  // Lixeira na linha, só para o dono; a confirmação abre no modal.
+  const excluir = (b) => (data.isOwner ? [{ label: <span role="img" aria-label="Excluir boleto" style={{ display: "inline-flex" }}><I.Trash size={17} /></span>, onClick: () => setDelBill(b) }] : []);
   const emptyMsg = (msg) => (q ? `Nada encontrado para “${q}”.` : msg);
 
   return (
@@ -55,7 +58,7 @@ function MobileBoletos({ user }) {
               sub: join(`vence ${_bolDate(b.due_date)}`, meta(b), b.description, b.status === "ready" && b.payment_error && `Stone: ${b.payment_error}`),
               value: _bolBRL(b.amount), valueSub: <BolStatusPill bill={b} />,
               actions: [
-                { label: "Copiar linha", onClick: () => window.bolCopyLine(b), busyLabel: "…" },
+                { label: "Copiar", onClick: () => window.bolCopyLine(b), busyLabel: "…" },
                 b.status === "ready" && stone.ready && { label: "Agendar na Stone", onClick: () => setStoneBill(b) },
                 b.status === "ready"
                   ? { label: "Agendado", onClick: () => setPayBill({ bill: b, status: "scheduled" }) }
@@ -63,6 +66,7 @@ function MobileBoletos({ user }) {
                     ? { label: "Cancelar na Stone", busyLabel: "Cancelando…", onClick: () => window.bolStoneCancel(data, b) }
                     : { label: "Desagendar", busyLabel: "…", onClick: () => window.bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar") }),
                 { label: "Pago", primary: true, onClick: () => setPayBill({ bill: b, status: "paid" }) },
+                ...excluir(b),
               ].filter(Boolean),
             }))} />
           </>
@@ -76,6 +80,7 @@ function MobileBoletos({ user }) {
               sub: b.status === "uploaded" ? "Lendo o arquivo…" : (b.status_reason || b.extraction_error || "—"),
               value: b.amount != null ? _bolBRL(b.amount) : null, valueSub: <BolStatusPill bill={b} />,
               onClick: b.status === "uploaded" ? undefined : () => setReviewBill(b),
+              actions: data.isOwner ? [...(b.status === "uploaded" ? [] : [{ label: "Corrigir", onClick: () => setReviewBill(b) }]), ...excluir(b)] : [],
             }))} />
           </>
         )}
@@ -93,6 +98,12 @@ function MobileBoletos({ user }) {
               value: _bolBRL(sum(g.bills)),
               actions: g.supplierId ? [{ label: "Aprovar fornecedor", primary: true, busyLabel: "Aprovando…", onClick: () => window.bolApproveSupplier(data, g.supplierId) }] : [],
             }))} />
+            {data.isOwner && pendingSup.length > 0 && <>
+              <CkMTitle>Boletos esperando a aprovação</CkMTitle>
+              <CkMList empty={emptyMsg("")} rows={F(pendingSup).map((b) => ({
+                key: b.id, title: name(b), sub: join(`vence ${_bolDate(b.due_date)}`, meta(b)), value: _bolBRL(b.amount), actions: excluir(b),
+              }))} />
+            </>}
           </>
         )}
 
@@ -102,6 +113,7 @@ function MobileBoletos({ user }) {
             sub: join(b.status === "paid" ? `Pago em ${b.paid_at ? new Date(b.paid_at).toLocaleDateString("pt-BR") : "—"}` : (b.status_reason || "Recusado"), meta(b)),
             value: b.amount != null ? _bolBRL(b.amount) : null, valueSub: <BolStatusPill bill={b} />,
             onClick: b.file_path ? () => window.bolOpenFile(b) : undefined,
+            actions: excluir(b),
           }))} />
         )}
 
@@ -135,6 +147,7 @@ function MobileBoletos({ user }) {
       {reviewBill && <BoletoReviewModal data={data} bill={reviewBill} onClose={() => setReviewBill(null)} />}
       {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}
       {stoneBill && <StoneScheduleModal data={data} bill={stoneBill} onClose={() => setStoneBill(null)} />}
+      {delBill && <BoletoDeleteModal data={data} bill={delBill} onClose={() => setDelBill(null)} />}
     </MobilePage>
   );
 }
