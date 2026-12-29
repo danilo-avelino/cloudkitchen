@@ -106,9 +106,9 @@
     redrawQueue(queue);
   }
 
-  // steps: linha do tempo para o cliente ("pickup" = retirada, que ainda termina em Entregue); sem ela, só o selo da situação. queue: mostra a posição e abre a fila.
+  // steps: linha do tempo para o cliente; sem ela, só o selo da situação. queue: mostra a posição e abre a fila.
   function orderCard(o, extra, steps, queue) {
-    var flow = ["new", "preparing", "ready"].concat(steps === "pickup" ? "delivered" : []), at = flow.indexOf(o.status), live = steps && at >= 0 && at < flow.length - 1;
+    var flow = ["new", "preparing", "ready", "delivered"], at = flow.indexOf(o.status), live = steps && at >= 0 && at < 3;
     return h("section", { class: "card" },
       h("div", { class: "row" }, h("span", { class: "muted num" }, h("b", { style: "color:var(--ink);font-size:16px" }, "Pedido nº " + o.number), " · " + time(o.created_at) + (!steps && o.by ? " · " + o.by : "")), !live && h("span", { class: "tag " + o.status }, STATUS[o.status])),
       o.guest && h("p", { class: "muted guest" }, "Pedido de ", h("b", {}, o.guest)),
