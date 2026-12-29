@@ -6,7 +6,7 @@
 //   códigos de barras já decodificados da imagem no aparelho; eles valem mais que os dígitos lidos pela IA.
 //
 // POST { action: "classify", tenantId, leituras }   (na ordem em que entraram; ver refazer() em lote.js)
-//   → { grupos, fornecedores, contas, contasDoFornecedor, duplicados, aviso }
+//   → { grupos, fornecedores, contas, contasDoFornecedor, duplicados, repetidos, parecidos, aviso }
 //   O Haiku junta os boletos às notas (uma nota pode ter várias parcelas). A chave da NF-e não traz
 //   valor, então os sinais são: nº do documento, CNPJ e parcelas impressas (só em foto), ordem da pilha, valores iguais com vencimentos em sequência,
 //   numeração do boleto e a conta que recebeu boletos anteriores do mesmo fornecedor.
@@ -154,12 +154,30 @@ async function fornecedoresPorDoc(admin: any, tenantId: string, docs: string[]) 
   return new Map<string, any>((data || []).map((s: any) => [s.cnpj_digits, s])); // aprovado por último: prevalece
 }
 
+const ANTES = "barcode, amount, due_date, status, created_at, beneficiary_name, beneficiary_cnpj, supplier:suppliers(name)";
+const antes = (b: any) => ({ fornecedor: b.supplier?.name || b.beneficiary_name, valor: b.amount, vencimento: b.due_date, status: b.status, enviado: b.created_at });
+
+// Código de barras → o boleto já enviado com ele.
 async function jaEnviados(admin: any, tenantId: string, codigos: string[]) {
-  if (!codigos.length) return new Set<string>();
-  const { data, error } = await admin.from("bills").select("barcode")
+  if (!codigos.length) return new Map<string, any>();
+  const { data, error } = await admin.from("bills").select(ANTES)
     .eq("tenant_id", tenantId).neq("status", "rejected").in("barcode", codigos);
   if (error) throw new Error(error.message);
-  return new Set<string>((data || []).map((b: any) => b.barcode));
+  return new Map<string, any>((data || []).map((b: any) => [b.barcode, antes(b)]));
+}
+
+// Boleto sem a linha digitável lida: só dá para suspeitar, pelo valor e vencimento iguais. A pessoa decide.
+async function parecidos(admin: any, tenantId: string, boletos: Leitura[]) {
+  const semCodigo = boletos.filter((b) => b.semCodigo && b.sugestao?.vencimento);
+  if (!semCodigo.length) return {};
+  const { data, error } = await admin.from("bills").select(ANTES).eq("tenant_id", tenantId).neq("status", "rejected")
+    .in("due_date", [...new Set(semCodigo.map((b) => b.sugestao.vencimento))]);
+  if (error) throw new Error(error.message);
+  return Object.fromEntries(semCodigo.flatMap((b) => {
+    const igual = (data || []).find((x: any) => Number(x.amount) === b.sugestao.valor && x.due_date === b.sugestao.vencimento
+      && (!b.cnpj || !x.beneficiary_cnpj || x.beneficiary_cnpj.replace(/\D/g, "") === b.cnpj));
+    return igual ? [[b.chave, antes(igual)]] : [];
+  }));
 }
 
 async function classificar(leituras: Leitura[], fornecedores: Map<string, any>, porConta: Map<string, any>) {
@@ -221,10 +239,11 @@ async function classify(admin: any, tenantId: string, itens: unknown[]) {
     if (!l.erro && !leituras.some((x) => mesmaLeitura(x, l))) leituras.push(l);
   }
   const notas = leituras.filter((l) => l.tipo === "nota"), boletos = leituras.filter((l) => l.tipo === "boleto");
-  const [hist, fornecedores, dup] = await Promise.all([
+  const [hist, fornecedores, dup, quase] = await Promise.all([
     historico(admin, tenantId),
     fornecedoresPorDoc(admin, tenantId, [...notas.map((n) => n.doc), ...boletos.map((b) => b.cnpj)].filter(Boolean)),
     jaEnviados(admin, tenantId, boletos.map((b) => b.chave)),
+    parecidos(admin, tenantId, boletos),
   ]);
   const novas = leituras.filter((l) => !dup.has(l.chave));
 
@@ -247,7 +266,7 @@ async function classify(admin: any, tenantId: string, itens: unknown[]) {
     return [c, { fonte, nota: g.nota ?? null, confianca: g.confianca, regras: regrasDiretas(porChave.get(c), nota, forn, forn && hist.contas.get(forn.id)) }];
   })));
   return {
-    grupos, sugestoes, aviso, duplicados: [...dup],
+    grupos, sugestoes, aviso, duplicados: [...dup.keys()], repetidos: Object.fromEntries(dup), parecidos: quase,
     fornecedores: Object.fromEntries([...fornecedores].map(([doc, s]) => [doc, ficha(s)])),
     contas: Object.fromEntries(boletos.filter((b) => hist.porConta.get(b.conta)).map((b) => [b.chave, ficha(hist.porConta.get(b.conta))])),
     contasDoFornecedor: Object.fromEntries([...fornecedores.values()].map((s) => [s.id, [...(hist.contas.get(s.id) || [])]])),
@@ -286,8 +305,8 @@ async function save(admin: any, asUser: any, userId: string, tenantId: string, g
     for (const [i, b] of ordenados.entries()) {
       const l = b.lido, codigo = b.codigo;
       if (l.tipo !== "boleto") { resultados.push({ codigo, status: "erro", motivo: l.erro || "Não é um boleto" }); continue; }
-      if (dup.has(l.chave)) { resultados.push({ codigo, status: "duplicado", motivo: "Este boleto já foi enviado" }); continue; }
-      dup.add(l.chave);
+      if (dup.has(l.chave)) { resultados.push({ codigo, status: "duplicado", motivo: "Este boleto já foi enviado", antes: dup.get(l.chave) }); continue; }
+      dup.set(l.chave, null);
       // Sem nota, só a conta de boletos anteriores identifica o fornecedor; um nome escolhido vai para revisão.
       const daConta = !doc && !nome ? hist.porConta.get(l.conta) : null;
       const quem = forn?.name || daConta?.name || nome || l.nome || null;

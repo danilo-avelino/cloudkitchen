@@ -175,9 +175,71 @@ function BolCopyTodayButton({ bills, ...btn }) {
     </CkBusyButton>
   );
 }
-async function bolOpenFile(bill, campo = "file_path") {
-  const url = await dbBillFileUrl(bill[campo]);
-  if (url) window.open(url, "_blank", "noopener"); else window.showToast?.("Arquivo indisponível", { tone: "crit" });
+// Abre o papel guardado (boleto ou nota) num modal próprio, por cima de qualquer tela ou modal.
+function bolOpenFile(bill, campo = "file_path") {
+  if (document.getElementById("bol-arquivo")) return; // duplo clique
+  const el = document.createElement("div");
+  el.id = "bol-arquivo";
+  document.body.append(el);
+  const root = ReactDOM.createRoot(el);
+  root.render(<BoletoArquivoModal bill={bill} campo={campo} onClose={() => { root.unmount(); el.remove(); }} />);
+}
+async function bolPng(blob) {
+  const img = await createImageBitmap(blob), c = document.createElement("canvas");
+  c.width = img.width; c.height = img.height;
+  c.getContext("2d").drawImage(img, 0, 0);
+  img.close();
+  return new Promise((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("imagem inválida"))), "image/png"));
+}
+function BoletoArquivoModal({ bill, campo, onClose }) {
+  const [arq, setArq] = useState(null); // { blob, url }
+  const [erro, setErro] = useState(false);
+  const nota = campo === "invoice_file_path", quem = bill.supplier?.name || bill.beneficiary_name || "";
+  useEffect(() => {
+    let saiu = false, url = null;
+    (async () => {
+      try {
+        const link = await dbBillFileUrl(bill[campo]), res = link && await fetch(link);
+        if (!res?.ok) throw new Error();
+        const blob = await res.blob();
+        if (saiu) return;
+        url = URL.createObjectURL(blob); setArq({ blob, url });
+      } catch { if (!saiu) setErro(true); }
+    })();
+    // Esc fecha só este modal, não o que está por baixo.
+    const esc = (e) => { if (e.key === "Escape") { e.stopImmediatePropagation(); onClose(); } };
+    window.addEventListener("keydown", esc, true);
+    return () => { saiu = true; if (url) URL.revokeObjectURL(url); window.removeEventListener("keydown", esc, true); };
+  }, []);
+  const pdf = arq?.blob.type === "application/pdf";
+  const copiar = async () => {
+    try {
+      // A promessa vai direto no ClipboardItem: o iPhone só aceita copiar no mesmo toque.
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": bolPng(arq.blob) })]);
+      window.showToast?.("Imagem copiada", { tone: "ok" });
+    } catch { window.showToast?.("Este navegador não deixou copiar a imagem. Use Salvar.", { tone: "crit" }); }
+  };
+  const salvar = async () => {
+    const ext = { "application/pdf": "pdf", "image/png": "png", "image/webp": "webp" }[arq.blob.type] || "jpg";
+    const a = document.createElement("a");
+    a.href = arq.url;
+    a.download = `${[nota ? "Nota" : "Boleto", nota && bill.invoice_number, quem, !nota && bill.due_date].filter(Boolean).join(" ").replace(/[\\/:*?"<>|]+/g, "-").slice(0, 100)}.${ext}`;
+    document.body.append(a); a.click(); a.remove();
+    await new Promise((ok) => setTimeout(ok, 800)); // segura o botão: um segundo clique baixaria de novo
+  };
+  return (
+    <Modal title={nota ? "Nota" : "Boleto"} subtitle={quem} onClose={onClose} width={760}
+      footer={<>
+        {!pdf && <CkBusyButton onClick={copiar} disabled={!arq} busyLabel="Copiando…">Copiar</CkBusyButton>}
+        <CkBusyButton variant="primary" onClick={salvar} disabled={!arq} busyLabel="Salvando…">Salvar</CkBusyButton>
+      </>}>
+      {erro ? <div role="alert" style={{ fontSize: 13.5, color: "var(--crit)" }}>Não foi possível abrir o arquivo. Ele pode ter sido apagado, ou a internet falhou.</div>
+        : !arq ? <div role="status" style={{ padding: "48px 0", textAlign: "center", fontSize: 13.5, color: "var(--fg-2)" }}>Carregando…</div>
+        : !pdf ? <img src={arq.url} alt={nota ? "Foto da nota" : "Foto do boleto"} style={{ display: "block", maxWidth: "100%", margin: "0 auto", borderRadius: 8 }} />
+        : window.innerWidth <= 480 ? <div style={{ fontSize: 13.5, color: "var(--fg-2)" }}>Este arquivo é um PDF. Toque em Salvar para abrir no celular.</div>
+        : <iframe src={arq.url} title="PDF" style={{ display: "block", width: "100%", height: "65vh", border: 0 }} />}
+    </Modal>
+  );
 }
 // Papéis guardados: a foto do boleto e a da nota/pedido que veio com ele no lote.
 const bolArquivos = (b) => [

@@ -39,6 +39,8 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   const [fornecedores, setFornecedores] = useState([]);
   const [fotos, setFotos] = useState([]);       // em leitura ou com erro: { id, nome, file, url, ordem, erro, tentar }
   const [processando, setProcessando] = useState(null); // { texto, feitas, total }: toma a tela inteira
+  const [repetidos, setRepetidos] = useState([]);       // já enviados antes: saíram do lote
+  const [fim, setFim] = useState(null);                 // depois de cadastrar: o que aconteceu com cada boleto
   const [resultado, setResultado] = useState(false);    // depois das fotos: "tudo certo" ou "reenvie estas"
   const ordem = useRef(Date.now());             // posição na pilha: as fotos terminam de ler fora de ordem
 
@@ -135,12 +137,18 @@ function BoletoLoteModal({ data, mobile, onClose }) {
     if (r.duplicados.length) {
       const saem = atual.current.filter((l) => r.duplicados.includes(l.chave));
       grava(atual.current.filter((l) => !saem.includes(l))); saem.forEach((l) => apagaFoto(l.foto));
-      window.showToast?.(`${r.duplicados.length} boleto(s) já enviado(s) antes saíram do lote`, { tone: "warn", ttl: 6000 });
+    }
+    const rep = r.duplicados.map((c) => ({ chave: c, status: "duplicado", ...(r.repetidos?.[c] && { antes: r.repetidos[c] }), leitura: boletos.find((b) => b.chave === c) }));
+    setRepetidos(rep);
+    if (boletos.length === rep.length) { // nada novo para conferir: diz isso e termina
+      const fotosNotas = new Set(atual.current.map((l) => l.foto));
+      grava([]); fotosNotas.forEach(apagaFoto); setResultado(false); setFim(rep);
+      return;
     }
     setFornecedores((f?.data || []).filter((s) => !String(s.cnpj || "").replace(/\D/g, "")));
     setDestino(Object.fromEntries(r.grupos.flatMap((g) => g.boletos.map((b) => [b, g.nota]))));
     setResultado(false);
-    if (boletos.length > r.duplicados.length) setIa(r);
+    setIa(r);
   };
 
   // ---------- grupos da conferência ----------
@@ -183,18 +191,20 @@ function BoletoLoteModal({ data, mobile, onClose }) {
       }),
     });
     if (error) { window.showToast?.(`Erro ao cadastrar: ${error.message}. O lote continua aqui; boleto já gravado não entra de novo.`, { tone: "crit", ttl: 8000 }); return; }
-    const conta = (...st) => r.resultados.filter((x) => st.includes(x.status)).length;
     const erros = r.resultados.filter((x) => x.status === "erro");
-    const partes = [[conta("ready"), "no contas a pagar"], [conta("awaiting_supplier"), "aguardando aprovar fornecedor"], [conta("needs_review", "uploaded"), "para revisar"], [conta("duplicado", "rejected"), "repetido(s)"], [erros.length, "com erro"]];
-    window.showToast?.(partes.filter(([n]) => n).map(([n, t]) => `${n} ${t}`).join(" · "), { tone: erros.length ? "warn" : "ok", ttl: 8000 });
+    const itens = r.resultados.map((x) => {
+      const g = comBoleto.find((y) => y.boletos.some((b) => b.chave === x.codigo)), b = g?.boletos.find((y) => y.chave === x.codigo);
+      return { chave: x.codigo, status: x.status, motivo: x.motivo, antes: x.antes, quem: g?.forn?.nome || (g && nomeDe(g)), valor: b && valor(b), venc: b && venc(b) };
+    });
     await data.reload();
     if (!erros.length) {
       grava([]); new Set(notas.map((n) => n.foto)).forEach(apagaFoto); // nota sem boleto não é cadastrada
-      onClose(); return;
+      setIa(null); setFim([...itens, ...repetidos]); return;
     }
     const ficam = new Set(erros.flatMap((x) => [x.codigo, destino[x.codigo]]));
     grava(atual.current.filter((l) => ficam.has(l.chave)));
-    setIa(null); setMsg(erros[0].motivo);
+    const foram = itens.length - erros.length;
+    setIa(null); setMsg(`${foram ? `${foram} boleto(s) já foram enviados. ` : ""}${erros.length} não entrou(aram): ${erros[0].motivo}`);
   };
 
   const linha = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px", padding: "9px 0", borderTop: "1px solid var(--line-soft)", fontSize: 13 };
@@ -202,6 +212,35 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   const titulo = (l) => (l.tipo === "nota" ? nomeNota(l) : _bolBRL(valor(l)));
   const detalhe = (l) => (l.tipo === "nota" ? [l.mes && `emitida em ${_loteMes(l.mes)}`, l.total && `total ${_bolBRL(l.total)}`].filter(Boolean).join(" · ") : l.consumo ? "conta de consumo" : venc(l) ? `vence ${_bolDate(venc(l))}` : "sem vencimento");
 
+  // Uma linha por boleto: o que é e onde foi parar.
+  const enviado = (a) => a && `já enviado em ${new Date(a.enviado).toLocaleDateString("pt-BR")}${{ ready: " · está em A pagar", scheduled: " · agendado", paid: " · já pago", needs_review: " · está em Revisar", awaiting_supplier: " · aguarda aprovar o fornecedor" }[a.status] || ""}`;
+  const linhaFim = (x) => {
+    const rep = ["duplicado", "rejected"].includes(x.status), a = x.antes;
+    const [tom, onde] = rep ? ["warn", "Repetido, não entrou"] : { ready: ["ok", "Em A pagar"], awaiting_supplier: ["info", "Aprovar fornecedor"], needs_review: ["warn", "Em Revisar"], uploaded: ["warn", "Em Revisar"] }[x.status] || ["crit", "Com erro"];
+    const vence = a?.vencimento || x.venc || x.leitura?.vencimento, quanto = a?.valor ?? x.valor ?? x.leitura?.valor;
+    return (
+      <div key={x.chave} style={linha}>
+        <span style={{ flex: 1, minWidth: 170 }}>
+          <strong style={{ display: "block", fontSize: 14, color: "var(--fg-0)" }}>{a?.fornecedor || x.quem || x.leitura?.nome || "Boleto"}</strong>
+          <span className="tnum" style={{ color: "var(--fg-2)" }}>{[quanto && _bolBRL(quanto), vence && `vence ${_bolDate(vence)}`, rep ? enviado(a) : x.status !== "ready" && x.motivo].filter(Boolean).join(" · ")}</span>
+        </span>
+        <CkPill tone={tom}>{onde}</CkPill>
+      </div>
+    );
+  };
+  if (fim && !camera) {
+    const novos = fim.filter((x) => !["duplicado", "rejected"].includes(x.status)).length, rep = fim.length - novos;
+    return (
+      <Modal title={novos ? `${novos} boleto(s) adicionado(s)` : "Nenhum boleto foi adicionado"} onClose={onClose} width={640}
+        subtitle={!rep ? "Nenhum era repetido." : novos ? `${rep} repetido(s) ficou(aram) de fora.` : rep > 1 ? "Todos já tinham sido enviados antes." : "Este boleto já tinha sido enviado antes."}
+        footer={<>
+          <button className="btn" onClick={() => { setFim(null); setRepetidos([]); setMsg(null); setDestino({}); setNomes({}); setExtra({}); setCamera(!!mobile); }}>Enviar outros</button>
+          <button className="btn" data-variant="primary" onClick={onClose}>Fechar</button>
+        </>}>
+        <div role="status">{fim.map(linhaFim)}</div>
+      </Modal>
+    );
+  }
   if (camera) {
     return <window.CameraFotos dica="Um papel por foto, inteiro e com luz" onClose={() => (leituras.length || fotos.length ? setCamera(false) : onClose())} onFinalizar={(l) => { setCamera(false); processa(l); }} />;
   }
@@ -311,6 +350,12 @@ function BoletoLoteModal({ data, mobile, onClose }) {
       </>}>
       <datalist id="lote-fornecedores">{fornecedores.map((s) => <option key={s.id} value={s.name} />)}</datalist>
       <div style={{ display: "grid", gap: 12 }}>
+        {repetidos.length > 0 && (
+          <div role="alert" style={{ padding: "10px 14px 4px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 10 }}>
+            <strong style={{ display: "block", fontSize: 13.5, paddingBottom: 8 }}>{repetidos.length} boleto(s) repetido(s) saiu(íram) do lote</strong>
+            {repetidos.map(linhaFim)}
+          </div>
+        )}
         {ia.aviso && <div role="alert" style={{ fontSize: 13, padding: "10px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 10 }}>{ia.aviso}</div>}
         {grupos.map((g) => {
           const conf = g.info && g.nota && g.boletos.length > 0 && LOTE_CONF[g.info.confianca], iguais = g.boletos.every((b) => valor(b) === valor(g.boletos[0]));
@@ -326,6 +371,9 @@ function BoletoLoteModal({ data, mobile, onClose }) {
               </div>
               {g.contaNova && <div style={{ fontSize: 13, color: "var(--warn)", fontWeight: 600, marginBottom: 8 }}>A conta que recebe é diferente dos boletos anteriores deste fornecedor. Vai para o Financeiro revisar.</div>}
               {g.outro && <div style={{ fontSize: 13, color: "var(--warn)", fontWeight: 600, marginBottom: 8 }}>Quem recebe o boleto ({g.outro.nome || _bolCnpj(g.outro.cnpj)}) não é quem emitiu a nota. Confira se estão juntos certo; se cadastrar assim, vai para o Financeiro revisar.</div>}
+              {g.boletos.filter((b) => ia.parecidos?.[b.chave]).map((b) => { const a = ia.parecidos[b.chave]; return (
+                <div key={b.chave} role="alert" style={{ fontSize: 13, color: "var(--crit)", fontWeight: 600, marginBottom: 8 }}>Pode ser repetido: {a.fornecedor || "um boleto"} de {_bolBRL(a.valor)}, com o mesmo vencimento, {enviado(a)}. <button type="button" className="btn" data-size="sm" style={{ marginLeft: 4 }} onClick={() => tirar(b)}>É o mesmo, tirar do lote</button></div>
+              ); })}
               {g.boletos.some((b) => b.semCodigo) && <div style={{ fontSize: 13, color: "var(--warn)", fontWeight: 600, marginBottom: 8 }}>Não li a linha digitável {g.boletos.length > 1 ? "de um destes boletos" : "deste boleto"}. Ele entra com os dados da foto e vai para Revisar, para digitar a linha antes de pagar.</div>}
               {!g.boletos.length && <div style={linha}><span style={{ color: "var(--fg-3)" }}>Nenhum boleto nesta nota. Ela não será cadastrada.</span></div>}
               {g.boletos.map((b, i) => (
