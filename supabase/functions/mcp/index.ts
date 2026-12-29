@@ -165,15 +165,18 @@ const BILL_SELECT = (tx: Tx) => tx`
     left join public.suppliers s on s.id = b.supplier_id
     left join public.dre_subcategories sc on sc.id = b.subcategory_id`;
 
+// Coluna date de um `select *` chega como Date; as ferramentas devolvem YYYY-MM-DD.
+const ymd = (v: any) => (v instanceof Date ? v.toISOString().slice(0, 10) : v ?? null);
+
 // Resumo enxuto de uma linha de bills (retorno das ações).
 function billSummary(b: any) {
   if (!b) return null;
   return {
     id: b.id, status: b.status, status_reason: b.status_reason, digitable_line: b.digitable_line,
-    amount: b.amount != null ? Number(b.amount) : null, due_date: b.due_date, competence_date: b.competence_date,
-    issue_date: b.issue_date, invoice_number: b.invoice_number,
+    amount: b.amount != null ? Number(b.amount) : null, due_date: ymd(b.due_date), competence_date: ymd(b.competence_date),
+    issue_date: ymd(b.issue_date), invoice_number: b.invoice_number,
     beneficiary_name: b.beneficiary_name, beneficiary_cnpj: b.beneficiary_cnpj, supplier_id: b.supplier_id,
-    subcategory_id: b.subcategory_id, finance_entry_id: b.finance_entry_id, scheduled_for: b.scheduled_for,
+    subcategory_id: b.subcategory_id, finance_entry_id: b.finance_entry_id, scheduled_for: ymd(b.scheduled_for),
   };
 }
 
@@ -690,10 +693,13 @@ const TOOLS: Tool[] = [
       properties: {
         status: { type: "string", enum: BILL_STATUSES },
         busca: { type: "string", description: "Texto livre: beneficiário/fornecedor, descrição, número da NF, CNPJ, linha digitável ou valor (ex.: 65,38)" },
+        vencimento_de: { type: "string", description: "Vencimento a partir de YYYY-MM-DD (inclusivo)" },
+        vencimento_ate: { type: "string", description: "Vencimento até YYYY-MM-DD (inclusivo)" },
         limit: { type: "integer", default: 100 },
       },
     },
     run: async (tx, a, ctx) => {
+      const de = optDate(a.vencimento_de, "vencimento_de"), ate = optDate(a.vencimento_ate, "vencimento_ate");
       if (a.status && !BILL_STATUSES.includes(a.status)) throw new ToolError(`status inválido: ${a.status}`);
       const q = typeof a.busca === "string" ? a.busca.trim() : "";
       const qDigits = q.replace(/\D/g, "");
@@ -703,12 +709,42 @@ const TOOLS: Tool[] = [
         ${BILL_SELECT(tx)}
          where b.tenant_id = ${ctx.tenantId}
            ${a.status ? tx`and b.status = ${a.status}` : tx``}
+           ${de ? tx`and b.due_date >= ${de}::date` : tx``}
+           ${ate ? tx`and b.due_date <= ${ate}::date` : tx``}
            ${q ? tx`and (b.beneficiary_name ilike ${like} or s.name ilike ${like} or b.description ilike ${like}
                          or b.invoice_number ilike ${like} or sc.name ilike ${like}
                          ${qDigits.length >= 3 ? tx`or b.beneficiary_cnpj like ${"%" + qDigits + "%"} or b.digitable_line like ${"%" + qDigits + "%"}` : tx``}
                          ${Number.isFinite(qNum) && qNum > 0 ? tx`or b.amount = ${qNum}` : tx``})` : tx``}
          order by b.created_at desc
          limit ${limitOf(a.limit, 100)}`;
+    },
+  },
+  {
+    name: "boletos_pagamentos_hoje",
+    module: "finance",
+    description:
+      "Pagamentos de hoje: boletos a pagar (ready) com vencimento até hoje, incluindo atrasados — na segunda entram os do fim de semana. " +
+      "Agendados ficam de fora. Devolve quantidade, total, a lista e texto_copiar (só as linhas digitáveis, uma por linha), " +
+      "igual ao botão 'Copiar pagamentos de hoje' do app. Não altera nada: depois de pagos, use boletos_marcar_pagos.",
+    inputSchema: { type: "object", properties: {} },
+    run: async (tx, _a, ctx) => {
+      const [{ hoje }] = await tx`select (now() at time zone 'America/Sao_Paulo')::date::text as hoje`;
+      const rows = await tx`
+        ${BILL_SELECT(tx)}
+         where b.tenant_id = ${ctx.tenantId} and b.status = 'ready'
+           and b.digitable_line is not null and b.due_date <= ${hoje}::date
+         order by b.due_date, b.amount desc`;
+      return {
+        data: hoje,
+        quantidade: rows.length,
+        atrasados: rows.filter((b: any) => b.due_date < hoje).length,
+        total: Math.round(rows.reduce((s: number, b: any) => s + b.amount, 0) * 100) / 100,
+        texto_copiar: rows.map((b: any) => b.digitable_line).join("\n"),
+        boletos: rows.map((b: any) => ({
+          id: b.id, beneficiario: b.supplier || b.beneficiary_name, descricao: b.description, nota_fiscal: b.invoice_number,
+          vencimento: b.due_date, valor: b.amount, linha_digitavel: b.digitable_line,
+        })),
+      };
     },
   },
   {
@@ -804,6 +840,32 @@ const TOOLS: Tool[] = [
       const [b] = await tx`select * from public.bill_set_status(
         ${reqStr(a.id, "id")}, 'paid', ${optDate(a.data, "data")}::date, null, ${a.banco || null}, ${a.id_externo || null})`;
       return billSummary(b);
+    },
+  },
+  {
+    name: "boletos_marcar_pagos",
+    module: "finance",
+    description:
+      "Marca vários boletos como pagos de uma vez (as despesas no Financeiro também viram pagas). Só use depois que o responsável " +
+      "confirmar que os pagamentos saíram. É tudo ou nada: se um falhar, nenhum é alterado.",
+    inputSchema: {
+      type: "object",
+      required: ["ids"],
+      properties: {
+        ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 100, description: "Ids dos boletos (ver boletos_pagamentos_hoje)" },
+        data: { type: "string", description: "Data do pagamento YYYY-MM-DD (padrão: hoje)" },
+        banco: { type: "string" },
+      },
+    },
+    run: async (tx, a) => {
+      if (!Array.isArray(a.ids) || !a.ids.length || a.ids.length > 100) throw new ToolError("ids deve ter de 1 a 100 boletos");
+      const data = optDate(a.data, "data");
+      const pagos = [];
+      for (const id of new Set(a.ids.map((x: unknown) => reqStr(x, "ids")))) {
+        const [b] = await tx`select * from public.bill_set_status(${id as string}, 'paid', ${data}::date, null, ${a.banco || null}, null)`;
+        pagos.push(billSummary(b));
+      }
+      return { quantidade: pagos.length, boletos: pagos };
     },
   },
   {
@@ -936,7 +998,7 @@ const INSTRUCTIONS =
   "Chame get_context primeiro para obter operações (marcas), turnos e meios de pagamento. " +
   "Datas em YYYY-MM-DD no fuso America/Sao_Paulo; valores em BRL com ponto decimal. " +
   "Ações de escrita são registradas em auditoria com a identidade do agente. " +
-  "Boletos: envie com boletos_enviar; fornecedor novo só é aprovado por uma pessoa no app; " +
+  "Boletos: envie com boletos_enviar; para os pagamentos do dia use boletos_pagamentos_hoje; fornecedor novo só é aprovado por uma pessoa no app; " +
   "pagamentos são apenas agendados no banco (boleto_agendar_stone, quando a unidade tem conta Stone vinculada) — " +
   "a aprovação final é sempre do dono, no app do banco.";
 

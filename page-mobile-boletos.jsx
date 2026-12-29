@@ -18,7 +18,7 @@ function MobileBoletos({ user }) {
     return <MobilePage><div style={{ padding: 24 }}><div style={{ fontSize: 12.5, color: "var(--warn)", padding: "12px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 8 }}>Boletos só ficam disponíveis com o banco de dados online.</div></div></MobilePage>;
   }
 
-  const { BolStatusPill, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, StoneBar, StoneScheduleModal, _bolBRL, _bolDate, _bolDays, _bolCnpj } = window;
+  const { BolStatusPill, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BolCopyTodayButton, StoneBar, StoneScheduleModal, _bolBRL, _bolDate, _bolDays, _bolCnpj } = window;
   const { toPay, review, history, suppliers, pendingSup } = data.groups;
   const tabs = data.canFinance ? [
     { id: "pay", label: "A pagar", count: toPay.length },
@@ -46,6 +46,7 @@ function MobileBoletos({ user }) {
               { label: "A pagar", value: _bolBRL(sum(toPay)), sub: `${toPay.length} boleto(s)` },
               { label: "Atrasados", value: _bolBRL(sum(overdue)), sub: `${overdue.length} · ${review.length + pendingSup.length} aguardando`, tone: overdue.length ? "crit" : undefined },
             ]} />
+            <div style={{ margin: "12px 14px 0", display: "grid" }}><BolCopyTodayButton bills={toPay} /></div>
             <StoneBar data={data} stone={stone} style={{ margin: "12px 14px 0" }} />
             <CkMTitle>{stone.ready ? "Agende pela Stone ou marque o que fez no banco" : "Agende no app do banco e marque aqui"}</CkMTitle>
             <CkMList empty={emptyMsg("Nenhum boleto a pagar.")} rows={F(toPay).map((b) => ({

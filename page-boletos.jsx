@@ -150,6 +150,27 @@ async function bolCopyLine(bill) {
   try { await navigator.clipboard.writeText(bill.digitable_line || ""); window.showToast?.("Linha digitável copiada", { tone: "ok" }); }
   catch { window.showToast?.("Não foi possível copiar", { tone: "crit" }); }
 }
+// Pagamentos de hoje: "A pagar" com vencimento até hoje. Os atrasados entram, então
+// na segunda aparecem também os do fim de semana. Agendados ficam de fora.
+// Mesma regra da tool boletos_pagamentos_hoje (edge fn mcp).
+const bolDueToday = (bills) => bills.filter((b) => b.status === "ready" && b.digitable_line && b.due_date && b.due_date <= _bolToday());
+// Copia só as linhas digitáveis, uma por linha, para colar no banco ou no WhatsApp.
+function BolCopyTodayButton({ bills, ...btn }) {
+  const due = bolDueToday(bills);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(due.map((b) => b.digitable_line).join("\n")); }
+    catch { window.showToast?.("Não foi possível copiar", { tone: "crit" }); return; }
+    const late = due.filter((b) => _bolDays(b.due_date) < 0).length;
+    const total = due.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+    window.showToast?.(`${due.length} boleto(s) copiado(s) · ${_bolBRL(total)}${late ? ` · ${late} atrasado(s)` : ""}`, { tone: "ok", ttl: 5000 });
+  };
+  return (
+    <CkBusyButton {...btn} onClick={copy} disabled={!due.length} busyLabel="Copiando…"
+      title={due.length ? "Copia as linhas digitáveis dos boletos que vencem até hoje" : "Nenhum boleto vence hoje"}>
+      Copiar pagamentos de hoje ({due.length})
+    </CkBusyButton>
+  );
+}
 async function bolOpenFile(bill) {
   const url = await dbBillFileUrl(bill.file_path);
   if (url) window.open(url, "_blank", "noopener"); else window.showToast?.("Arquivo indisponível", { tone: "crit" });
@@ -527,9 +548,10 @@ function Boletos({ user }) {
 
   return (
     <div style={{ paddingBottom: 32 }}>
-      <CkPageHead eyebrow="Contas a pagar" title="Boletos" actions={
+      <CkPageHead eyebrow="Contas a pagar" title="Boletos" actions={<>
+        {data.canFinance && <BolCopyTodayButton bills={toPay} />}
         <button className="btn" data-variant="primary" onClick={() => setUploadOpen(true)}><I.Plus size={14} /> Enviar boleto</button>
-      } />
+      </>} />
 
       {data.canFinance && (
         <CkKpiRow items={[
@@ -690,6 +712,6 @@ function BoletoPayModal({ data, bill, status, onClose }) {
 Object.assign(window, {
   Boletos, useBoletosData, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BolStatusPill,
   useStoneStatus, StoneBar, StoneScheduleModal, bolStoneCancel, BOL_STONE_STATUS,
-  bolCopyLine, bolOpenFile, bolMatch, bolSetStatus, bolApproveSupplier, bolSubmitToast,
+  bolCopyLine, BolCopyTodayButton, bolOpenFile, bolMatch, bolSetStatus, bolApproveSupplier, bolSubmitToast,
   _bolBRL, _bolDate, _bolDays, _bolCnpj, _bolLine, BOL_STATUS,
 });
