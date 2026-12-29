@@ -8,7 +8,7 @@
 // Regras de leitura em supabase/functions/bill-batch/lote.js; a IA roda na edge fn bill-batch.
 // O lote fica salvo no aparelho até ser cadastrado. Usado no desktop e no celular (window.BoletoLoteModal).
 
-import { refazer, mesmaLeitura, outroRecebedor } from "./supabase/functions/bill-batch/lote.js";
+import { refazer, mesmaLeitura, notaDoGrupo, outroRecebedor } from "./supabase/functions/bill-batch/lote.js";
 
 const LOTE_MAX = 100;
 const LOTE_TIPOS = "image/jpeg,image/png,image/webp,application/pdf";
@@ -73,10 +73,10 @@ function BoletoLoteModal({ data, mobile, onClose }) {
       path = up.data;
       const { data: r, error } = await dbBillBatch("read", { tenantId: data.tid, path, mime: pdf ? "application/pdf" : "image/jpeg", codigos });
       if (error) return falha(error.message, true);
-      if (!r.leituras.length) return falha(r.falhas ? "Não deu para ler o código. Fotografe mais de perto e com luz." : "Não encontrei boleto nem nota nesta foto.");
+      if (!r.leituras.length) return falha(r.falhas ? "Não deu para ler o código. Fotografe mais de perto e com luz." : r.semTotal ? "Li um pedido, mas não achei o total. Fotografe a folha onde aparece o total, ou dispense esta." : "Não encontrei boleto, nota nem pedido nesta foto.");
       if (atual.current.length + r.leituras.length > LOTE_MAX) return falha(`O lote aceita até ${LOTE_MAX} papéis. Cadastre este antes de continuar.`, true);
       const novas = r.leituras.filter((l, i) => junta({ ...l, ordem: f.ordem + i / 100 })).length;
-      if (!atual.current.some((l) => l.tipo === "boleto" && l.foto === path)) dbBillPhotosRemove([path]); // só a foto do boleto fica guardada
+      if (!atual.current.some((l) => l.foto === path)) dbBillPhotosRemove([path]); // papel repetido: a primeira foto já está guardada
       if (r.falhas) return marca(`Li ${r.leituras.length} papel(éis) desta foto, mas faltou ${r.falhas}. Fotografe só o que faltou.`);
       tiraFoto(f);
       if (!novas) setMsg(`${f.nome}: este papel já estava no lote.`);
@@ -110,7 +110,7 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   const fechar = () => (lendo || processando ? window.showToast?.("Espere terminar de processar", { tone: "warn" }) : onClose());
   const tirar = (l) => {
     grava(atual.current.filter((x) => x.chave !== l.chave)); setMsg(null);
-    if (l.tipo === "boleto" && l.foto && !atual.current.some((x) => x.tipo === "boleto" && x.foto === l.foto)) dbBillPhotosRemove([l.foto]);
+    if (l.foto && !atual.current.some((x) => x.foto === l.foto)) dbBillPhotosRemove([l.foto]);
   };
 
   const notas = leituras.filter((l) => l.tipo === "nota"), boletos = leituras.filter((l) => l.tipo === "boleto");
@@ -141,7 +141,10 @@ function BoletoLoteModal({ data, mobile, onClose }) {
   const valor = (b) => b.valor || _loteNum(valorTxt(b));
   const nomeDe = (g) => nomes[g.id] ?? (g.nota ? g.nota.nome : g.boletos[0].nome) ?? "";
   const grupos = !ia ? [] : [
-    ...notas.map((n) => ({ id: n.chave, nota: n, boletos: boletos.filter((b) => destino[b.chave] === n.chave), forn: ia.fornecedores[n.doc] })),
+    ...notas.map((n) => {
+      const bs = boletos.filter((b) => destino[b.chave] === n.chave), nota = notaDoGrupo(n, bs);
+      return { id: n.chave, nota, boletos: bs, forn: ia.fornecedores[nota.doc] || (n.pedido && !nota.doc && bs.map((b) => ia.contas[b.chave]).find(Boolean)) || null };
+    }),
     ...boletos.filter((b) => !destino[b.chave]).map((b) => ({ id: b.chave, nota: null, boletos: [b], forn: ia.fornecedores[b.cnpj] || (!b.cnpj && ia.contas[b.chave]) || null })),
   ].map((g) => {
     const antes = infoIA(g.id), mexido = !antes || antes.boletos.length !== g.boletos.length || g.boletos.some((b) => !antes.boletos.includes(b.chave));
@@ -174,15 +177,22 @@ function BoletoLoteModal({ data, mobile, onClose }) {
     const partes = [[conta("ready"), "no contas a pagar"], [conta("awaiting_supplier"), "aguardando aprovar fornecedor"], [conta("needs_review", "uploaded"), "para revisar"], [conta("duplicado", "rejected"), "repetido(s)"], [erros.length, "com erro"]];
     window.showToast?.(partes.filter(([n]) => n).map(([n, t]) => `${n} ${t}`).join(" · "), { tone: erros.length ? "warn" : "ok", ttl: 8000 });
     await data.reload();
-    if (!erros.length) { grava([]); onClose(); return; }
+    if (!erros.length) {
+      // Nota sem boleto não é cadastrada: a foto dela não fica solta no servidor.
+      const usadas = new Set(comBoleto.flatMap((g) => [g.nota, ...g.boletos]).map((l) => l?.foto));
+      const soltas = notas.map((n) => n.foto).filter((f) => f && !usadas.has(f));
+      if (soltas.length) dbBillPhotosRemove(soltas);
+      grava([]); onClose(); return;
+    }
     const ficam = new Set(erros.flatMap((x) => [x.codigo, destino[x.codigo]]));
     grava(atual.current.filter((l) => ficam.has(l.chave)));
     setIa(null); setMsg(erros[0].motivo);
   };
 
   const linha = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px", padding: "9px 0", borderTop: "1px solid var(--line-soft)", fontSize: 13 };
-  const titulo = (l) => (l.tipo === "nota" ? `Nota ${l.numero}` : _bolBRL(valor(l)));
-  const detalhe = (l) => (l.tipo === "nota" ? `emitida em ${_loteMes(l.mes)}` : l.consumo ? "conta de consumo" : venc(l) ? `vence ${_bolDate(venc(l))}` : "sem vencimento no código");
+  const nomeNota = (n) => `${n.pedido ? "Pedido" : "Nota"} ${n.numero || "sem número"}`;
+  const titulo = (l) => (l.tipo === "nota" ? nomeNota(l) : _bolBRL(valor(l)));
+  const detalhe = (l) => (l.tipo === "nota" ? [l.mes && `emitida em ${_loteMes(l.mes)}`, l.total && `total ${_bolBRL(l.total)}`].filter(Boolean).join(" · ") : l.consumo ? "conta de consumo" : venc(l) ? `vence ${_bolDate(venc(l))}` : "sem vencimento no código");
 
   if (camera) {
     return <window.CameraFotos dica="Um papel por foto, com o código de barras inteiro" onClose={() => (leituras.length || fotos.length ? setCamera(false) : onClose())} onFinalizar={(l) => { setCamera(false); processa(l); }} />;
@@ -299,12 +309,12 @@ function BoletoLoteModal({ data, mobile, onClose }) {
           return (
             <section key={g.id} style={{ border: `1px solid ${g.falta || g.contaNova || g.outro ? "var(--warn-line)" : "var(--line)"}`, borderRadius: 12, padding: "14px 16px" }}>
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 10px" }}>
-                <strong style={{ fontSize: 14.5, color: "var(--fg-0)" }}>{g.nota ? `Nota ${g.nota.numero}` : "Boleto sem nota"}{g.forn ? ` · ${g.forn.nome}` : ""}</strong>
+                <strong style={{ fontSize: 14.5, color: "var(--fg-0)" }}>{g.nota ? nomeNota(g.nota) : "Boleto sem nota"}{g.forn ? ` · ${g.forn.nome}` : ""}</strong>
                 {conf && <CkPill tone={conf.tone}>{conf.label}</CkPill>}
                 {g.boletos.length > 1 && <CkPill>{g.boletos.length} parcelas{iguais ? "" : " · valores diferentes"}</CkPill>}
               </div>
               <div className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)", margin: "3px 0 8px" }}>
-                {[g.nota && `competência ${_loteMes(g.nota.mes)}`, g.nota?.doc && `CNPJ ${_bolCnpj(g.nota.doc)}`, !g.nota && !g.boletos[0].emissao && "competência pelo vencimento", !g.nota && g.boletos[0].cnpj && `CNPJ ${_bolCnpj(g.boletos[0].cnpj)}`, g.info?.motivo].filter(Boolean).join(" · ")}
+                {[g.nota?.mes && `competência ${_loteMes(g.nota.mes)}`, g.nota?.total && g.boletos.length > 0 && (Math.abs(g.boletos.reduce((s, b) => s + (valor(b) || 0), 0) - g.nota.total) < 0.06 ? "valor confere com o total" : `total ${_bolBRL(g.nota.total)} é diferente dos boletos`), g.nota?.doc && `CNPJ ${_bolCnpj(g.nota.doc)}`, (g.nota ? !g.nota.mes && g.boletos.length > 0 : !g.boletos[0].emissao) && "competência pelo vencimento", !g.nota && g.boletos[0].cnpj && `CNPJ ${_bolCnpj(g.boletos[0].cnpj)}`, g.info?.motivo].filter(Boolean).join(" · ")}
               </div>
               {g.contaNova && <div style={{ fontSize: 13, color: "var(--warn)", fontWeight: 600, marginBottom: 8 }}>A conta que recebe é diferente dos boletos anteriores deste fornecedor. Vai para o Financeiro revisar.</div>}
               {g.outro && <div style={{ fontSize: 13, color: "var(--warn)", fontWeight: 600, marginBottom: 8 }}>Quem recebe o boleto ({g.outro.nome || _bolCnpj(g.outro.cnpj)}) não é quem emitiu a nota. Confira se estão juntos certo; se cadastrar assim, vai para o Financeiro revisar.</div>}
@@ -319,7 +329,7 @@ function BoletoLoteModal({ data, mobile, onClose }) {
                   {notas.length > 0 && (
                     <select className="input" aria-label="Nota deste boleto" value={destino[b.chave] || ""} onChange={(e) => setDestino((p) => ({ ...p, [b.chave]: e.target.value || null }))} style={{ width: 190, maxWidth: "100%" }}>
                       <option value="">Sem nota</option>
-                      {notas.map((n) => <option key={n.chave} value={n.chave}>Nota {n.numero}{ia.fornecedores[n.doc] ? ` · ${ia.fornecedores[n.doc].nome}` : ""}</option>)}
+                      {notas.map((n) => <option key={n.chave} value={n.chave}>{nomeNota(n)}{ia.fornecedores[n.doc] ? ` · ${ia.fornecedores[n.doc].nome}` : ""}</option>)}
                     </select>
                   )}
                 </div>

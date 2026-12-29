@@ -138,8 +138,38 @@ export function docValido(v) {
   return dv(d.slice(0, 9)) === +d[9] && dv(d.slice(0, 10)) === +d[10] ? d : null;
 }
 
+const valorDe = (b) => b.valor ?? b.sugestao?.valor;
+
+// Boleto com valor igual ao total de uma nota ou pedido fica com ela, mesmo que a IA tenha separado.
+// Só quando não há dúvida: um boleto e uma nota com aquele valor, e o recebedor não é outra empresa.
+export function juntarPorValor(leituras, grupos) {
+  const porChave = new Map(leituras.map((l) => [l.chave, l]));
+  let out = grupos.map((g) => ({ ...g, boletos: [...g.boletos] }));
+  for (const n of leituras.filter((l) => l.tipo === "nota" && l.total)) {
+    const certos = leituras.filter((l) => l.tipo === "boleto" && !l.consumo && valorDe(l) === n.total);
+    if (certos.length !== 1 || leituras.filter((l) => l.tipo === "nota" && l.total === n.total).length !== 1 || outroRecebedor(certos[0], n)) continue;
+    const b = certos[0].chave, g = out.find((x) => x.nota === n.chave);
+    if (!g || g.boletos.includes(b)) continue;
+    const soma = g.boletos.reduce((s, c) => s + (valorDe(porChave.get(c)) || 0), 0);
+    if (g.boletos.length && Math.abs(soma - n.total) < 0.06) continue; // as parcelas já fecham o total
+    out = out.map((x) => (x === g ? x : { ...x, boletos: x.boletos.filter((c) => c !== b) })).filter((x) => x.nota || x.boletos.length);
+    const outros = g.boletos.map((c) => ({ nota: null, boletos: [c], confianca: "baixa", motivo: "O valor não é desta nota" }));
+    Object.assign(g, { boletos: [b], confianca: "alta", motivo: "Valor do boleto igual ao total" });
+    out.push(...outros);
+  }
+  return out;
+}
+
+// Pedido sem CNPJ: vale o de quem recebe o boleto, como no boleto sem nota.
+export function notaDoGrupo(nota, boletos) {
+  if (!nota?.pedido || nota.doc) return nota;
+  const doc = boletos.filter((b) => b.cnpj).sort((a, b) => a.chave.localeCompare(b.chave))[0]?.cnpj;
+  return doc ? { ...nota, doc } : nota;
+}
+
 // Refaz uma leitura vinda do navegador (código, ou objeto lido de foto): o código manda;
 // o que a IA leu do papel entra só como complemento. Nota sem chave (ex.: serviço) usa "nf:CNPJ:número".
+// Pedido/notinha sem valor fiscal usa "ped:centavos:número:CNPJ": só o total é obrigatório.
 export function refazer(item, hoje) {
   const s = typeof item === "string" ? { chave: item } : item || {};
   let l;
@@ -147,6 +177,10 @@ export function refazer(item, hoje) {
     const doc = docValido(s.doc), numero = digitos(s.numero).replace(/^0+/, ""), emissao = dataOk(s.emissao);
     if (!doc || !numero || !emissao) return { erro: "Nota sem CNPJ, número ou emissão legível" };
     l = { tipo: "nota", chave: `nf:${doc}:${numero}`, mes: emissao.slice(0, 7), numero, doc };
+  } else if (String(s.chave || "").startsWith("ped:")) {
+    const total = valorOk(s.total), numero = digitos(s.numero).replace(/^0+/, "").slice(0, 20), doc = docValido(s.doc);
+    if (!total) return { erro: "Pedido sem o total legível" };
+    l = { tipo: "nota", pedido: true, chave: `ped:${Math.round(total * 100)}:${numero}:${doc || ""}`, mes: dataOk(s.emissao)?.slice(0, 7) ?? null, numero: numero || null, doc };
   } else l = lerCodigo(s.chave, hoje);
   if (l.erro) return l;
   const mais = { nome: texto(s.nome), emissao: dataOk(s.emissao), foto: texto(s.foto), mime: texto(s.mime) };
@@ -166,12 +200,13 @@ export function refazer(item, hoje) {
 }
 
 // Uma foto: códigos de barras decodificados da imagem + documentos lidos pela IA → leituras.
-// O código decodificado vale mais que os dígitos lidos. falhas = boletos sem código que confira.
+// O código decodificado vale mais que os dígitos lidos. falhas = boletos sem código que confira;
+// semTotal = folhas de pedido sem o total.
 export function lerFoto(codigos, docs, hoje) {
   const livres = (codigos || []).map((c) => lerCodigo(c, hoje)).filter((l) => !l.erro);
   const tira = (i) => livres.splice(i, 1)[0];
   const out = [];
-  let falhas = 0;
+  let falhas = 0, semTotal = 0;
   // Primeiro os que casam pelo próprio código, para não tomarem o código de outro documento.
   const prontos = (docs || []).filter((d) => d.tipo === "boleto" || d.tipo === "nota").map((d) => {
     const lido = lerCodigo(d.codigo, hoje), ok = !lido.erro && lido.tipo === d.tipo ? lido : null;
@@ -195,11 +230,17 @@ export function lerFoto(codigos, docs, hoje) {
       : { chave, cnpj: d.cnpj, nome: d.nome, emissao: d.emissao, numeroDoc: d.numero, sugestao: { valor: d.valor, vencimento: d.vencimento } }, hoje);
     if (r.erro) falhas++; else out.push(r);
   }
-  return { leituras: [...out, ...livres], falhas };
+  for (const d of (docs || []).filter((x) => x.tipo === "pedido")) {
+    const r = refazer({ chave: "ped:", doc: d.cnpj, numero: d.numero, emissao: d.emissao, nome: d.nome, total: d.valor, parcelas: d.parcelas }, hoje);
+    if (r.erro) semTotal++; else out.push(r);
+  }
+  return { leituras: [...out, ...livres], falhas, semTotal };
 }
 
 // Mesmo papel lido duas vezes (duas fotos, ou nota com e sem a chave).
-export const mesmaLeitura = (a, b) => a.chave === b.chave || (a.tipo === "nota" && b.tipo === "nota" && !!a.doc && a.doc === b.doc && a.numero === b.numero);
+export const mesmaLeitura = (a, b) => a.chave === b.chave || (a.tipo === "nota" && b.tipo === "nota" && !!a.pedido === !!b.pedido && (a.pedido
+  ? a.total === b.total && (!a.numero || !b.numero || a.numero === b.numero) && (!a.doc || !b.doc || a.doc === b.doc)
+  : !!a.doc && a.doc === b.doc && a.numero === b.numero));
 
 // O boleto diz que quem recebe é outra empresa? Compara a raiz: matriz e filial são a mesma.
 export const outroRecebedor = (boleto, nota) => !!(boleto.cnpj && nota?.doc && boleto.cnpj.slice(0, 8) !== nota.doc.slice(0, 8));

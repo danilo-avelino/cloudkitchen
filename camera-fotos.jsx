@@ -1,30 +1,75 @@
 // camera-fotos.jsx — câmera do celular para fotografar vários papéis (entrada no estoque e boletos em lote).
 // Usada como window.CameraFotos; onFinalizar recebe [{ id, file, nome, url }].
 
+const camQualidade = { width: { ideal: 3840 }, height: { ideal: 2160 } };
+const camTemFlash = (s) => !!s?.getVideoTracks()[0]?.getCapabilities?.().torch;
+const camAbre = (video) => navigator.mediaDevices.getUserMedia({ audio: false, video: { ...video, ...camQualidade } });
+const camPara = (s) => s?.getTracks().forEach((t) => t.stop());
+
+// Celular com várias lentes: o navegador pode escolher uma traseira sem flash. Procura a que tem.
+async function camComFlash(atual) {
+  const usada = atual.getVideoTracks()[0].getSettings().deviceId;
+  const outras = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput" && d.deviceId !== usada && /back|tras|rear/i.test(d.label));
+  if (!outras.length) return atual;
+  camPara(atual); // o Android só abre uma câmera por vez
+  for (const d of outras) {
+    const s = await camAbre({ deviceId: { exact: d.deviceId } }).catch(() => null);
+    if (camTemFlash(s)) return s;
+    camPara(s);
+  }
+  return camAbre({ facingMode: { ideal: "environment" } });
+}
+
 // Câmera de tela cheia: tira uma foto atrás da outra e só entrega quando a pessoa finaliza.
 function CameraFotos({ dica, onFinalizar, onClose }) {
   const video = useRef(null), stream = useRef(null), entregou = useRef(false), ocupada = useRef(false);
   const [fotos, setFotos] = useState([]); // { id, file, nome, url }
   const [pronta, setPronta] = useState(false), [erro, setErro] = useState(null), [tirando, setTirando] = useState(false), [sair, setSair] = useState(false);
+  const [flash, setFlash] = useState(null); // null = aparelho sem controle de flash
+  const [mudando, setMudando] = useState(false), querFlash = useRef(true), mexendo = useRef(false);
+  const aplicaFlash = async () => {
+    const s = stream.current;
+    if (!camTemFlash(s)) { setFlash(null); return; }
+    try { await s.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: querFlash.current }] }); setFlash(querFlash.current); }
+    catch { setFlash(false); }
+  };
+  const trocaFlash = async () => {
+    if (mexendo.current) return;
+    mexendo.current = true; setMudando(true); querFlash.current = !flash;
+    await aplicaFlash();
+    mexendo.current = false; setMudando(false);
+  };
   const vivas = useRef(fotos); vivas.current = fotos;
   useEffect(() => {
     let saiu = false;
     const abre = async () => {
       try {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
-        if (saiu) { s.getTracks().forEach((t) => t.stop()); return; }
-        stream.current = s; video.current.srcObject = s;
-        await video.current.play();
+        let s = await camAbre({ facingMode: { ideal: "environment" } });
+        const mostra = async () => {
+          if (saiu) { camPara(s); return; }
+          stream.current = s; video.current.srcObject = s;
+          await video.current.play(); // o Chrome só informa o flash com o vídeo rodando
+        };
+        await mostra();
+        if (!saiu && !camTemFlash(s)) {
+          const outra = await camComFlash(s);
+          if (outra !== s) { s = outra; await mostra(); }
+        }
+        if (saiu) return;
+        await aplicaFlash();
         if (!saiu) { setErro(null); setPronta(true); }
       } catch (e) { if (!saiu) setErro(e?.name === "NotAllowedError" ? "O navegador bloqueou a câmera. Libere nas permissões do site ou use o botão abaixo." : "Não foi possível abrir a câmera aqui. Use o botão abaixo."); }
     };
     // O celular pode desligar a câmera quando a pessoa troca de aplicativo.
-    const voltou = () => { if (!document.hidden && stream.current?.getVideoTracks()[0]?.readyState === "ended") { setPronta(false); abre(); } };
+    const voltou = () => {
+      if (document.hidden || !stream.current) return;
+      if (stream.current.getVideoTracks()[0]?.readyState === "ended") { setPronta(false); abre(); } else aplicaFlash();
+    };
     abre();
     document.addEventListener("visibilitychange", voltou);
     return () => {
       saiu = true; document.removeEventListener("visibilitychange", voltou);
-      stream.current?.getTracks().forEach((t) => t.stop());
+      camPara(stream.current);
       if (!entregou.current) vivas.current.forEach((f) => URL.revokeObjectURL(f.url));
     };
   }, []);
@@ -41,6 +86,7 @@ function CameraFotos({ dica, onFinalizar, onClose }) {
       // Vídeo de baixa resolução não serve para letra miúda: pede a foto de verdade, quando o aparelho deixa.
       if (window.ImageCapture && Math.max(v.videoWidth, v.videoHeight) < 2500) {
         blob = await Promise.race([new ImageCapture(stream.current.getVideoTracks()[0]).takePhoto(), new Promise((ok) => setTimeout(ok, 4000))]).catch(() => null);
+        if (querFlash.current) aplicaFlash(); // tirar a foto pode apagar a luz
       }
       if (!blob) {
         const c = document.createElement("canvas");
@@ -60,7 +106,10 @@ function CameraFotos({ dica, onFinalizar, onClose }) {
     <div role="dialog" aria-label="Tirar fotos" style={{ position: "fixed", inset: 0, zIndex: 250, display: "flex", flexDirection: "column", background: "#000", color: "#fff" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "calc(10px + env(safe-area-inset-top)) 14px 10px" }}>
         <button type="button" className="btn" onClick={fecha} aria-label="Fechar a câmera" style={claro}>{sair ? `Descartar ${n} foto(s)?` : <I.X size={18} style={{ color: "#fff", stroke: "#fff" }} />}</button>
-        <span style={{ flex: 1, fontSize: 13, textAlign: "right" }}>{dica}</span>
+        <span style={{ flex: 1, fontSize: 13, textAlign: "center" }}>{dica}</span>
+        {pronta && (flash === null
+          ? <span style={{ fontSize: 12, maxWidth: 84, textAlign: "right" }}>Flash indisponível</span>
+          : <button type="button" className="btn" onClick={trocaFlash} disabled={mudando} aria-pressed={flash} style={flash ? { color: "#000", background: "#ffd54a", border: "1px solid #ffd54a" } : claro}>{mudando ? "Aguarde…" : flash ? "Flash ligado" : "Flash desligado"}</button>)}
       </div>
       <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
         <video ref={video} playsInline muted style={{ width: "100%", height: "100%", objectFit: "contain", opacity: tirando ? 0.35 : 1 }} />

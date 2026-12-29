@@ -3574,10 +3574,10 @@ async function dbSupplierApprovePayment(supplierId, approve = true) {
 async function dbBillDelete(bill) {
   if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
   const { error } = await _client.rpc("bill_delete", { p_bill: bill.id });
-  if (!error && bill.file_path) {
-    // Uma foto do lote pode ter mais de um boleto: só apaga se nenhum outro usa.
-    const { count, error: e2 } = await _client.from("bills").select("id", { count: "exact", head: true }).eq("file_path", bill.file_path);
-    if (!e2 && !count) await _client.storage.from("bills").remove([bill.file_path]);
+  // A mesma foto (do boleto ou da nota) pode servir a várias parcelas: só apaga se nenhum outro boleto usa.
+  for (const path of error ? [] : new Set([bill.file_path, bill.invoice_file_path].filter(Boolean))) {
+    const { count, error: e2 } = await _client.from("bills").select("id", { count: "exact", head: true }).or(`file_path.eq."${path}",invoice_file_path.eq."${path}"`);
+    if (!e2 && !count) await _client.storage.from("bills").remove([path]);
   }
   return { error };
 }

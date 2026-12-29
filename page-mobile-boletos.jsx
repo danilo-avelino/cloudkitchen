@@ -66,6 +66,7 @@ function MobileBoletos({ user }) {
                     ? { label: "Cancelar na Stone", busyLabel: "Cancelando…", onClick: () => window.bolStoneCancel(data, b) }
                     : { label: "Desagendar", busyLabel: "…", onClick: () => window.bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar") }),
                 { label: "Pago", primary: true, onClick: () => setPayBill({ bill: b, status: "paid" }) },
+                ...window.bolArquivos(b),
                 ...excluir(b),
               ].filter(Boolean),
             }))} />
@@ -113,7 +114,7 @@ function MobileBoletos({ user }) {
             sub: join(b.status === "paid" ? `Pago em ${b.paid_at ? new Date(b.paid_at).toLocaleDateString("pt-BR") : "—"}` : (b.status_reason || "Recusado"), meta(b)),
             value: b.amount != null ? _bolBRL(b.amount) : null, valueSub: <BolStatusPill bill={b} />,
             onClick: b.file_path ? () => window.bolOpenFile(b) : undefined,
-            actions: excluir(b),
+            actions: [...window.bolArquivos(b), ...excluir(b)],
           }))} />
         )}
 

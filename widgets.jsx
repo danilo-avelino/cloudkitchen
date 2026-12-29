@@ -926,7 +926,7 @@ function CkMList({ rows, empty = "Nada encontrado.", style }) {
             )}
           </div>
           {r.actions?.length > 0 && (
-            <span style={{ display: "flex", gap: 6, marginTop: 8 }} onClick={(e) => e.stopPropagation()}>
+            <span style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }} onClick={(e) => e.stopPropagation()}>
               {r.actions.map((a, i) => (
                 <CkBusyButton key={i} onClick={a.onClick} busyLabel={a.busyLabel} variant={a.primary ? "primary" : undefined}
                   style={{ flex: 1, height: 44, borderRadius: 10, fontSize: 14, fontWeight: 600, justifyContent: "center" }}>{a.label}</CkBusyButton>

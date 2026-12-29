@@ -175,9 +175,26 @@ function BolCopyTodayButton({ bills, ...btn }) {
     </CkBusyButton>
   );
 }
-async function bolOpenFile(bill) {
-  const url = await dbBillFileUrl(bill.file_path);
+async function bolOpenFile(bill, campo = "file_path") {
+  const url = await dbBillFileUrl(bill[campo]);
   if (url) window.open(url, "_blank", "noopener"); else window.showToast?.("Arquivo indisponível", { tone: "crit" });
+}
+// Papéis guardados: a foto do boleto e a da nota/pedido que veio com ele no lote.
+const bolArquivos = (b) => [
+  b.file_path && { label: "Ver boleto", busyLabel: "Abrindo…", onClick: () => bolOpenFile(b) },
+  b.invoice_file_path && { label: "Ver nota", busyLabel: "Abrindo…", onClick: () => bolOpenFile(b, "invoice_file_path") },
+].filter(Boolean);
+function BolArquivos({ bill, children }) {
+  const a = bolArquivos(bill);
+  if (!a.length) return children;
+  return (
+    <div style={{ minWidth: 0 }}>
+      {children}
+      <span onClick={(e) => e.stopPropagation()} style={{ display: "inline-flex", gap: 6, marginTop: 5 }}>
+        {a.map((x) => <CkBusyButton key={x.label} size="sm" variant="ghost" onClick={x.onClick} busyLabel={x.busyLabel}>{x.label}</CkBusyButton>)}
+      </span>
+    </div>
+  );
 }
 async function bolSetStatus(data, bill, status, opts, okMsg) {
   const { error } = await dbBillSetStatus(bill.id, status, opts);
@@ -322,11 +339,11 @@ function BoletoReviewModal({ data, bill, onClose }) {
         </FormRow>
       ) : (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
-          {bill.file_path && (
+          {(bill.file_path || bill.invoice_file_path) && (
             <div style={{ gridColumn: "1 / -1" }}>
               <span style={{ display: "inline-flex", gap: 8, flexWrap: "wrap" }}>
-                <CkBusyButton size="sm" onClick={() => bolOpenFile(bill)} busyLabel="Abrindo…"><I.Eye size={14} /> Ver arquivo</CkBusyButton>
-                <CkBusyButton size="sm" onClick={reread} busyLabel="Lendo de novo…">Ler de novo com IA</CkBusyButton>
+                {bolArquivos(bill).map((x) => <CkBusyButton key={x.label} size="sm" onClick={x.onClick} busyLabel={x.busyLabel}><I.Eye size={14} /> {x.label}</CkBusyButton>)}
+                {bill.file_path && <CkBusyButton size="sm" onClick={reread} busyLabel="Lendo de novo…">Ler de novo com IA</CkBusyButton>}
               </span>
             </div>
           )}
@@ -620,7 +637,7 @@ function Boletos({ user }) {
             cells: [
               <CkCell2 tnum main={_bolDate(b.due_date)} sub={b.status === "scheduled" && b.scheduled_for ? `agendado p/ ${_bolDate(b.scheduled_for)}` : null} />,
               compCell(b),
-              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={b.status === "ready" && b.payment_error ? `Stone: ${b.payment_error}` : subLine(b)} />,
+              <BolArquivos bill={b}><CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={b.status === "ready" && b.payment_error ? `Stone: ${b.payment_error}` : subLine(b)} /></BolArquivos>,
               <span className="tnum" style={{ fontSize: 12, color: "var(--fg-2)", wordBreak: "break-all" }}>{_bolLine(b.digitable_line)}</span>,
               <span className="tnum" style={{ fontWeight: 600 }}>{_bolBRL(b.amount)}</span>,
               <BolStatusPill bill={b} />,
@@ -691,7 +708,7 @@ function Boletos({ user }) {
             cells: [
               <span className="tnum">{_bolDate(b.due_date)}</span>,
               compCell(b),
-              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={subLine(b)} />,
+              <BolArquivos bill={b}><CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={subLine(b)} /></BolArquivos>,
               <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{b.status === "paid" ? `Pago em ${b.paid_at ? new Date(b.paid_at).toLocaleDateString("pt-BR") : "—"}` : (b.status_reason || "—")}</span>,
               <span className="tnum">{b.amount != null ? _bolBRL(b.amount) : "—"}</span>,
               <BolStatusPill bill={b} />,
@@ -760,6 +777,6 @@ function BoletoPayModal({ data, bill, status, onClose }) {
 Object.assign(window, {
   Boletos, useBoletosData, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BolStatusPill,
   useStoneStatus, StoneBar, StoneScheduleModal, bolStoneCancel, BOL_STONE_STATUS,
-  bolCopyLine, BolCopyTodayButton, bolOpenFile, bolMatch, bolSetStatus, bolApproveSupplier, bolSubmitToast,
+  bolCopyLine, BolCopyTodayButton, bolOpenFile, bolArquivos, bolMatch, bolSetStatus, bolApproveSupplier, bolSubmitToast,
   _bolBRL, _bolDate, _bolDays, _bolCnpj, _bolLine, BOL_STATUS,
 });

@@ -1,7 +1,7 @@
 // Testes do lançamento de boletos em lote. Rodar: `node --test bill-batch-lote.test.js`
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lerCodigo, contaDe, agruparPorOrdem, validarGrupos, docValido, lerFoto, refazer, mesmaLeitura, outroRecebedor, regrasDiretas, registroLote } from "./supabase/functions/bill-batch/lote.js";
+import { lerCodigo, contaDe, agruparPorOrdem, validarGrupos, docValido, lerFoto, refazer, mesmaLeitura, juntarPorValor, notaDoGrupo, outroRecebedor, regrasDiretas, registroLote } from "./supabase/functions/bill-batch/lote.js";
 
 const HOJE = "2026-12-29";
 const EQUATORIAL = "00197000000000988850000003373383141061598617";
@@ -86,7 +86,7 @@ test("foto: nota sem chave usa CNPJ, número e emissão; sem eles, falha", () =>
   const { leituras: [n] } = lerFoto([], [NF], HOJE);
   assert.deepEqual([n.chave, n.mes, n.emissao, n.total, n.parcelas.length], [`nf:${CNPJ}:4521`, "2026-12", "2026-12-10", 1977.7, 1]);
   assert.equal(refazer(n, HOJE).chave, n.chave);
-  assert.deepEqual(lerFoto([], [{ ...NF, cnpj: "06840748000188" }, BOL], HOJE), { leituras: [], falhas: 2 });
+  assert.deepEqual(lerFoto([], [{ ...NF, cnpj: "06840748000188" }, BOL], HOJE), { leituras: [], falhas: 2, semTotal: 0 });
 });
 
 test("foto com dois boletos: não troca os códigos; código sem documento também entra", () => {
@@ -101,6 +101,31 @@ test("mesma nota com e sem chave; recebedor diferente", () => {
   assert.equal(outroRecebedor({ cnpj: "06840748000260" }, comChave), false); // filial
   assert.equal(outroRecebedor({ cnpj: "11222333000181" }, comChave), true);
   assert.equal(outroRecebedor({}, comChave), false);
+});
+
+const PED = { tipo: "pedido", codigo: null, numero: null, cnpj: null, nome: null, emissao: null, valor: 988.85, vencimento: null, parcelas: [] };
+
+test("pedido sem valor fiscal: basta o total; sem total, avisa", () => {
+  const { leituras: [p], falhas } = lerFoto([], [PED], HOJE);
+  assert.deepEqual([p.tipo, p.pedido, p.chave, p.total, p.mes, falhas], ["nota", true, "ped:98885::", 988.85, null, 0]);
+  assert.deepEqual(refazer(JSON.parse(JSON.stringify(p)), HOJE), p);
+  assert.deepEqual(lerFoto([], [{ ...PED, valor: null }], HOJE), { leituras: [], falhas: 0, semTotal: 1 });
+  const comNumero = lerFoto([], [{ ...PED, numero: "77" }], HOJE).leituras[0], outro = lerFoto([], [{ ...PED, numero: "78" }], HOJE).leituras[0];
+  assert.deepEqual([mesmaLeitura(p, comNumero), mesmaLeitura(outro, comNumero), mesmaLeitura(p, lerFoto([], [NF], HOJE).leituras[0])], [true, false, false]);
+  assert.equal(notaDoGrupo(p, [{ chave: "1", cnpj: CNPJ }]).doc, CNPJ);
+  assert.equal(notaDoGrupo({ doc: null }, [{ chave: "1", cnpj: CNPJ }]).doc, null); // nota avulsa segue como antes
+});
+
+test("boleto com o valor do total vai para a nota; na dúvida, não mexe", () => {
+  const n = { tipo: "nota", chave: "N", total: 100 }, m = { tipo: "nota", chave: "M", total: 300 }, a = { tipo: "boleto", chave: "A", valor: 100 }, b = { tipo: "boleto", chave: "B", valor: 150 }, c = { tipo: "boleto", chave: "C", valor: 150 };
+  const pares = (l, g) => juntarPorValor(l, g).map((x) => [x.nota, x.boletos]);
+  assert.deepEqual(pares([n, a], [{ nota: "N", boletos: [] }, { nota: null, boletos: ["A"] }]), [["N", ["A"]]]);
+  assert.deepEqual(pares([n, m, a, b, c], [{ nota: "N", boletos: ["B"] }, { nota: "M", boletos: ["A", "C"] }]), [["N", ["A"]], ["M", ["C"]], [null, ["B"]]]);
+  const parcelas = [{ nota: "M", boletos: ["B", "C"] }, { nota: null, boletos: ["D"] }];
+  assert.deepEqual(pares([m, b, c, { tipo: "boleto", chave: "D", valor: 300 }], parcelas), [["M", ["B", "C"]], [null, ["D"]]]);
+  const solto = [{ nota: "N", boletos: [] }, { nota: null, boletos: ["A"] }];
+  assert.equal(pares([n, a, { ...a, chave: "A2" }], solto)[0][1].length, 0); // dois boletos iguais
+  assert.equal(pares([{ ...n, doc: CNPJ }, { ...a, cnpj: "11222333000181" }], solto)[0][1].length, 0); // outra empresa
 });
 
 test("regras para entrar sem conferência", () => {
