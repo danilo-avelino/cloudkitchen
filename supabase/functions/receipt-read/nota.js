@@ -10,9 +10,16 @@ export const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u0
 // ---------- nota ----------
 // Peso conferido à caneta vale mais que o impresso. 0 = tem anotação, mas não deu para ler; null = sem anotação.
 // Na caneta, "4.100" é 4,1 kg: se a IA leu 4100, volta para a mesma grandeza da nota.
-function caneta(c, q) {
-  if (c == null || !(Number(c) >= 0)) return null;
-  const n = Number(c), certo = num(q) && n >= q * 100 ? n / 1000 : n;
+// A IA copia o que está escrito ("OK", "4.100", "?"); quem interpreta é este código.
+function caneta(texto, q) {
+  let t = String(texto ?? "").toLowerCase().replace(",", ".").trim();
+  if (!t || /[kxv✓]$/.test(t)) return null; // OK, 0K, ox, visto: a quantidade impressa vale
+  if (/\?|ras|ileg/.test(t)) return 0;
+  t = t.replace(/^(\d+)\s+(\d{2,3})(?!\d)/, "$1.$2"); // "5 250" = 5.250
+  const numeros = t.match(/\d+(?:\.\d+)?/g);
+  if (!numeros) return null;
+  if (numeros.length > 1) return 0;
+  const n = /\d\s*gr?s?$/.test(t) ? Number(numeros[0]) / 1000 : Number(numeros[0]), certo = num(q) && n >= q * 100 ? n / 1000 : n;
   return certo === num(q) ? null : certo;
 }
 // Resposta da IA → nota limpa, ou null se não houver itens.

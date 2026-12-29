@@ -1,6 +1,7 @@
 // page-recebimento-foto.jsx — Receber mercadoria pela foto da nota ou da notinha.
 //
-// 1. Fotos    → lidas pela edge fn receipt-read (uma chamada barata por foto; nada é gravado).
+// 1. Fotos    → no celular a câmera abre direto e tira quantas precisar; no computador, escolhe arquivos.
+//                Ao finalizar, todas vão juntas numa chamada da edge fn receipt-read (nada é gravado).
 // 2. Conferir → cada linha da nota aparece ao lado do insumo; a pessoa marca "Bateu" ou "Não entra".
 // 3. Entrada  → RPC stock_receipt_confirm: tudo ou nada, e guarda o casamento para a próxima nota.
 // Casamento, unidades e junção de folhas em supabase/functions/receipt-read/nota.js.
@@ -14,6 +15,104 @@ const _rTxt = (n) => (n ? String(Math.round(n * 10000) / 10000).replace(".", ","
 const _rBRL = (n) => (n == null ? "—" : Number(n).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }));
 const _rDia = (iso) => (iso.length === 10 ? iso.split("-").reverse().join("/") : new Date(iso).toLocaleDateString("pt-BR"));
 const _rBase64 = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(",")[1]); r.onerror = () => no(new Error("Não foi possível abrir o arquivo.")); r.readAsDataURL(blob); });
+
+// Câmera de tela cheia: tira uma foto atrás da outra e só entrega quando a pessoa finaliza.
+function RecebCamera({ onFinalizar, onClose }) {
+  const video = useRef(null), stream = useRef(null), entregou = useRef(false), ocupada = useRef(false);
+  const [fotos, setFotos] = useState([]); // { id, file, nome, url }
+  const [pronta, setPronta] = useState(false), [erro, setErro] = useState(null), [tirando, setTirando] = useState(false), [sair, setSair] = useState(false);
+  const vivas = useRef(fotos); vivas.current = fotos;
+  useEffect(() => {
+    let saiu = false;
+    const abre = async () => {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+        if (saiu) { s.getTracks().forEach((t) => t.stop()); return; }
+        stream.current = s; video.current.srcObject = s;
+        await video.current.play();
+        if (!saiu) { setErro(null); setPronta(true); }
+      } catch (e) { if (!saiu) setErro(e?.name === "NotAllowedError" ? "O navegador bloqueou a câmera. Libere nas permissões do site ou use o botão abaixo." : "Não foi possível abrir a câmera aqui. Use o botão abaixo."); }
+    };
+    // O celular pode desligar a câmera quando a pessoa troca de aplicativo.
+    const voltou = () => { if (!document.hidden && stream.current?.getVideoTracks()[0]?.readyState === "ended") { setPronta(false); abre(); } };
+    abre();
+    document.addEventListener("visibilitychange", voltou);
+    return () => {
+      saiu = true; document.removeEventListener("visibilitychange", voltou);
+      stream.current?.getTracks().forEach((t) => t.stop());
+      if (!entregou.current) vivas.current.forEach((f) => URL.revokeObjectURL(f.url));
+    };
+  }, []);
+  const guarda = (arquivos) => {
+    setSair(false);
+    setFotos((p) => [...p, ...arquivos.map((file, i) => ({ id: crypto.randomUUID(), file, nome: `Foto ${p.length + i + 1}`, url: URL.createObjectURL(file) }))]);
+  };
+  const tirar = async () => {
+    if (ocupada.current) return;
+    ocupada.current = true; setTirando(true);
+    try {
+      const v = video.current;
+      let blob = null;
+      // Vídeo de baixa resolução não serve para letra miúda: pede a foto de verdade, quando o aparelho deixa.
+      if (window.ImageCapture && Math.max(v.videoWidth, v.videoHeight) < 2500) {
+        blob = await Promise.race([new ImageCapture(stream.current.getVideoTracks()[0]).takePhoto(), new Promise((ok) => setTimeout(ok, 4000))]).catch(() => null);
+      }
+      if (!blob) {
+        const c = document.createElement("canvas");
+        c.width = v.videoWidth; c.height = v.videoHeight;
+        c.getContext("2d").drawImage(v, 0, 0);
+        blob = await new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.9));
+      }
+      if (!blob) throw new Error();
+      guarda([blob]); navigator.vibrate?.(40);
+    } catch { window.showToast?.("A foto não saiu. Tente de novo.", { tone: "warn" }); }
+    finally { ocupada.current = false; setTirando(false); }
+  };
+  const finalizar = () => { if (entregou.current) return; entregou.current = true; onFinalizar(fotos); };
+  const fecha = () => (fotos.length && !sair ? setSair(true) : onClose());
+  const n = fotos.length, claro = { color: "#fff", background: "rgba(255,255,255,.16)", border: "1px solid rgba(255,255,255,.35)" };
+  return (
+    <div role="dialog" aria-label="Fotografar notas" style={{ position: "fixed", inset: 0, zIndex: 250, display: "flex", flexDirection: "column", background: "#000", color: "#fff" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "calc(10px + env(safe-area-inset-top)) 14px 10px" }}>
+        <button type="button" className="btn" onClick={fecha} aria-label="Fechar a câmera" style={claro}>{sair ? `Descartar ${n} foto(s)?` : <I.X size={18} style={{ color: "#fff", stroke: "#fff" }} />}</button>
+        <span style={{ flex: 1, fontSize: 13, textAlign: "right" }}>Uma folha por foto, inteira e com luz</span>
+      </div>
+      <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
+        <video ref={video} playsInline muted style={{ width: "100%", height: "100%", objectFit: "contain", opacity: tirando ? 0.35 : 1 }} />
+        {(erro || !pronta) && (
+          <div role={erro ? "alert" : "status"} style={{ position: "absolute", inset: 0, display: "grid", placeContent: "center", justifyItems: "center", gap: 14, padding: 24, textAlign: "center", fontSize: 14 }}>
+            {erro || "Abrindo a câmera…"}
+            {erro && (
+              <label className="btn" data-variant="primary" style={{ position: "relative", height: 46 }}>
+                <I.Camera size={16} /> Tirar foto
+                <input type="file" accept="image/*" capture="environment" aria-label="Tirar foto" onChange={(e) => { guarda([...e.target.files]); e.target.value = ""; }} style={{ position: "absolute", inset: 0, width: "100%", opacity: 0 }} />
+              </label>
+            )}
+          </div>
+        )}
+      </div>
+      <div role="status" style={{ minHeight: 20, padding: "10px 14px 0", textAlign: "center", fontSize: 13.5, fontWeight: 600 }}>
+        {tirando ? "Guardando a foto…" : n ? `${n} foto(s) guardada(s). Tire a próxima ou finalize.` : ""}
+      </div>
+      {n > 0 && (
+        <div style={{ display: "flex", gap: 10, padding: "10px 14px 0", overflowX: "auto" }}>
+          {[...fotos].reverse().map((f) => (
+            <div key={f.id} style={{ position: "relative", flexShrink: 0, paddingTop: 6, paddingRight: 6 }}>
+              <img src={f.url} alt={f.nome} style={{ display: "block", width: 48, height: 62, objectFit: "cover", borderRadius: 6, border: "1px solid rgba(255,255,255,.5)" }} />
+              <button type="button" aria-label={`Apagar ${f.nome}`} onClick={() => { URL.revokeObjectURL(f.url); setFotos((p) => p.filter((x) => x.id !== f.id)); }}
+                style={{ position: "absolute", top: 0, right: 0, width: 26, height: 26, display: "grid", placeItems: "center", borderRadius: 13, border: 0, background: "#fff", color: "#000" }}><I.X size={13} /></button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", alignItems: "center", gap: 10, padding: "14px 14px calc(18px + env(safe-area-inset-bottom))" }}>
+        <span />
+        <button type="button" onClick={tirar} disabled={!pronta || tirando || !!erro} aria-label="Tirar foto" style={{ width: 70, height: 70, borderRadius: 35, border: "4px solid rgba(255,255,255,.45)", backgroundClip: "padding-box", background: "#fff", opacity: !pronta || tirando || erro ? 0.4 : 1 }} />
+        <button type="button" className="btn" data-variant="primary" onClick={finalizar} disabled={!n || tirando} style={{ justifySelf: "end", height: 46 }}>Finalizar{n ? ` (${n})` : ""}</button>
+      </div>
+    </div>
+  );
+}
 
 // Linha pronta para conferir: quantidade e custo já na unidade do estoque (texto, porque são editáveis).
 function recebCalcula(l, fator) {
@@ -79,8 +178,9 @@ function StockReceiptModal({ items, categorias = [], tid, mobile, onClose, onDon
   const [notas, setNotas] = useState(() => { try { return JSON.parse(localStorage.getItem(guarda) || "[]"); } catch { return []; } });
   const atual = useRef(notas);
   const memoria = useRef(null);
-  const [fotos, setFotos] = useState([]);              // com erro ou sendo relidas: { id, nome, file, url, erro, tentar }
-  const [processando, setProcessando] = useState(null); // { feitas, total }
+  const [fotos, setFotos] = useState([]);              // as que não deram certo: { id, nome, file, url, erro, tentar }
+  const [camera, setCamera] = useState(mobile && !notas.length); // no celular abre direto; nota pendente vem antes
+  const [processando, setProcessando] = useState(null); // texto do que está fazendo
   const [avisos, setAvisos] = useState([]);
   const [confirmando, setConfirmando] = useState(false);
   const [novo, setNovo] = useState(null);               // `${nota}:${linha}` com o cadastro de insumo aberto
@@ -106,53 +206,60 @@ function StockReceiptModal({ items, categorias = [], tid, mobile, onClose, onDon
 
   // ---------- fotos ----------
   const tiraFoto = (f) => { URL.revokeObjectURL(f.url); setFotos((p) => p.filter((x) => x.id !== f.id)); };
-  // → resposta da leitura, ou null (o erro fica na foto)
-  const lerFoto = async (f) => {
+  // Lê todas as fotos numa chamada só (de 10 em 10, se passar disso).
+  const processa = async (lista) => {
+    const ruins = [], respostas = [], prontas = [], fila = [...lista.entries()];
     // tentar = o problema não é a foto: dá para repetir com o mesmo arquivo.
-    const falha = (erro, tentar) => { setFotos((p) => p.map((x) => (x.id === f.id ? { ...x, erro, tentar } : x))); return null; };
-    try {
-      const pdf = f.file.type === "application/pdf";
-      if (pdf && f.file.size > 5 * 1024 * 1024) return falha("PDF acima de 5 MB.");
-      const codigos = pdf ? [] : await import("./lib-leitor-camera.js").then((m) => m.lerImagem(f.file)).catch(() => []);
-      const { data: r, error } = await dbReceiptRead({ tenantId: tid, mime: pdf ? "application/pdf" : "image/jpeg", codigos, imagem: await _rBase64(pdf ? f.file : await window.loteReduz(f.file, 2000)) });
-      if (error) return falha(error.message, error.status !== 422);
-      if (!r.notas.length && !r.repetidas.length) return falha("Não encontrei produtos nesta foto. Fotografe a nota inteira, de perto e com luz.");
-      tiraFoto(f);
-      return r;
-    } catch (e) { return falha(e?.message || "Não foi possível abrir esta foto."); }
+    const falha = (f, erro, tentar) => ruins.push({ ...f, erro, tentar });
+    setAvisos([]); setProcessando("Preparando as fotos");
+    setFotos((p) => p.filter((x) => !lista.some((f) => f.id === x.id)));
+    await Promise.all([memoria.current || carregaMemoria(), ...[0, 1, 2].map(async () => {
+      while (fila.length) {
+        const [i, f] = fila.shift();
+        try {
+          const pdf = f.file.type === "application/pdf";
+          if (pdf && f.file.size > 5 * 1024 * 1024) { falha(f, "PDF acima de 5 MB."); continue; }
+          const codigos = pdf ? [] : await import("./lib-leitor-camera.js").then((m) => m.lerImagem(f.file)).catch(() => []);
+          prontas[i] = { f, envio: { mime: pdf ? "application/pdf" : "image/jpeg", codigos, imagem: await _rBase64(pdf ? f.file : await window.loteReduz(f.file, 2000)) } };
+        } catch (e) { falha(f, e?.message || "Não foi possível abrir esta foto."); }
+      }
+    })]);
+    const envia = async (g) => {
+      const { data: r, error } = await dbReceiptRead({ tenantId: tid, imagens: g.map((x) => x.envio) });
+      if (error?.status === 413 && g.length > 1) { const m = Math.ceil(g.length / 2); await envia(g.slice(0, m)); await envia(g.slice(m)); return; } // texto demais para uma resposta
+      if (error) { g.forEach((x) => falha(x.f, error.message, error.status !== 413)); return; }
+      r.semNota.forEach((i) => falha(g[i].f, "Não encontrei produtos nesta foto. Fotografe a nota inteira, de perto e com luz."));
+      respostas.push(r);
+    };
+    const boas = prontas.filter(Boolean);
+    setProcessando(`Lendo ${boas.length} foto(s)`);
+    let grupo = [], peso = 0;
+    for (const x of boas) {
+      if (grupo.length === 10 || (grupo.length && peso + x.envio.imagem.length > 24e6)) { await envia(grupo); grupo = []; peso = 0; }
+      grupo.push(x); peso += x.envio.imagem.length;
+    }
+    if (grupo.length) await envia(grupo);
+    lista.forEach((f) => { if (!ruins.some((x) => x.id === f.id)) URL.revokeObjectURL(f.url); });
+    junta(respostas);
+    setFotos((p) => [...p, ...ruins]); setProcessando(null);
   };
   const junta = (respostas) => {
-    const lidas = respostas.filter(Boolean), novos = lidas.flatMap((r) => r.repetidas.map((d) => `A nota ${d.numero || ""} de ${d.fornecedor || "fornecedor sem nome"} já teve entrada em ${_rDia(d.quando)}. Ela ficou de fora.`));
-    const { notas: n, repetidas } = juntarNotas(atual.current, lidas.flatMap((r) => r.notas));
+    const novos = respostas.flatMap((r) => r.repetidas.map((d) => `A nota ${d.numero || ""} de ${d.fornecedor || "fornecedor sem nome"} já teve entrada em ${_rDia(d.quando)}. Ela ficou de fora.`));
+    const { notas: n, repetidas } = juntarNotas(atual.current, respostas.flatMap((r) => r.notas));
     if (repetidas) novos.push(`${repetidas} foto(s) repetida(s) da mesma folha ficaram de fora.`);
     setAvisos((a) => [...a, ...novos]);
     grava(n.map(prepara));
   };
-  const escolheu = async (e) => {
-    const lista = [...e.target.files].map((file) => ({ id: crypto.randomUUID(), file, nome: file.name, url: URL.createObjectURL(file) }));
+  const novaFoto = (file) => ({ id: crypto.randomUUID(), file, nome: file.name, url: URL.createObjectURL(file) });
+  const escolheu = (e) => {
+    const lista = [...e.target.files].map(novaFoto);
     e.target.value = "";
-    if (!lista.length) return;
-    let feitas = 0;
-    setAvisos([]); setFotos((p) => [...p, ...lista]); setProcessando({ feitas, total: lista.length });
-    const fila = lista.map((f, i) => [f, i]), respostas = [];
-    // Três por vez; a junção espera todas para respeitar a ordem das folhas.
-    await Promise.all([memoria.current || carregaMemoria(), ...[0, 1, 2].map(async () => {
-      while (fila.length) { const [f, i] = fila.shift(); respostas[i] = await lerFoto(f); setProcessando({ feitas: ++feitas, total: lista.length }); }
-    })]);
-    junta(respostas);
-    setProcessando(null);
+    if (lista.length) processa(lista);
   };
-  const repete = async (f, file) => {
-    const n = { ...f, erro: null, ...(file ? { file, nome: file.name, url: URL.createObjectURL(file) } : {}) };
-    if (file) URL.revokeObjectURL(f.url);
-    setFotos((p) => p.map((x) => (x.id === f.id ? n : x)));
-    if (!memoria.current) await carregaMemoria();
-    junta([await lerFoto(n)]);
-  };
+  const troca = (f, file) => { tiraFoto(f); processa([novaFoto(file)]); };
   const vivas = useRef(fotos); vivas.current = fotos;
   useEffect(() => () => vivas.current.forEach((f) => URL.revokeObjectURL(f.url)), []);
-  const lendo = fotos.some((f) => !f.erro);
-  const fechar = () => (lendo || processando || confirmando ? window.showToast?.("Espere terminar de processar", { tone: "warn" }) : onClose());
+  const fechar = () => (processando || confirmando ? window.showToast?.("Espere terminar de processar", { tone: "warn" }) : onClose());
 
   // ---------- conferência ----------
   const nota = notas[0];
@@ -178,12 +285,17 @@ function StockReceiptModal({ items, categorias = [], tid, mobile, onClose, onDon
     } finally { setConfirmando(false); }
   };
 
-  const enviar = (texto, primario) => (
+  if (camera) {
+    return <RecebCamera onClose={() => (notas.length || fotos.length ? setCamera(false) : onClose())} onFinalizar={(l) => { setCamera(false); processa(l); }} />;
+  }
+  const enviar = (texto, primario) => (mobile ? (
+    <button type="button" className="btn" data-variant={primario ? "primary" : undefined} onClick={() => setCamera(true)} style={{ height: primario ? 48 : undefined, justifyContent: "center" }}><I.Camera size={16} /> {texto}</button>
+  ) : (
     <label className="btn" data-variant={primario ? "primary" : undefined} style={{ height: primario ? 48 : undefined, justifyContent: "center", cursor: "pointer", position: "relative" }}>
       <I.Camera size={16} /> {texto}
       <input type="file" multiple accept={RECEB_TIPOS} onChange={escolheu} aria-label={texto} style={{ position: "absolute", inset: 0, width: "100%", opacity: 0, cursor: "pointer" }} />
     </label>
-  );
+  ));
   const quadro = { fontSize: 13, padding: "10px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 10 };
   const recados = avisos.map((a, i) => <div key={i} role="status" style={quadro}>{a}</div>);
 
@@ -191,44 +303,42 @@ function StockReceiptModal({ items, categorias = [], tid, mobile, onClose, onDon
     return (
       <Modal title="Processando" subtitle="Não feche esta tela." onClose={fechar} width={640}>
         <div role="status" style={{ display: "grid", justifyItems: "center", gap: 14, padding: "48px 0", textAlign: "center" }}>
-          <strong style={{ fontSize: 17, color: "var(--fg-0)" }}>Lendo as notas…</strong>
-          <progress value={processando.feitas} max={processando.total} aria-label="Lendo as notas" style={{ width: "min(320px, 100%)", height: 10, accentColor: "var(--accent)" }} />
-          <span className="tnum" style={{ fontSize: 13.5, color: "var(--fg-2)" }}>{processando.feitas} de {processando.total} foto(s)</span>
+          <strong style={{ fontSize: 17, color: "var(--fg-0)" }}>{processando}…</strong>
+          <progress aria-label={processando} style={{ width: "min(320px, 100%)", height: 10, accentColor: "var(--accent)" }} />
         </div>
       </Modal>
     );
   }
 
   if (fotos.length || !nota) {
-    const seguir = () => fotos.forEach(tiraFoto);
+    const seguir = () => fotos.forEach(tiraFoto), tentar = fotos.filter((f) => f.tentar);
     return (
       <Modal title={fotos.length ? "Reenvie as fotos abaixo" : "Receber por foto"} onClose={fechar} width={640}
         subtitle={fotos.length ? `${fotos.length} foto(s) não deu para ler. ${notas.length ? `${notas.length} nota(s) já lida(s).` : ""}` : "Fotografe a nota fiscal ou a notinha. Você confere cada item antes de entrar no estoque."}
         footer={<>
           <button className="btn" onClick={fechar}>Fechar</button>
-          {fotos.length > 0 && nota && <button className="btn" data-variant="primary" onClick={seguir} disabled={lendo}>{lendo ? "Processando…" : "Continuar sem elas"}</button>}
+          {fotos.length > 0 && nota && <button className="btn" onClick={seguir}>Continuar sem elas</button>}
+          {tentar.length > 0 && <CkBusyButton variant="primary" busyLabel="Processando…" onClick={() => processa(tentar)}>Tentar de novo</CkBusyButton>}
         </>}>
         <div style={{ display: "grid", gap: 14 }}>
           {recados}
-          {!fotos.length && enviar(mobile ? "Fotografar ou escolher fotos" : "Escolher fotos ou PDFs", true)}
+          {!fotos.length && enviar(mobile ? "Tirar fotos" : "Escolher fotos ou PDFs", true)}
           {!fotos.length && <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Pode mandar várias notas de uma vez. Uma folha por foto, inteira e com luz.</span>}
           {fotos.length > 0 && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))", gap: 12 }}>
               {fotos.map((f) => (
-                <div key={f.id} style={{ display: "flex", flexDirection: "column", gap: 8, padding: 10, border: `1px solid ${f.erro ? "var(--crit)" : "var(--line)"}`, borderRadius: 12, fontSize: 12.5, minWidth: 0 }}>
+                <div key={f.id} style={{ display: "flex", flexDirection: "column", gap: 8, padding: 10, border: "1px solid var(--crit)", borderRadius: 12, fontSize: 12.5, minWidth: 0 }}>
                   <a href={f.url} target="_blank" rel="noreferrer" title="Abrir a foto" style={{ display: "grid", placeItems: "center", height: 150, borderRadius: 8, overflow: "hidden", background: "var(--bg-2)", color: "var(--fg-2)", fontWeight: 600 }}>
                     {f.file.type === "application/pdf" ? "PDF" : <img src={f.url} alt={f.nome} style={{ width: "100%", height: 150, objectFit: "cover" }} />}
                   </a>
-                  <span role={f.erro ? "alert" : "status"} style={{ flex: 1, color: f.erro ? "var(--crit)" : "var(--fg-2)" }}>{f.erro || "Processando…"}</span>
-                  {f.erro && <>
-                    {f.tentar ? <CkBusyButton variant="primary" size="sm" busyLabel="Processando…" onClick={() => repete(f)}>Tentar de novo</CkBusyButton> : (
-                      <label className="btn" data-variant="primary" data-size="sm" style={{ justifyContent: "center", position: "relative", cursor: "pointer" }}>
-                        Reenviar foto
-                        <input type="file" accept={RECEB_TIPOS} aria-label={`Reenviar ${f.nome}`} onChange={(e) => e.target.files[0] && repete(f, e.target.files[0])} style={{ position: "absolute", inset: 0, width: "100%", opacity: 0, cursor: "pointer" }} />
-                      </label>
-                    )}
-                    <button type="button" className="btn" data-variant="ghost" data-size="sm" style={{ justifyContent: "center" }} onClick={() => tiraFoto(f)}>Dispensar</button>
-                  </>}
+                  <span role="alert" style={{ flex: 1, color: "var(--crit)" }}>{f.erro}</span>
+                  {!f.tentar && (
+                    <label className="btn" data-variant="primary" data-size="sm" style={{ justifyContent: "center", position: "relative", cursor: "pointer" }}>
+                      {mobile ? "Tirar outra" : "Reenviar foto"}
+                      <input type="file" accept={mobile ? "image/*" : RECEB_TIPOS} capture={mobile ? "environment" : undefined} aria-label={`Reenviar ${f.nome}`} onChange={(e) => e.target.files[0] && troca(f, e.target.files[0])} style={{ position: "absolute", inset: 0, width: "100%", opacity: 0, cursor: "pointer" }} />
+                    </label>
+                  )}
+                  <button type="button" className="btn" data-variant="ghost" data-size="sm" style={{ justifyContent: "center" }} onClick={() => tiraFoto(f)}>Dispensar</button>
                 </div>
               ))}
             </div>
@@ -330,7 +440,7 @@ function StockReceiptModal({ items, categorias = [], tid, mobile, onClose, onDon
             </section>
           );
         })}
-        {!confirmando && enviar("Adicionar outra foto")}
+        {!confirmando && enviar(mobile ? "Tirar mais fotos" : "Adicionar outra foto")}
       </div>
     </Modal>
   );

@@ -84,6 +84,8 @@ test("peso à caneta: separado do impresso, com ponto decimal e rasura", () => {
   assert.equal(le(4.94, 0).c, 0); // rasurado
   assert.equal(le(20, null).c, null);
   assert.equal(le(20, undefined).c, null);
+  // Como a IA copia do papel.
+  for (const [q, texto, vale] of [[4.07, "4.100", 4.1], [3.54, "3.55", 3.55], [1.37, "1,400", 1.4], [5.2, "5 250", 5.25], [1.5, "1.50", null], [20, "OK", null], [20, "0K", null], [20, "10K", null], [8, "ox", null], [4.94, "?", 0], [4.94, "3.2 3.265", 0], [0.5, "400g", 0.4], [3.07, "3.10 kg", 3.1], [6, "", null], [5.09, "5.10", 5.1]]) assert.equal(le(q, texto).c, vale, texto);
   assert.equal(canetaLonge(le(4.07, 4.1)), false);
   assert.equal(canetaLonge(le(5.2, 3.25)), true);
 });
