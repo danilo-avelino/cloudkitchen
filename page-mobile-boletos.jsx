@@ -140,8 +140,9 @@ function MobileBoletos({ user }) {
       </MobileScroll>
 
       <MobileBottomBar>
-        <button className="btn" onClick={() => setLoteOpen(true)} style={{ width: "100%", height: 44, justifyContent: "center", marginBottom: 8 }}>Enviar em lote</button>
-        <MPrimaryButton onClick={() => setUploadOpen(true)}><I.Camera size={18} /> Enviar boleto</MPrimaryButton>
+        <MPrimaryButton onClick={() => setLoteOpen(true)}><I.Camera size={18} style={{ color: "inherit", stroke: "currentColor" }} /> Foto do boleto</MPrimaryButton>
+        <div style={{ height: 8 }} />
+        <MPrimaryButton onClick={() => setUploadOpen(true)}><I.Plus size={18} style={{ color: "inherit", stroke: "currentColor" }} /> Upload de boleto</MPrimaryButton>
       </MobileBottomBar>
 
       {loteOpen && <window.BoletoLoteModal data={data} mobile onClose={() => setLoteOpen(false)} />}

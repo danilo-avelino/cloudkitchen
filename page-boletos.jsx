@@ -328,14 +328,14 @@ function BoletoUploadModal({ tid, onClose, onDone }) {
   };
 
   return (
-    <Modal title="Enviar boleto" subtitle="PDF ou foto do boleto. A leitura e o cadastro são automáticos." onClose={onClose} width={520}
+    <Modal title="Upload de boleto" subtitle="PDF ou imagem do boleto. A leitura e o cadastro são automáticos." onClose={onClose} width={520}
       footer={<>
         <button className="btn" onClick={onClose}>Cancelar</button>
         <CkBusyButton variant="primary" onClick={submit} disabled={!valid || tooBig} busyLabel="Enviando e lendo…">Enviar</CkBusyButton>
       </>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <FormRow label="Arquivo" hint={tooBig ? "Arquivo acima de 10 MB" : "PDF, JPG, PNG ou WEBP · no celular abre a câmera"}>
-          <input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" capture="environment"
+        <FormRow label="Arquivo" hint={tooBig ? "Arquivo acima de 10 MB" : "PDF, JPG, PNG ou WEBP"}>
+          <input type="file" accept="application/pdf,image/jpeg,image/png,image/webp"
             onChange={(e) => setFile(e.target.files?.[0] || null)}
             style={{ fontSize: 13, color: "var(--fg-1)" }} />
         </FormRow>
@@ -695,8 +695,8 @@ function Boletos({ user }) {
     <div style={{ paddingBottom: 32 }}>
       <CkPageHead eyebrow="Contas a pagar" title="Boletos" actions={<>
         {data.canFinance && <BolCopyTodayButton bills={toPay} />}
-        <button className="btn" onClick={() => setLoteOpen(true)}>Enviar em lote</button>
-        <button className="btn" data-variant="primary" onClick={() => setUploadOpen(true)}><I.Plus size={14} /> Enviar boleto</button>
+        <button className="btn" data-variant="primary" onClick={() => setLoteOpen(true)}><I.Camera size={14} style={{ color: "inherit", stroke: "currentColor" }} /> Foto do boleto</button>
+        <button className="btn" data-variant="primary" onClick={() => setUploadOpen(true)}><I.Plus size={14} style={{ color: "inherit", stroke: "currentColor" }} /> Upload de boleto</button>
       </>} />
 
       {data.canFinance && (

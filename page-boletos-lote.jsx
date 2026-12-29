@@ -304,7 +304,7 @@ function BoletoLoteModal({ data, mobile, onClose }) {
 
   if (!ia) {
     return (
-      <Modal title="Boletos em lote" subtitle="Fotografe os boletos e as notas fiscais. A IA junta cada nota aos boletos dela." onClose={fechar} width={640}
+      <Modal title="Foto do boleto" subtitle="Fotografe os boletos e as notas fiscais. A IA junta cada nota aos boletos dela." onClose={fechar} width={640}
         footer={<>
           <button className="btn" onClick={fechar}>Fechar</button>
           {seguir}
