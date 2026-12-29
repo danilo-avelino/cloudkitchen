@@ -333,6 +333,7 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
   const op = MOCK.opById(scope);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef(null);
+  const [agentOpen, setAgentOpen] = useState(false);
   const [tenantMenuOpen, setTenantMenuOpen] = useState(false);
   const tenantMenuRef = useRef(null);
   const tenants = Array.isArray(user?.tenants) ? user.tenants : [];
@@ -478,6 +479,16 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
                   {ROLE_LABEL[user.role] || user.role}
                 </div>
               </div>
+              {user.tenantId && (
+                <button className="sk-menuitem" onClick={() => { setUserMenuOpen(false); setAgentOpen(true); }} style={{
+                  display: "flex", alignItems: "center", gap: 8,
+                  width: "100%", padding: "9px 10px", marginTop: 4,
+                  background: "transparent", border: "none", borderRadius: 8,
+                  color: "var(--fg-1)", fontSize: 13, fontWeight: 500, cursor: "pointer", textAlign: "left",
+                }}>
+                  <I.Command size={13} />Meu agente de IA (Muse)
+                </button>
+              )}
               <button className="sk-menuitem" onClick={onLogout} style={{
                 display: "flex", alignItems: "center", gap: 8,
                 width: "100%", padding: "9px 10px", marginTop: 4,
@@ -490,6 +501,7 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
           )}
         </div>
       )}
+      {agentOpen && <window.AgentConnect user={user} onClose={() => setAgentOpen(false)} />}
     </header>
   );
 }

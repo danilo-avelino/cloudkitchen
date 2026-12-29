@@ -5,6 +5,28 @@
 > tests** (seção 3) e os **commits** do front (seção 4) — este último só com
 > pedido explícito.
 
+## ⏳ Aplicado e publicado em 2026-12-29, faltam testes com login — Agentes de IA: cada login conecta o próprio agente (Muse)
+
+| # | Arquivo | O que faz |
+|---|---------|-----------|
+| 0 | `supabase/migrations/20261229200000_agent_key_access_levels.sql` | `agent_api_keys.access jsonb` (`{ módulo: read / entries / write }`) para chaves avulsas. As existentes recebem `write` nos módulos delas (nada muda). |
+| 1 | `supabase/migrations/20261229210000_agent_personal_keys.sql` | `tenant_members.agent_access` (`read` padrão / `write`): o que o agente pessoal pode fazer; recria `list_tenant_members` com a coluna no fim. Chave pessoal (`user_id`), uma ativa por login e unidade. Remover a pessoa da unidade ou excluir o login apaga a chave (cascata). |
+| 2 | `supabase/functions/mcp/index.ts` | Chave pessoal roda como o próprio login: módulos e marcas relidos do banco a cada chamada, preso à unidade da chave. Instruções só dos módulos liberados. Consulta em transação `READ ONLY`. Ferramenta nova `registrar_entrada_estoque`. Deploy com **`verify_jwt = false`**. |
+| 3 | `supabase/functions/agent-keys/index.ts` | `connect` / `disconnect` (qualquer membro, só para si); `create` com `access`; `revoke` de chave pessoal não remove a pessoa. Deploy com `verify_jwt = true`. |
+| 4 | `supabase/functions/update-member/index.ts`, `supabase/functions/invite-member/index.ts` | Gravam `agent_access`. **Correção de segurança:** só owner/admin edita usuários (antes, gestor podia virar dono ou trocar a senha dele); só owner mexe em owner; senha de conta usada em outra unidade ou de superadmin não é trocada; convite não sobrescreve quem já é da unidade. Deploy com o mesmo `verify_jwt` que já têm. |
+| 5 | `agent-connect.jsx` (novo), `src/legacy.js`, `shell.jsx`, `mobile-shell.jsx`, `lib-supabase.jsx`, `page-settings.jsx`, `page-mobile-settings.jsx` | "Meu agente de IA (Muse)" no menu do usuário, com a mensagem pronta já com a chave; lista em Configurações > Agentes. |
+
+**Ordem obrigatória:** as duas migrations → `mcp`, `agent-keys`, `update-member` e `invite-member` → front. A função `mcp` nova sem as colunas `access`, `user_id` e `agent_access` recusa todas as chaves.
+
+**Verificações:**
+- [x] Local: `mcp` real contra Postgres descartável de esquema reduzido (46/46); `agent-keys` real contra Supabase simulado (9/9); `npm test` 110/110; build; telas com dados simulados.
+- [ ] Depois das migrations: `get_advisors`.
+- [ ] Chave que já existia continua funcionando.
+- [ ] Login de estoquista: gerar a mensagem, perguntar um saldo, tentar pedir faturamento (tem que negar).
+- [ ] Usuário em "Só leitura" não consegue lançar; mudar para "Total" em Configurações > Usuários libera.
+- [ ] Uma entrada pequena aparece no Histórico do estoque no nome da pessoa (corrigir depois com o inverso).
+- [ ] Conectar no app Muse de verdade (não testado).
+
 ## ⏳ Aplicado em 2026-12-17, falta commit do front e tag assinada — Cartão Fidelidade (só Terra Querida)
 
 | # | Arquivo | O que faz |

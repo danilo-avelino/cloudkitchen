@@ -549,6 +549,7 @@ function UsersTab() {
           role: ROLE_TO_DB[u.role],
           ops: u.ops && u.ops !== "todas" ? [u.ops] : [],
           modules: Array.isArray(u.modules) ? u.modules : null,
+          agentAccess: u.agentAccess,
         };
         // Só envia password quando o toggle "Trocar senha" está ligado no modal —
         // o UserModal só inclui u.password no payload nesse caso.
@@ -577,6 +578,7 @@ function UsersTab() {
           role: ROLE_TO_DB[u.role],
           ops: u.ops && u.ops !== "todas" ? [u.ops] : [],
           modules: Array.isArray(u.modules) ? u.modules : null,
+          agentAccess: u.agentAccess,
         });
         if (error) {
           window.showToast(`Erro ao criar usuário: ${error.message}`, { tone: "crit" });
@@ -629,13 +631,14 @@ function UsersTab() {
               <th>Usuário</th>
               <th>Função</th>
               <th>Operações</th>
+              <th>Agente de IA</th>
               <th>Último acesso</th>
               <th />
             </tr>
           </thead>
           <tbody>
             {users.length === 0 ? (
-              <tr><td colSpan={5} className="dim" style={{ textAlign: "center", padding: 24 }}>
+              <tr><td colSpan={6} className="dim" style={{ textAlign: "center", padding: 24 }}>
                 {source === "loading" ? "Carregando…" : (source === "offline" ? (loadError || "DB offline") : "Nenhum usuário")}
               </td></tr>
             ) : users.map((u) => (
@@ -653,6 +656,7 @@ function UsersTab() {
                 </td>
                 <td className="dim">{u.role}</td>
                 <td className="dim">{formatOps(u.ops)}</td>
+                <td className="dim">{AGENT_USER_LEVELS.find((l) => l.id === (u.agentAccess || "read"))?.label}</td>
                 <td className="dim mono" style={{ fontSize: 11 }}>{formatLast(u.joinedAt || u.last)}</td>
                 <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>
                   <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setEditing(u)}>Editar</button>
@@ -732,6 +736,7 @@ function UserModal({ initial, onClose, onSave }) {
   const [changePwd, setChangePwd] = useState(false);
   const [role, setRole]   = useState(initial?.role || "Operador cozinha");
   const [ops, setOps]     = useState(window.matchMemberOps(initial?.ops)[0]?.id || "todas");
+  const [agentAccess, setAgentAccess] = useState(initial?.agentAccess || "read");
   const [saving, setSaving] = useState(false);
   const [modules, setModules] = useState(
     initial?.modules || ROLE_MODULE_PRESETS[initial?.role || "Operador cozinha"] || ["dashboard"]
@@ -752,7 +757,7 @@ function UserModal({ initial, onClose, onSave }) {
     if (!valid || saving) return;
     setSaving(true);
     try {
-      const payload = { name: name.trim(), email: email.trim(), role, ops, modules };
+      const payload = { name: name.trim(), email: email.trim(), role, ops, modules, agentAccess };
       if (!initial) payload.password = password;
       else if (changePwd && pwdProvided) payload.password = password;
       await onSave(payload);
@@ -886,6 +891,14 @@ function UserModal({ initial, onClose, onSave }) {
           </select>
         </FormRow>
 
+        <div style={{ gridColumn: "1 / -1" }}>
+          <FormRow label="Agente de IA (Muse)" hint="Vale só nos módulos marcados abaixo. Só leitura: consulta. Total: também lança, altera e apaga.">
+            <select className="select" value={agentAccess} onChange={(e) => setAgentAccess(e.target.value)}>
+              {AGENT_USER_LEVELS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+            </select>
+          </FormRow>
+        </div>
+
         {/* Módulos de acesso · ocupa as duas colunas */}
         <div style={{ gridColumn: "1 / -1", marginTop: 4 }}>
           <div style={{
@@ -962,14 +975,7 @@ function UserModal({ initial, onClose, onSave }) {
 // ===== Agentes de IA · chaves de API para o servidor MCP =====
 // Cada chave vira um usuário-bot da unidade (role manager, módulos escolhidos);
 // o MCP (edge function `mcp`) executa as ferramentas sob a RLS desse bot.
-const AGENT_MODULES = [
-  { id: "stock",   label: "Estoque" },
-  { id: "revenue", label: "Faturamento" },
-  { id: "finance", label: "Financeiro" },
-  { id: "boletos", label: "Boletos" },
-];
-const agentModuleLabel = (id) => AGENT_MODULES.find((m) => m.id === id)?.label || id;
-const agentMcpUrl = () => `${window.SK_CONFIG?.supabaseUrl || ""}/functions/v1/mcp`;
+// Módulos, níveis de acesso e textos de conexão ficam em lib-supabase.jsx.
 const agentClaudeCmd = (key) =>
   `claude mcp add --transport http cloud-kitchen ${agentMcpUrl()} --header "Authorization: Bearer ${key}"`;
 const agentFmtDate = (iso) => iso ? new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "—";
@@ -1023,8 +1029,8 @@ function AgentsTab() {
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
         <p style={{ margin: 0, color: "var(--fg-2)", fontSize: 13, maxWidth: 640 }}>
-          Agentes de IA (Claude, Cursor e outros clientes MCP) operam a unidade por código, sem abrir o navegador.
-          Cada chave só acessa os módulos escolhidos, e todas as ações ficam registradas.
+          Agentes de IA (Muse, Claude e outros clientes MCP) consultam e operam a unidade sem abrir o navegador.
+          Cada pessoa conecta o próprio agente no menu do usuário, com o acesso do login dela. Aqui você vê e revoga todas as conexões e cria chaves avulsas, que não são de um login.
         </p>
         <button className="btn" data-variant="primary" data-size="sm" onClick={() => setCreating(true)}>
           <I.Plus size={13} />Nova chave
@@ -1042,7 +1048,7 @@ function AgentsTab() {
       <div className="card">
         <table className="table">
           <thead>
-            <tr><th>Agente</th><th>Chave</th><th>Módulos</th><th>Criada</th><th>Último uso</th><th>Status</th><th /></tr>
+            <tr><th>Agente</th><th>Chave</th><th>Acesso</th><th>Criada</th><th>Último uso</th><th>Status</th><th /></tr>
           </thead>
           <tbody>
             {keys.length === 0 ? (
@@ -1051,7 +1057,7 @@ function AgentsTab() {
               <tr key={k.id}>
                 <td style={{ color: "var(--fg-0)", fontWeight: 500 }}>{k.name}</td>
                 <td className="mono dim" style={{ fontSize: 11 }}>{k.key_prefix}…</td>
-                <td className="dim">{(k.modules || []).map(agentModuleLabel).join(", ")}</td>
+                <td className="dim">{agentAccessLabel(k)}</td>
                 <td className="dim mono" style={{ fontSize: 11 }}>{agentFmtDate(k.created_at)}</td>
                 <td className="dim mono" style={{ fontSize: 11 }}>{agentFmtDate(k.last_used_at)}</td>
                 <td>{k.revoked_at
@@ -1075,20 +1081,24 @@ function AgentsTab() {
 
 function AgentKeyModal({ tenantId, onClose, onCreated }) {
   const [name, setName] = useState("");
-  const [modules, setModules] = useState(AGENT_MODULES.map((m) => m.id));
+  const [access, setAccess] = useState({}); // { módulo: nível }; ausente = sem acesso
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [createdKey, setCreatedKey] = useState(null);
-  const valid = name.trim() && modules.length > 0;
+  const valid = name.trim() && Object.keys(access).length > 0;
 
-  const toggle = (id) => setModules((cur) => cur.includes(id) ? cur.filter((m) => m !== id) : [...cur, id]);
+  const setLevel = (id, level) => setAccess((cur) => {
+    const next = { ...cur };
+    if (level) next[id] = level; else delete next[id];
+    return next;
+  });
 
   const submit = async () => {
     if (savingRef.current || !valid) return;
     savingRef.current = true;
     setSaving(true);
     try {
-      const { data, error } = await dbCreateAgentKey(tenantId, { name: name.trim(), modules });
+      const { data, error } = await dbCreateAgentKey(tenantId, { name: name.trim(), access });
       if (error) { window.showToast?.(`Erro ao criar chave: ${error.message}`, { tone: "crit", ttl: 4500 }); return; }
       setCreatedKey(data.key);
       onCreated();
@@ -1109,6 +1119,15 @@ function AgentKeyModal({ tenantId, onClose, onCreated }) {
               <button className="btn" data-size="sm" onClick={() => agentCopy(createdKey, "Chave")}>Copiar</button>
             </div>
           </FormRow>
+          <FormRow label="Muse · mensagem para colar na conversa">
+            <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+              <textarea className="input" readOnly rows={6} value={agentMusePrompt()} style={{ flex: 1, fontSize: 11.5, resize: "none" }} />
+              <button className="btn" data-size="sm" onClick={() => agentCopy(agentMusePrompt(), "Texto")}>Copiar</button>
+            </div>
+            <p style={{ margin: "6px 0 0", fontSize: 12, color: "var(--fg-2)" }}>
+              A chave vai só no campo seguro que o Muse abrir. Não cole a chave na conversa.
+            </p>
+          </FormRow>
           <FormRow label="Claude Code · comando para conectar">
             <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
               <textarea className="input mono" readOnly rows={3} value={agentClaudeCmd(createdKey)} style={{ flex: 1, fontSize: 11, resize: "none" }} />
@@ -1124,7 +1143,7 @@ function AgentKeyModal({ tenantId, onClose, onCreated }) {
   }
 
   return (
-    <Modal title="Nova chave de agente" subtitle="O agente poderá ler e alterar os módulos marcados." onClose={saving ? undefined : onClose} width={480}
+    <Modal title="Nova chave de agente" subtitle="Chave avulsa, sem login. Escolha o que ela pode fazer em cada módulo." onClose={saving ? undefined : onClose} width={480}
       footer={<>
         <button className="btn" data-size="sm" onClick={onClose} disabled={saving}>Cancelar</button>
         <button className="btn" data-variant="primary" data-size="sm" disabled={!valid || saving} onClick={submit}>
@@ -1133,13 +1152,17 @@ function AgentKeyModal({ tenantId, onClose, onCreated }) {
       </>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <FormRow label="Nome do agente">
-          <input className="input" autoFocus placeholder="Ex.: Assistente financeiro" value={name} onChange={(e) => setName(e.target.value)} />
+          <input className="input" autoFocus placeholder="Ex.: Muse do estoquista" value={name} onChange={(e) => setName(e.target.value)} />
         </FormRow>
-        <FormRow label="Módulos liberados">
+        <FormRow label="Acesso por módulo">
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {AGENT_MODULES.map((m) => (
-              <label key={m.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--fg-1)", cursor: "pointer" }}>
-                <input type="checkbox" checked={modules.includes(m.id)} onChange={() => toggle(m.id)} />{m.label}
+              <label key={m.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 13, color: "var(--fg-1)" }}>
+                {m.label}
+                <select className="select" value={access[m.id] || ""} onChange={(e) => setLevel(m.id, e.target.value)} style={{ width: 220 }}>
+                  <option value="">Sem acesso</option>
+                  {m.levels.map((l) => <option key={l} value={l}>{AGENT_LEVEL_LABELS[l]}</option>)}
+                </select>
               </label>
             ))}
           </div>

@@ -46,6 +46,7 @@ const M_TITLE = {
 
 function MobileApp({ t, setTweak, scope, setScope, page, setPage, toasts, user, onLogout, onSwitchTenant }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
   const allowed = (typeof getAllowedModules === "function" ? getAllowedModules(user) : ["dashboard"])
     .filter((id) => id !== "saas"); // superadmin de plataforma não tem fluxo mobile
 
@@ -115,9 +116,11 @@ function MobileApp({ t, setTweak, scope, setScope, page, setPage, toasts, user, 
           onSwitchTenant={onSwitchTenant}
           onToggleTheme={() => setTheme(t?.theme === "dark" ? "light" : "dark")}
           onLogout={onLogout}
+          onOpenAgent={() => { setDrawerOpen(false); setAgentOpen(true); }}
           onClose={() => setDrawerOpen(false)}
         />
       )}
+      {agentOpen && <window.AgentConnect mobile user={user} onClose={() => setAgentOpen(false)} />}
 
       <Toasts toasts={toasts} />
     </div>
@@ -140,7 +143,7 @@ function BottomNavItem({ nav, active, onClick }) {
   );
 }
 
-function MobileDrawer({ allowed, page, user, theme, onNavigate, onSwitchTenant, onToggleTheme, onLogout, onClose }) {
+function MobileDrawer({ allowed, page, user, theme, onNavigate, onSwitchTenant, onToggleTheme, onLogout, onOpenAgent, onClose }) {
   const tenants = Array.isArray(user?.tenants) ? user.tenants : [];
   const items = allowed.map((id) => MNAV_BY_ID[id]).filter(Boolean);
   const initials = user?.name?.split(" ").map((n) => n[0]).slice(0, 2).join("") || "?";
@@ -226,8 +229,13 @@ function MobileDrawer({ allowed, page, user, theme, onNavigate, onSwitchTenant, 
           )}
         </div>
 
-        {/* Rodapé: tema + sair */}
+        {/* Rodapé: agente + tema + sair */}
         <div style={{ padding: "10px 10px calc(10px + env(safe-area-inset-bottom))", borderTop: "1px solid var(--line)" }}>
+          {user?.tenantId && (
+            <button onClick={onOpenAgent} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "12px 10px", borderRadius: 8, border: "none", background: "transparent", color: "var(--fg-1)", textAlign: "left" }}>
+              <I.Command size={17} /><span style={{ fontSize: 14 }}>Meu agente de IA (Muse)</span>
+            </button>
+          )}
           <button onClick={onToggleTheme} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "12px 10px", borderRadius: 8, border: "none", background: "transparent", color: "var(--fg-1)", textAlign: "left" }}>
             {theme === "dark" ? <I.Sun size={17} /> : <I.Moon size={17} />}
             <span style={{ fontSize: 14 }}>{theme === "dark" ? "Tema claro" : "Tema escuro"}</span>

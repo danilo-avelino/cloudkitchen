@@ -2287,6 +2287,7 @@ function mapMemberFromDb(row) {
     role: ROLE_LABELS[row.role] || row.role, dbRole: row.role,
     ops: row.ops || [],
     modules: Array.isArray(row.modules) ? row.modules : null,
+    agentAccess: row.agent_access || "read",
     joinedAt: row.joined_at,
   };
 }
@@ -2301,7 +2302,7 @@ async function dbListMembers(tenantId) {
   return { data: (data || []).map(mapMemberFromDb), source: "db", error: null };
 }
 
-async function dbInviteMember(tenantId, { email, password, role, ops, modules, name }) {
+async function dbInviteMember(tenantId, { email, password, role, ops, modules, name, agentAccess }) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   try {
     const { data: { session } } = await _client.auth.getSession();
@@ -2313,7 +2314,7 @@ async function dbInviteMember(tenantId, { email, password, role, ops, modules, n
         "Content-Type": "application/json",
         "Authorization": "Bearer " + session.access_token,
       },
-      body: JSON.stringify({ tenantId, email, password, role, ops, modules, name }),
+      body: JSON.stringify({ tenantId, email, password, role, ops, modules, name, agentAccess }),
     });
     const rawBody = await res.text();
     let json = null;
@@ -2332,14 +2333,53 @@ async function dbInviteMember(tenantId, { email, password, role, ops, modules, n
 // Agentes de IA · chaves de API (edge function `agent-keys`; MCP em `mcp`)
 // =====================================================================
 
+// Níveis de acesso por módulo (validados em `agent-keys`, aplicados em `mcp`).
+const AGENT_MODULES = [
+  { id: "stock",   label: "Estoque",     levels: ["read", "entries", "write"] },
+  { id: "revenue", label: "Faturamento", levels: ["read", "write"] },
+  { id: "finance", label: "Financeiro",  levels: ["read", "write"] },
+  { id: "boletos", label: "Boletos",     levels: ["read", "write"] },
+];
+const AGENT_LEVEL_LABELS = { read: "Só consulta", entries: "Consulta + entradas", write: "Acesso completo" };
+const agentAccessLabel = (k) => k.user_id ? "Igual ao login" : (k.modules || []).map((id) =>
+  `${AGENT_MODULES.find((m) => m.id === id)?.label || id} (${(AGENT_LEVEL_LABELS[k.access?.[id]] || AGENT_LEVEL_LABELS.read).toLowerCase()})`).join(", ");
+const agentMcpUrl = () => `${window.SK_CONFIG?.supabaseUrl || ""}/functions/v1/mcp`;
+// Pedido que a pessoa cola na conversa do Muse. A chave fica de fora: ela entra só no campo seguro de credenciais.
+const agentMusePrompt = () => `Crie um conector personalizado chamado "Cloud Kitchen" para um servidor MCP remoto.
+Endereço: ${agentMcpUrl()}
+Transporte: Streamable HTTP
+Autenticação: cabeçalho Authorization com o valor Bearer seguido da minha chave de API. Peça a chave pelo campo seguro de credenciais, nunca na conversa.
+Depois de conectar, liste as ferramentas, chame get_context para testar e salve o conector como uma habilidade para usar nas próximas conversas.
+Antes de qualquer lançamento, me mostre o item, a quantidade e a unidade e espere eu confirmar.`;
+
 async function dbListAgentKeys(tenantId) {
   if (!isDbOnline() || !_client) return { data: [], error: null };
   const { data, error } = await _client.from("agent_api_keys")
-    .select("id, name, key_prefix, modules, created_at, last_used_at, revoked_at")
+    .select("id, name, key_prefix, user_id, modules, access, created_at, last_used_at, revoked_at")
     .eq("tenant_id", tenantId)
     .order("created_at", { ascending: false });
   return { data: data || [], error };
 }
+
+// Nível do agente pessoal (tenant_members.agent_access), definido em Configurações > Usuários.
+const AGENT_USER_LEVELS = [{ id: "read", label: "Só leitura" }, { id: "write", label: "Total" }];
+
+// Chave pessoal ativa do login atual (data null = não conectado) e o nível liberado para ele.
+async function dbGetMyAgentKey(tenantId) {
+  if (!isDbOnline() || !_client) return { data: null, error: null };
+  const { data: { session } } = await _client.auth.getSession();
+  if (!session) return { data: null, error: null };
+  const [key, member] = await Promise.all([
+    _client.from("agent_api_keys").select("id, name, key_prefix, created_at, last_used_at")
+      .eq("tenant_id", tenantId).eq("user_id", session.user.id).is("revoked_at", null).maybeSingle(),
+    _client.from("tenant_members").select("agent_access")
+      .eq("tenant_id", tenantId).eq("user_id", session.user.id).maybeSingle(),
+  ]);
+  return { data: key.data, access: member.data?.agent_access || "read", error: key.error || member.error };
+}
+// Devolve { key, record }: a chave em texto só existe nesta resposta. A anterior é revogada.
+const dbConnectMyAgent = (tenantId) => _callAgentKeys({ action: "connect", tenantId });
+const dbDisconnectMyAgent = (tenantId) => _callAgentKeys({ action: "disconnect", tenantId });
 
 async function _callAgentKeys(body) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
@@ -2360,8 +2400,8 @@ async function _callAgentKeys(body) {
 }
 
 // Devolve { key, record } — a chave em texto só existe nesta resposta.
-async function dbCreateAgentKey(tenantId, { name, modules }) {
-  return _callAgentKeys({ action: "create", tenantId, name, modules });
+async function dbCreateAgentKey(tenantId, { name, access }) {
+  return _callAgentKeys({ action: "create", tenantId, name, access });
 }
 
 async function dbRevokeAgentKey(tenantId, keyId) {
@@ -5303,7 +5343,8 @@ Object.assign(window, {
   dbInsertTechSheetItem, dbUpdateTechSheetItem, dbDeleteTechSheetItem,
   dbListInventories, dbLastInventory, dbInsertInventory, dbUpdateInventory, dbDeleteInventory,
   dbListMembers, dbInviteMember, dbUpdateMember, dbUpdateMemberRole, dbUpdateMemberProfile, dbRemoveMember,
-  dbListAgentKeys, dbCreateAgentKey, dbRevokeAgentKey,
+  dbListAgentKeys, dbCreateAgentKey, dbRevokeAgentKey, dbGetMyAgentKey, dbConnectMyAgent, dbDisconnectMyAgent,
+  AGENT_MODULES, AGENT_LEVEL_LABELS, AGENT_USER_LEVELS, agentAccessLabel, agentMcpUrl, agentMusePrompt,
   dbAgilizoneListAccounts, dbAgilizoneSaveAccount, dbAgilizoneToggleAccount, dbAgilizoneDiscoverBrands, dbAgilizoneSaveBrandMap,
   dbAgilizoneListBrandMap, dbAgilizoneSync, dbAgilizoneIntegrationActive,
   dbFoodyListAccounts, dbFoodySaveAccount, dbFoodyToggleAccount, dbFoodyListPointMap, dbFoodyDiscoverPoints,

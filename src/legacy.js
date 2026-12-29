@@ -8,6 +8,7 @@ import "../mobile-ui.jsx";
 import "../lib-supabase.jsx";
 import "../stock-alerts.jsx";
 import "../tweaks-panel.jsx";
+import "../agent-connect.jsx";
 import "../shell.jsx";
 import "../mobile-shell.jsx";
 import "../page-login.jsx";

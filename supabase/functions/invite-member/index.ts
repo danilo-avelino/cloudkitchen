@@ -25,7 +25,7 @@ serve(async (req) => {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: corsHeaders });
     }
 
-    const { tenantId, email, password, role, ops, modules, name } = await req.json();
+    const { tenantId, email, password, role, ops, modules, name, agentAccess } = await req.json();
     if (!tenantId || !email || !role || !password) {
       return new Response(JSON.stringify({ error: "tenantId, email, password, role required" }), { status: 400, headers: corsHeaders });
     }
@@ -42,6 +42,9 @@ serve(async (req) => {
 
     if (!member || !["owner", "admin"].includes(member.role)) {
       return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: corsHeaders });
+    }
+    if (role === "owner" && member.role !== "owner") {
+      return new Response(JSON.stringify({ error: "Só o proprietário define outro proprietário" }), { status: 403, headers: corsHeaders });
     }
 
     const admin = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
@@ -73,6 +76,15 @@ serve(async (req) => {
         if (!existing) {
           return new Response(JSON.stringify({ error: createErr.message }), { status: 500, headers: corsHeaders });
         }
+        // Quem já é da unidade é alterado em Editar (update-member, que confere a hierarquia).
+        const { data: already, error: alreadyErr } = await admin.from("tenant_members")
+          .select("user_id").eq("tenant_id", tenantId).eq("user_id", existing.id).maybeSingle();
+        if (alreadyErr) {
+          return new Response(JSON.stringify({ error: alreadyErr.message }), { status: 500, headers: corsHeaders });
+        }
+        if (already) {
+          return new Response(JSON.stringify({ error: "Esta pessoa já está na unidade. Use Editar na lista de usuários." }), { status: 409, headers: corsHeaders });
+        }
         userId = existing.id;
         linkedExisting = true;
       } else {
@@ -90,6 +102,7 @@ serve(async (req) => {
       tenant_id: tenantId, user_id: userId, role, ops: ops || [],
     };
     if (Array.isArray(modules)) memberRow.modules = modules;
+    if (["read", "write"].includes(agentAccess)) memberRow.agent_access = agentAccess;
     let { error: upsertErr } = await admin.from("tenant_members").upsert(
       memberRow,
       { onConflict: "tenant_id,user_id" }

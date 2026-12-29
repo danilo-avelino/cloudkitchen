@@ -83,13 +83,13 @@ function MobileSettings() {
   const saveUser = async (u, initial) => {
     if (source !== "db" || !tenantId) { window.showToast?.("Conecte ao Supabase para gerenciar usuários", { tone: "warn" }); return false; }
     if (initial?.userId) {
-      const patch = { name: u.name, role: _stRoleToDb[u.role], ops: u.ops && u.ops !== "todas" ? [u.ops] : [], modules: Array.isArray(u.modules) ? u.modules : null };
+      const patch = { name: u.name, role: _stRoleToDb[u.role], ops: u.ops && u.ops !== "todas" ? [u.ops] : [], modules: Array.isArray(u.modules) ? u.modules : null, agentAccess: u.agentAccess };
       if (typeof u.password === "string" && u.password.length >= 6) patch.password = u.password;
       const { error } = await dbUpdateMember?.(tenantId, initial.userId, patch);
       if (error) { window.showToast?.(`Erro: ${error.message}`, { tone: "crit", ttl: 4500 }); return false; }
       await reloadUsers(); window.showToast?.(`${u.name} atualizado`, { tone: "ok" }); return true;
     }
-    const { data, error } = await dbInviteMember?.(tenantId, { email: u.email, password: u.password, name: u.name, role: _stRoleToDb[u.role], ops: u.ops && u.ops !== "todas" ? [u.ops] : [], modules: Array.isArray(u.modules) ? u.modules : null });
+    const { data, error } = await dbInviteMember?.(tenantId, { email: u.email, password: u.password, name: u.name, role: _stRoleToDb[u.role], ops: u.ops && u.ops !== "todas" ? [u.ops] : [], modules: Array.isArray(u.modules) ? u.modules : null, agentAccess: u.agentAccess });
     if (error) { window.showToast?.(`Erro: ${error.message}`, { tone: "crit", ttl: 4500 }); return false; }
     await reloadUsers();
     window.showToast?.(data?.linkedExisting ? `${u.name || u.email} vinculado (senha não alterada)` : `${u.name || u.email} criado`, { tone: data?.linkedExisting ? "warn" : "ok", ttl: 5000 });
@@ -149,7 +149,7 @@ function MobileSettings() {
         <>
           <MobileScroll style={{ padding: "12px 14px" }}>
             <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginBottom: 10 }}>
-              Chaves de API para agentes de IA (MCP) operarem a unidade por código. Todas as ações ficam registradas.
+              Cada pessoa conecta o próprio agente (Muse, Claude e outros) no menu, com o acesso do login dela. Aqui você vê e revoga todas as conexões e cria chaves avulsas. Tudo fica registrado.
             </div>
             {agentKeys.length === 0 ? (
               <div style={{ textAlign: "center", padding: "32px 12px", color: "var(--fg-3)", fontSize: 13 }}>Nenhuma chave criada.</div>
@@ -160,7 +160,7 @@ function MobileSettings() {
                     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{k.name}</div>
-                        <div style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>{k.key_prefix}… · {(k.modules || []).map(_stAgentLabel).join(", ")}</div>
+                        <div style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: "var(--fg-3)", marginTop: 2 }}>{k.key_prefix}… · {agentAccessLabel(k)}</div>
                       </div>
                       <span style={{ fontSize: 11, fontWeight: 600, color: k.revoked_at ? "var(--crit)" : "var(--ok)", flexShrink: 0 }}>{k.revoked_at ? "Revogada" : "Ativa"}</span>
                       <I.Chevron size={14} style={{ color: "var(--fg-3)", transform: "rotate(-90deg)", flexShrink: 0 }} />
@@ -331,6 +331,7 @@ function UserFormSheet({ initial, ops, onClose, onSave, onDelete }) {
   const [changePwd, setChangePwd] = useState(false);
   const [role, setRole] = useState(initial?.role && _stRoles.includes(initial.role) ? initial.role : "Operador cozinha");
   const [opSel, setOpSel] = useState(window.matchMemberOps(initial?.ops)[0]?.id || "todas");
+  const [agentAccess, setAgentAccess] = useState(initial?.agentAccess || "read");
   const [confirmDel, setConfirmDel] = useState(false);
   const [modules, setModules] = useState(initial?.modules || _ST_PRESETS[initial?.role] || _ST_PRESETS["Operador cozinha"]);
   const [saving, setSaving] = useState(false);
@@ -346,7 +347,7 @@ function UserFormSheet({ initial, ops, onClose, onSave, onDelete }) {
   const submit = async () => {
     if (saving || !valid) return; setSaving(true);
     try {
-      const payload = { name: name.trim(), email: email.trim(), role, ops: opSel, modules };
+      const payload = { name: name.trim(), email: email.trim(), role, ops: opSel, modules, agentAccess };
       if (!isEdit) payload.password = password; else if (changePwd && pwdProvided) payload.password = password;
       await onSave(payload);
     } finally { setSaving(false); }
@@ -390,6 +391,10 @@ function UserFormSheet({ initial, ops, onClose, onSave, onDelete }) {
         <div style={{ flex: 1 }}><MField label="Operação"><select value={opSel} onChange={(e) => setOpSel(e.target.value)} style={mInput}><option value="todas">Todas</option>{ops.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></MField></div>
       </div>
 
+      <MField label="Agente de IA (Muse)" hint="Vale só nos módulos marcados abaixo. Só leitura: consulta. Total: também lança, altera e apaga.">
+        <select value={agentAccess} onChange={(e) => setAgentAccess(e.target.value)} style={mInput}>{AGENT_USER_LEVELS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}</select>
+      </MField>
+
       <MSectionLabel>Módulos ({modules.length})</MSectionLabel>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
         {_ST_MODULES.filter((m) => m.id !== "loyalty" || window.loyaltyEnabled?.(window.getStoredSession?.()?.tenantId))
@@ -427,26 +432,28 @@ function UserFormSheet({ initial, ops, onClose, onSave, onDelete }) {
 const _stMini = { height: 44, padding: "0 12px", borderRadius: 8, flexShrink: 0, background: "var(--bg-2)", border: "1px solid var(--line)", color: "var(--fg-1)", fontSize: 13, fontWeight: 600 };
 
 // ===== Agentes de IA (chaves de API do MCP) =====
-const _ST_AGENT_MODULES = [{ id: "stock", label: "Estoque" }, { id: "revenue", label: "Faturamento" }, { id: "finance", label: "Financeiro" }, { id: "boletos", label: "Boletos" }];
-const _stAgentLabel = (id) => _ST_AGENT_MODULES.find((m) => m.id === id)?.label || id;
-const _stMcpUrl = () => `${window.SK_CONFIG?.supabaseUrl || ""}/functions/v1/mcp`;
+// Módulos, níveis de acesso e textos de conexão ficam em lib-supabase.jsx.
 const _stCopy = async (text, label) => { try { await navigator.clipboard.writeText(text); window.showToast?.(`${label} copiado`, { tone: "ok", ttl: 1800 }); } catch {} };
 const _stFmt = (iso) => iso ? new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "—";
 
 function AgentKeyCreateSheet({ tenantId, onClose, onCreated }) {
   const [name, setName] = useState("");
-  const [modules, setModules] = useState(_ST_AGENT_MODULES.map((m) => m.id));
+  const [access, setAccess] = useState({}); // { módulo: nível }; ausente = sem acesso
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [createdKey, setCreatedKey] = useState(null);
-  const valid = name.trim() && modules.length > 0;
-  const toggle = (id) => setModules((cur) => cur.includes(id) ? cur.filter((m) => m !== id) : [...cur, id]);
+  const valid = name.trim() && Object.keys(access).length > 0;
+  const setLevel = (id, level) => setAccess((cur) => {
+    const next = { ...cur };
+    if (level) next[id] = level; else delete next[id];
+    return next;
+  });
 
   const submit = async () => {
     if (savingRef.current || !valid) return;
     savingRef.current = true; setSaving(true);
     try {
-      const { data, error } = await dbCreateAgentKey(tenantId, { name: name.trim(), modules });
+      const { data, error } = await dbCreateAgentKey(tenantId, { name: name.trim(), access });
       if (error) { window.showToast?.(`Erro: ${error.message}`, { tone: "crit", ttl: 4500 }); return; }
       setCreatedKey(data.key); onCreated();
     } finally { savingRef.current = false; setSaving(false); }
@@ -462,10 +469,14 @@ function AgentKeyCreateSheet({ tenantId, onClose, onCreated }) {
             <button onClick={() => _stCopy(createdKey, "Chave")} style={_stMini}>Copiar</button>
           </div>
         </MField>
+        <MField label="Mensagem para colar no Muse" hint="A chave vai só no campo seguro que o Muse abrir. Não cole a chave na conversa.">
+          <textarea readOnly rows={7} value={agentMusePrompt()} style={{ ...mInput, height: "auto", padding: 10, fontSize: 12, resize: "none" }} />
+          <button onClick={() => _stCopy(agentMusePrompt(), "Texto")} style={{ ..._stMini, width: "100%", marginTop: 6 }}>Copiar mensagem</button>
+        </MField>
         <MField label="Endereço MCP" hint="Envie o cabeçalho Authorization: Bearer <chave>.">
           <div style={{ display: "flex", gap: 6 }}>
-            <input readOnly value={_stMcpUrl()} style={{ ...mInput, flex: 1, fontFamily: "var(--mono)", fontSize: 12 }} />
-            <button onClick={() => _stCopy(_stMcpUrl(), "Endereço")} style={_stMini}>Copiar</button>
+            <input readOnly value={agentMcpUrl()} style={{ ...mInput, flex: 1, fontFamily: "var(--mono)", fontSize: 12 }} />
+            <button onClick={() => _stCopy(agentMcpUrl(), "Endereço")} style={_stMini}>Copiar</button>
           </div>
         </MField>
       </FullSheet>
@@ -473,22 +484,17 @@ function AgentKeyCreateSheet({ tenantId, onClose, onCreated }) {
   }
 
   return (
-    <FullSheet title="Nova chave de agente" subtitle="O agente poderá ler e alterar os módulos marcados" onBack={saving ? undefined : onClose}
+    <FullSheet title="Nova chave de agente" subtitle="Chave avulsa, sem login. Escolha o acesso por módulo" onBack={saving ? undefined : onClose}
       footer={<MPrimaryButton onClick={submit} disabled={!valid} loading={saving}>Criar chave</MPrimaryButton>}>
-      <MField label="Nome do agente"><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Assistente financeiro" autoFocus style={mInput} /></MField>
-      <MSectionLabel>Módulos liberados</MSectionLabel>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
-        {_ST_AGENT_MODULES.map((m) => {
-          const on = modules.includes(m.id);
-          return (
-            <button key={m.id} onClick={() => toggle(m.id)} style={{
-              height: 34, padding: "0 12px", borderRadius: 999, fontSize: 12.5,
-              background: on ? "var(--accent-soft)" : "var(--bg-2)", color: on ? "var(--accent-bright)" : "var(--fg-2)",
-              border: `1px solid ${on ? "var(--accent-line)" : "var(--line)"}`, display: "inline-flex", alignItems: "center", gap: 6,
-            }}>{on && <I.Check size={12} />}{m.label}</button>
-          );
-        })}
-      </div>
+      <MField label="Nome do agente"><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Muse do estoquista" autoFocus style={mInput} /></MField>
+      {AGENT_MODULES.map((m) => (
+        <MField key={m.id} label={m.label}>
+          <select value={access[m.id] || ""} onChange={(e) => setLevel(m.id, e.target.value)} style={mInput}>
+            <option value="">Sem acesso</option>
+            {m.levels.map((l) => <option key={l} value={l}>{AGENT_LEVEL_LABELS[l]}</option>)}
+          </select>
+        </MField>
+      ))}
     </FullSheet>
   );
 }
@@ -513,7 +519,7 @@ function AgentKeyDetailSheet({ tenantId, agentKey, onClose, onRevoked }) {
   );
   return (
     <FullSheet title={agentKey.name} subtitle={`${agentKey.key_prefix}…`} onBack={busy ? undefined : onClose}>
-      {row("Módulos", (agentKey.modules || []).map(_stAgentLabel).join(", "))}
+      {row("Acesso", agentAccessLabel(agentKey))}
       {row("Criada", _stFmt(agentKey.created_at))}
       {row("Último uso", _stFmt(agentKey.last_used_at))}
       {row("Status", agentKey.revoked_at ? `Revogada em ${_stFmt(agentKey.revoked_at)}` : "Ativa")}
