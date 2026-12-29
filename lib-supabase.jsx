@@ -2624,13 +2624,10 @@ async function dbUpdateMemberRole(userId, tenantId, { role, ops, modules }) {
   return dbUpdateMember(tenantId, userId, { role, ops, modules });
 }
 
+// Só o dono, e nunca ele mesmo. Tira o acesso à unidade; login e histórico ficam.
 async function dbRemoveMember(userId, tenantId) {
   if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
-  const { error } = await _client
-    .from("tenant_members")
-    .delete()
-    .eq("user_id", userId)
-    .eq("tenant_id", tenantId);
+  const { error } = await _client.rpc("member_remove", { p_tenant: tenantId, p_user: userId });
   return { error };
 }
 

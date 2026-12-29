@@ -487,6 +487,8 @@ function UsersTab() {
   const [users, setUsers] = useState([]);
   const [editing, setEditing] = useState(null);
   const [tenantId, setTenantId] = useState(null);
+  const [ownerId, setOwnerId] = useState(null); // id de quem está usando, só se for dono: pode excluir os outros
+  const [removing, setRemoving] = useState(null);
   const [source, setSource] = useState("loading");
   const [loadError, setLoadError] = useState(null);
   const [tabLoading, setTabLoading] = useState(true);
@@ -502,6 +504,7 @@ function UsersTab() {
         if (cancelled) return;
         if (!tid) { setSource("offline"); return; }
         setTenantId(tid);
+        setOwnerId(ctx.member?.role === "owner" ? ctx.user.id : null);
         const res = await dbListMembers?.(tid);
         if (cancelled) return;
         if (res?.error) {
@@ -598,6 +601,15 @@ function UsersTab() {
     setEditing(null);
   };
 
+  const remove = async () => {
+    const { error } = await dbRemoveMember(removing.userId, tenantId);
+    if (error) { window.showToast(`Erro ao excluir: ${error.message}`, { tone: "crit", ttl: 4500 }); return; }
+    const res = await dbListMembers?.(tenantId);
+    if (res?.data) setUsers(res.data);
+    window.showToast(`${removing.name} não tem mais acesso a esta unidade`, { tone: "warn" });
+    setRemoving(null);
+  };
+
   if (tabLoading) return <PageLoading label="Carregando usuários…" variant="table" hint="" />;
 
   return (
@@ -642,13 +654,27 @@ function UsersTab() {
                 <td className="dim">{u.role}</td>
                 <td className="dim">{formatOps(u.ops)}</td>
                 <td className="dim mono" style={{ fontSize: 11 }}>{formatLast(u.joinedAt || u.last)}</td>
-                <td><button className="btn" data-variant="ghost" data-size="sm" onClick={() => setEditing(u)}>Editar</button></td>
+                <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>
+                  <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setEditing(u)}>Editar</button>
+                  {ownerId && u.userId !== ownerId && (
+                    <button className="btn" data-variant="ghost" data-size="sm" title="Excluir usuário" aria-label={`Excluir ${u.name}`} onClick={() => setRemoving(u)}><I.Trash size={13} /></button>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       {editing && <UserModal initial={editing.email ? editing : null} onClose={() => setEditing(null)} onSave={save} />}
+      {removing && (
+        <Modal title="Excluir usuário?" subtitle={`${removing.name} · ${removing.email}`} onClose={() => setRemoving(null)} width={440}
+          footer={<>
+            <button className="btn" onClick={() => setRemoving(null)}>Cancelar</button>
+            <CkBusyButton variant="danger" onClick={remove} busyLabel="Excluindo…">Excluir usuário</CkBusyButton>
+          </>}>
+          <p style={{ margin: 0, fontSize: 13.5, color: "var(--fg-1)" }}>A pessoa perde o acesso a esta unidade na hora. O que ela já registrou continua no sistema. Para voltar, é só convidar de novo com o mesmo e-mail.</p>
+        </Modal>
+      )}
     </div>
   );
 }

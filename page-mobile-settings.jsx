@@ -29,6 +29,7 @@ function MobileSettings() {
   const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
   const [tab, setTab] = useState("operations");
   const [tenantId, setTenantId] = useState(null);
+  const [ownerId, setOwnerId] = useState(null); // id de quem está usando, só se for dono: pode excluir os outros
   const [source, setSource] = useState("mock");
   const [pageLoading, setPageLoading] = useState(true);
   const [ops, setOps] = useState([]);
@@ -49,6 +50,7 @@ function MobileSettings() {
         const tid = ctx?.tenant?.id || null;
         setTenantId(tid);
         if (!tid) return;
+        setOwnerId(ctx.member?.role === "owner" ? ctx.user.id : null);
         setSource("db");
         const [opsRes, memRes, keysRes] = await Promise.all([dbListOperations(tid), dbListMembers?.(tid) || { data: [] }, dbListAgentKeys(tid)]);
         if (cancelled) return;
@@ -92,6 +94,13 @@ function MobileSettings() {
     await reloadUsers();
     window.showToast?.(data?.linkedExisting ? `${u.name || u.email} vinculado (senha não alterada)` : `${u.name || u.email} criado`, { tone: data?.linkedExisting ? "warn" : "ok", ttl: 5000 });
     return true;
+  };
+
+  const removeUser = async (u) => {
+    const { error } = await dbRemoveMember(u.userId, tenantId);
+    if (error) { window.showToast?.(`Erro ao excluir: ${error.message}`, { tone: "crit", ttl: 4500 }); return; }
+    await reloadUsers(); window.showToast?.(`${u.name} não tem mais acesso a esta unidade`, { tone: "warn" });
+    setEditUser(null);
   };
 
   if (pageLoading) return <PageLoading label="Carregando configurações…" variant="table" />;
@@ -206,6 +215,7 @@ function MobileSettings() {
           initial={editUser.initial || null} ops={ops}
           onClose={() => setEditUser(null)}
           onSave={async (u) => { const ok = await saveUser(u, editUser.initial || null); if (ok) setEditUser(null); return ok; }}
+          onDelete={ownerId && editUser.initial?.userId && editUser.initial.userId !== ownerId ? () => removeUser(editUser.initial) : null}
         />
       )}
       {agentSheet?.create && (
@@ -313,7 +323,7 @@ function OperationFormSheet({ initial, tenantId, dbOnline, onClose, onSave, onDe
 }
 
 // ===== Form: usuário (membro) =====
-function UserFormSheet({ initial, ops, onClose, onSave }) {
+function UserFormSheet({ initial, ops, onClose, onSave, onDelete }) {
   const isEdit = !!initial;
   const [name, setName] = useState(initial?.name || "");
   const [email, setEmail] = useState(initial?.email || "");
@@ -321,6 +331,7 @@ function UserFormSheet({ initial, ops, onClose, onSave }) {
   const [changePwd, setChangePwd] = useState(false);
   const [role, setRole] = useState(initial?.role && _stRoles.includes(initial.role) ? initial.role : "Operador cozinha");
   const [opSel, setOpSel] = useState(window.matchMemberOps(initial?.ops)[0]?.id || "todas");
+  const [confirmDel, setConfirmDel] = useState(false);
   const [modules, setModules] = useState(initial?.modules || _ST_PRESETS[initial?.role] || _ST_PRESETS["Operador cozinha"]);
   const [saving, setSaving] = useState(false);
 
@@ -393,6 +404,22 @@ function UserFormSheet({ initial, ops, onClose, onSave }) {
           );
         })}
       </div>
+
+      {onDelete && (
+        <div style={{ marginTop: 22 }}>
+          {!confirmDel ? (
+            <button onClick={() => setConfirmDel(true)} style={{ width: "100%", height: 48, borderRadius: 10, background: "transparent", border: "1px solid var(--crit-line)", color: "var(--crit)", fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}><I.Trash size={15} style={{ color: "var(--crit)" }} />Excluir usuário</button>
+          ) : (
+            <div style={{ padding: 12, borderRadius: 10, background: "var(--crit-soft)", border: "1px solid var(--crit-line)" }}>
+              <div style={{ fontSize: 13, color: "var(--fg-1)", marginBottom: 10 }}>Excluir <strong>{initial.name}</strong>? A pessoa perde o acesso a esta unidade na hora. O que ela já registrou continua no sistema. Para voltar, é só convidar de novo com o mesmo e-mail.</div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button className="btn" onClick={() => setConfirmDel(false)} style={{ flex: 1, height: 46, justifyContent: "center", fontSize: 14 }}>Cancelar</button>
+                <CkBusyButton variant="danger" onClick={onDelete} busyLabel="Excluindo…" style={{ flex: 1, height: 46, justifyContent: "center", fontSize: 14 }}>Excluir</CkBusyButton>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </FullSheet>
   );
 }
