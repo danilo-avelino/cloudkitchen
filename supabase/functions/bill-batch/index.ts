@@ -54,7 +54,7 @@ const FOTO_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["tipo", "codigo", "numero", "cnpj", "nome", "emissao", "valor", "vencimento", "parcelas"],
+        required: ["tipo", "codigo", "numero", "cnpj", "nome", "emissao", "valor", "vencimento", "parcelas", "chave_impressa"],
         properties: {
           tipo: { type: "string", enum: ["boleto", "nota", "pedido", "outro"], description: "boleto = boleto bancário ou conta de consumo com código de barras; nota = nota fiscal (DANFE, NFC-e, NFS-e); pedido = papel de compra com itens e valores que não é nota fiscal (pedido de venda, romaneio, orçamento, notinha), mesmo que só uma folha dele apareça; outro = recibo, canhoto, verso etc." },
           codigo: { type: ["string", "null"], description: "Só dígitos. Boleto: linha digitável (47, ou 48 na conta de consumo). Nota: chave de acesso (44)" },
@@ -64,6 +64,7 @@ const FOTO_SCHEMA = {
           emissao: { type: ["string", "null"], description: "YYYY-MM-DD. Nota ou pedido: data de emissão. Boleto: 'Data do documento'; null em conta de consumo" },
           valor: { type: ["number", "null"], description: "Boleto: valor do documento. Nota: valor total. Pedido: total final impresso (ex.: 'Total Pedido'), já com desconto; nunca some os itens; null se não aparece" },
           vencimento: { type: ["string", "null"], description: "YYYY-MM-DD, só no boleto" },
+          chave_impressa: { type: "boolean", description: "Só na nota: true se o papel tem chave de acesso (44 dígitos) impressa, mesmo borrada ou ilegível; false se não tem ou se a parte dela não aparece na foto" },
           parcelas: {
             type: "array", description: "Só na nota: quadro FATURA/DUPLICATAS, se houver",
             items: { type: "object", additionalProperties: false, required: ["vencimento", "valor"], properties: { vencimento: { type: ["string", "null"] }, valor: { type: ["number", "null"] } } },
@@ -222,10 +223,10 @@ async function read(asUser: any, path: string, mime: string, codigos: unknown[])
     return { ...lerFoto(codigos, docs, hojeSP()) as { leituras: Leitura[]; falhas: number; semTotal: number }, outros: docs.filter((d) => d.tipo === "outro").length };
   };
   let r = await ler("low");
-  // Segunda leitura só quando falta algo que faz diferença: o valor, o total ou a linha digitável do boleto.
-  const falta = (x: typeof r) => x.falhas + x.semTotal + x.leituras.filter((l) => l.semCodigo).length;
+  // Segunda leitura só quando falta algo que faz diferença: o valor, o total, a linha digitável do boleto ou a chave da nota.
+  const falta = (x: typeof r) => x.falhas + x.semTotal + x.leituras.filter((l) => l.semCodigo || l.chaveIlegivel).length;
   if (falta(r) || !r.leituras.length) {
-    const r2 = await ler("medium", " Uma leitura anterior ficou incompleta. Copie a linha digitável do boleto dígito por dígito, e procure o valor, o total, o número e o CNPJ.").catch(() => null);
+    const r2 = await ler("medium", " Uma leitura anterior ficou incompleta. Copie a linha digitável do boleto e a chave de acesso da nota dígito por dígito, e procure o valor, o total, o número e o CNPJ.").catch(() => null);
     if (r2 && (r2.leituras.length > r.leituras.length || (r2.leituras.length === r.leituras.length && falta(r2) < falta(r)))) r = r2;
   }
   console.log(`foto lida: ${r.leituras.map((l) => (l.pedido ? "pedido" : l.tipo) + (l.semChave || l.semCodigo ? " sem código" : "")).join(",") || "nada"} falhas ${r.falhas} semTotal ${r.semTotal} outros ${r.outros}`);

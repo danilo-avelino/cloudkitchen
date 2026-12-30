@@ -13,6 +13,8 @@
 // Excluir: o dono, qualquer boleto (RPC bill_delete); quem enviou, só antes do cadastro.
 // Compartilhado com page-mobile-boletos.jsx via window (useBoletosData, BoletoUploadModal…).
 
+import { PERIODOS, FILTRO_PADRAO, intervalo, filtrarBoletos } from "./lib-boletos-filtro.js";
+
 const _bolBRL = (v) => "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const _bolDate = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : "—");
 const _bolToday = () => new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10); // São Paulo
@@ -147,6 +149,48 @@ function useBoletosData(user) {
   }, [bills]);
 
   return { dbStatus, tid, loading, bills, subs, canFinance, isOwner, reload, groups };
+}
+
+// ---------- Filtro da aba "A pagar" (desktop e celular) ----------
+// Abre sempre no padrão: em aberto que vence até a próxima sexta, com os atrasados.
+function useBolFiltro(data) {
+  const [filtro, setFiltro] = useState(FILTRO_PADRAO);
+  const rows = useMemo(() => filtrarBoletos(data.bills, filtro, _bolToday()), [data.bills, filtro]);
+  return { filtro, setFiltro, rows };
+}
+function BolFiltro({ filtro, setFiltro, rows, mobile }) {
+  const set = (patch) => setFiltro((f) => ({ ...f, ...patch }));
+  const { de, ate } = intervalo(filtro, _bolToday());
+  const mudou = Object.keys(FILTRO_PADRAO).some((k) => filtro[k] !== FILTRO_PADRAO[k]);
+  const invertido = filtro.periodo === "datas" && de && ate && de > ate;
+  const datas = de && ate ? (de === ate ? _bolDate(de) : `${_bolDate(de)} a ${_bolDate(ate)}`) : ate ? `até ${_bolDate(ate)}` : de ? `a partir de ${_bolDate(de)}` : null;
+  const campo = { height: mobile ? 44 : 34, borderRadius: mobile ? 10 : 9, fontSize: mobile ? 15 : 13, ...(mobile ? { width: "100%", minWidth: 0 } : { width: "auto" }) };
+  const check = (k, label) => (
+    <label style={{ display: "inline-flex", alignItems: "center", gap: 7, minHeight: campo.height, fontSize: mobile ? 14 : 13, color: "var(--fg-1)", cursor: "pointer" }}>
+      <input type="checkbox" checked={filtro[k]} onChange={(e) => set({ [k]: e.target.checked })} style={{ width: 16, height: 16 }} />
+      {label}
+    </label>
+  );
+  return (
+    <div role="group" aria-label="Filtros" style={{ padding: mobile ? "10px 14px 0" : "12px 32px 0", display: "flex", flexWrap: "wrap", alignItems: "center", gap: mobile ? "8px 16px" : "8px 14px" }}>
+      <select className="select" aria-label="Período do vencimento" value={filtro.periodo} onChange={(e) => set({ periodo: e.target.value })} style={campo}>
+        {PERIODOS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+      </select>
+      {filtro.periodo === "datas" && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, ...(mobile ? { width: "100%" } : null) }}>
+          <input className="input" type="date" aria-label="Vencimento de" value={filtro.de} onChange={(e) => set({ de: e.target.value })} style={campo} />
+          <span style={{ fontSize: 13, color: "var(--fg-3)" }}>até</span>
+          <input className="input" type="date" aria-label="Vencimento até" value={filtro.ate} onChange={(e) => set({ ate: e.target.value })} style={campo} />
+        </div>
+      )}
+      {check("agendados", "Exibir agendados")}
+      {check("pagos", "Exibir pagos")}
+      {mudou && <CkBusyButton size="sm" style={mobile ? { height: 44 } : undefined} onClick={() => setFiltro(FILTRO_PADRAO)}>Voltar ao padrão</CkBusyButton>}
+      <span className="tnum" role="status" style={{ fontSize: 12.5, color: invertido ? "var(--crit)" : "var(--fg-3)", ...(mobile ? { width: "100%" } : { marginLeft: "auto" }) }}>
+        {invertido ? "A data inicial é depois da final." : `${datas ? `Vencimento ${datas}` : "Todas as datas"} · ${rows.length} boleto(s) · ${_bolBRL(rows.reduce((s, b) => s + (Number(b.amount) || 0), 0))}`}
+      </span>
+    </div>
+  );
 }
 
 // ---------- Ações compartilhadas ----------
@@ -772,13 +816,14 @@ function Boletos({ user }) {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [loteOpen, setLoteOpen] = useState(false);
   const [reviewBill, setReviewBill] = useState(null);
-  const [payBill, setPayBill] = useState(null); // { bill, status }
+  const [payBill, setPayBill] = useState(null);
   const [stoneBill, setStoneBill] = useState(null);
   const [delBill, setDelBill] = useState(null);
   const [aprovar, setAprovar] = useState(null);
   const [compBill, setCompBill] = useState(null); // comprovante
   const [detBill, setDetBill] = useState(null); // mais detalhes
   const [q, setQ] = useState("");
+  const filtro = useBolFiltro(data);
 
   if (data.loading) return <PageLoading label="Carregando boletos…" />;
   if (!data.dbStatus.isOnline || !data.tid) {
@@ -804,10 +849,13 @@ function Boletos({ user }) {
   const subLine = (b) => [b.description || b.subcategory?.name, b.invoice_number && `NF ${b.invoice_number}`].filter(Boolean).join(" · ");
   // Uma linha só, com reticências; o nome inteiro aparece ao passar o mouse e em Detalhes.
   const nome = (txt) => <span title={txt} style={{ display: "block", fontWeight: 500, color: "var(--fg-0)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{txt || "—"}</span>;
+  // Qual nota e qual parcela (o lote grava "… 1/2" no fim da descrição).
+  const parcela = (b) => { const m = b.description?.match(/^Boleto .* (\d+\/\d+)$/); return m && `parcela ${m[1]}`; };
+  const nf = (b) => [b.invoice_number && `NF ${b.invoice_number}`, parcela(b)].filter(Boolean).join(" · ");
   const acoes = (...botoes) => <span onClick={(e) => e.stopPropagation()} style={{ display: "flex", flexWrap: "wrap", gap: 5, justifyContent: "flex-end" }}>{botoes}</span>;
-  const verBoleto = (b) => b.file_path && <CkBusyButton key="ver" size="sm" onClick={() => bolOpenFile(b)} busyLabel="Abrindo…">Ver boleto</CkBusyButton>;
-  const detalhes = (b) => <button key="det" className="btn" data-variant="ghost" data-size="sm" onClick={() => setDetBill(b)}>Detalhes</button>;
+  const detalhes = (b) => <button key="det" className="btn" data-size="sm" onClick={() => setDetBill(b)}>Detalhes</button>;
   const emptyMsg = (msg) => (q ? `Nada encontrado para “${q}”.` : msg);
+  const payRows = F(filtro.rows);
 
   return (
     <div style={{ paddingBottom: 32 }}>
@@ -831,30 +879,32 @@ function Boletos({ user }) {
         <CkSearch value={q} onChange={setQ} width={420} placeholder="Buscar por fornecedor, NF, valor, CNPJ, linha digitável, data…" />
       </div>
 
+      {cur === "pay" && <BolFiltro {...filtro} rows={payRows} />}
       {cur === "pay" && <StoneBar data={data} stone={stone} style={{ margin: "16px 32px 0" }} />}
       {cur === "pay" && (
         <CkTableCard title="A pagar" sub={stone.ready ? "Agende pela Stone ou marque o que foi feito no banco. A aprovação final do pagamento é sempre do dono, no app do banco." : "Agende no app do banco e marque aqui. A aprovação final do pagamento é sempre do dono, no banco."}
-          dense cols={`76px 76px minmax(110px, 1fr) 92px 112px minmax(170px, ${stone.ready ? 510 : 392}px)`}
+          dense cols={`76px 76px minmax(110px, 1fr) 92px 112px minmax(170px, ${stone.ready ? 430 : 300}px)`}
           head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
-          empty={emptyMsg("Nenhum boleto a pagar.")}
-          rows={F(toPay).map((b) => ({
+          empty={q ? `Nada encontrado para “${q}” neste filtro.` : "Nenhum boleto neste filtro."}
+          rows={payRows.map((b) => ({
             key: b.id,
             cells: [
               <span className="tnum" style={{ fontWeight: 500 }}>{_bolDate(b.due_date)}</span>,
               <span className="tnum" style={{ color: "var(--fg-2)" }}>{_bolDate(b.competence_date)}</span>,
-              nome(b.supplier?.name || b.beneficiary_name),
+              <CkCell2 tnum main={nome(b.supplier?.name || b.beneficiary_name)} sub={nf(b)} />,
               <span className="tnum" style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{_bolBRL(b.amount)}</span>,
-              <CkCell2 tnum main={<BolStatusPill bill={b} />} sub={b.status === "scheduled" && b.scheduled_for ? `p/ ${_bolDate(b.scheduled_for)}` : null} />,
-              acoes(
-                verBoleto(b),
+              <CkCell2 tnum main={<BolStatusPill bill={b} />} sub={b.status === "scheduled" && b.scheduled_for ? `p/ ${_bolDate(b.scheduled_for)}` : b.status === "paid" && b.paid_at ? `em ${new Date(b.paid_at).toLocaleDateString("pt-BR")}` : null} />,
+              b.status === "paid" ? acoes(
+                <button key="com" className="btn" data-size="sm" onClick={() => setCompBill(b)}>{b.receipt_file_path ? "Comprovante ✓" : "Anexar comprovante"}</button>,
+                detalhes(b),
+              ) : acoes(
                 <CkBusyButton key="cop" size="sm" onClick={() => bolCopyLine(b)} disabled={!b.digitable_line} busyLabel="…" title="Copiar linha digitável">Copiar</CkBusyButton>,
                 b.status === "ready" && stone.ready && <button key="sto" className="btn" data-size="sm" onClick={() => setStoneBill(b)}>Agendar na Stone</button>,
-                b.status === "ready"
-                  ? <button key="age" className="btn" data-size="sm" onClick={() => setPayBill({ bill: b, status: "scheduled" })}>Agendado</button>
-                  : (b.payment_provider === "stone" && b.payment_external_id
+                b.status === "scheduled"
+                  && (b.payment_provider === "stone" && b.payment_external_id
                     ? <CkBusyButton key="age" size="sm" onClick={() => bolStoneCancel(data, b)} busyLabel="Cancelando…">Cancelar na Stone</CkBusyButton>
                     : <CkBusyButton key="age" size="sm" onClick={() => bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar")} busyLabel="…">Desagendar</CkBusyButton>),
-                <button key="pag" className="btn" data-size="sm" data-variant="primary" onClick={() => setPayBill({ bill: b, status: "paid" })}>Pago</button>,
+                <button key="pag" className="btn" data-size="sm" data-variant="primary" onClick={() => setPayBill(b)}>Pago</button>,
                 detalhes(b),
               ),
             ],
@@ -905,7 +955,7 @@ function Boletos({ user }) {
       )}
 
       {cur === "history" && (
-        <CkTableCard title="Histórico" dense cols="76px 76px minmax(110px, 1fr) 92px 112px minmax(170px, 310px)"
+        <CkTableCard title="Histórico" dense cols="76px 76px minmax(110px, 1fr) 92px 112px minmax(170px, 230px)"
           head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
           empty={emptyMsg("Nada por aqui ainda.")}
           rows={F(history).map((b) => ({
@@ -913,11 +963,10 @@ function Boletos({ user }) {
             cells: [
               <span className="tnum">{_bolDate(b.due_date)}</span>,
               <span className="tnum" style={{ color: "var(--fg-2)" }}>{_bolDate(b.competence_date)}</span>,
-              nome(b.supplier?.name || b.beneficiary_name),
+              <CkCell2 tnum main={nome(b.supplier?.name || b.beneficiary_name)} sub={nf(b)} />,
               <span className="tnum" style={{ whiteSpace: "nowrap" }}>{b.amount != null ? _bolBRL(b.amount) : "—"}</span>,
               <CkCell2 tnum main={<BolStatusPill bill={b} />} sub={b.status === "paid" && b.paid_at ? `em ${new Date(b.paid_at).toLocaleDateString("pt-BR")}` : null} />,
               acoes(
-                verBoleto(b),
                 b.status === "paid" && <button key="com" className="btn" data-size="sm" onClick={() => setCompBill(b)}>{b.receipt_file_path ? "Comprovante ✓" : "Anexar comprovante"}</button>,
                 detalhes(b),
               ),
@@ -952,7 +1001,7 @@ function Boletos({ user }) {
       {loteOpen && <window.BoletoLoteModal data={data} onClose={() => setLoteOpen(false)} />}
       {uploadOpen && <BoletoUploadModal tid={data.tid} onClose={() => setUploadOpen(false)} onDone={() => data.reload()} />}
       {reviewBill && <BoletoReviewModal data={data} bill={reviewBill} onClose={() => setReviewBill(null)} />}
-      {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}
+      {payBill && <BoletoPayModal data={data} bill={payBill} onClose={() => setPayBill(null)} />}
       {stoneBill && <StoneScheduleModal data={data} bill={stoneBill} onClose={() => setStoneBill(null)} />}
       {aprovar && <BoletoFornecedorModal data={data} grupo={aprovar} onClose={() => setAprovar(null)} />}
       {detBill && <BoletoDetalhesModal bill={detBill} onDelete={data.isOwner ? setDelBill : null} onClose={() => setDetBill(null)} />}
@@ -962,15 +1011,18 @@ function Boletos({ user }) {
   );
 }
 
-// ---------- Modal: marcar agendado / pago ----------
-function BoletoPayModal({ data, bill, status, onClose }) {
-  const [date, setDate] = useState(status === "paid" ? _bolToday() : (bill.due_date || _bolToday()));
+// ---------- Modal: marcar pago / agendado ----------
+// Abre em "Pago hoje"; quem só agendou no banco troca a opção. Já agendado: só resta marcar pago.
+function BoletoPayModal({ data, bill, onClose }) {
+  const [status, setStatus] = useState("paid");
+  const [date, setDate] = useState(_bolToday());
+  const escolher = (s) => { setStatus(s); setDate(s === "paid" ? _bolToday() : (bill.due_date || _bolToday())); };
   const isPaid = status === "paid";
   const [file, setFile] = useState(null);
-  const fileErro = file && bolComprovanteErro(file);
+  const fileErro = isPaid && file && bolComprovanteErro(file);
   const go = async () => {
     if (!await bolSetStatus(data, bill, status, { date }, isPaid ? "Boleto marcado como pago" : "Boleto marcado como agendado")) return;
-    if (file) {
+    if (isPaid && file) {
       const { error } = await dbBillReceiptAttach(bill, file);
       if (error) window.showToast?.(`Boleto pago, mas o comprovante não subiu (${error.message}). Anexe pelo Histórico.`, { tone: "crit", ttl: 8000 });
       else await data.reload();
@@ -978,12 +1030,20 @@ function BoletoPayModal({ data, bill, status, onClose }) {
     onClose();
   };
   return (
-    <Modal title={isPaid ? "Marcar como pago" : "Marcar como agendado"} subtitle={`${bill.supplier?.name || bill.beneficiary_name || "Boleto"} · ${_bolBRL(bill.amount)}`} onClose={onClose} width={420}
+    <Modal title={bill.status === "scheduled" ? "Marcar como pago" : "Pago ou agendado?"} subtitle={`${bill.supplier?.name || bill.beneficiary_name || "Boleto"} · ${_bolBRL(bill.amount)}`} onClose={onClose} width={420}
       footer={<>
         <button className="btn" onClick={onClose}>Cancelar</button>
         <CkBusyButton variant="primary" onClick={go} disabled={!date || !!fileErro} busyLabel="Salvando…">{isPaid ? "Marcar pago" : "Marcar agendado"}</CkBusyButton>
       </>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        {bill.status !== "scheduled" && (
+          <div role="group" aria-label="Situação do pagamento" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            {[["paid", "Pago hoje"], ["scheduled", "Agendado"]].map(([s, label]) => (
+              <button key={s} type="button" className="btn" data-variant={status === s ? "primary" : undefined} aria-pressed={status === s}
+                onClick={() => escolher(s)} style={{ justifyContent: "center", minHeight: 40 }}>{label}</button>
+            ))}
+          </div>
+        )}
         <FormRow label={isPaid ? "Data do pagamento" : "Data agendada no banco"}>
           <input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </FormRow>
@@ -1000,7 +1060,7 @@ function BoletoPayModal({ data, bill, status, onClose }) {
 }
 
 Object.assign(window, {
-  Boletos, useBoletosData, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BoletoComprovanteModal, BoletoDetalhesModal, BolComprovanteDaDespesa, BolStatusPill,
+  Boletos, useBoletosData, useBolFiltro, BolFiltro, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BoletoComprovanteModal, BoletoDetalhesModal, BolComprovanteDaDespesa, BolStatusPill,
   useStoneStatus, StoneBar, StoneScheduleModal, bolStoneCancel, BOL_STONE_STATUS,
   bolCopyLine, BolCopyTodayButton, bolOpenFile, bolArquivos, bolMatch, bolSetStatus, bolApproveSupplier, BoletoFornecedorModal, bolSubmitToast,
   _bolBRL, _bolDate, _bolDays, _bolCnpj, _bolLine, BOL_STATUS,

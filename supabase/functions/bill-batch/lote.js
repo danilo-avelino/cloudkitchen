@@ -206,9 +206,19 @@ export function refazer(item, hoje) {
   return l;
 }
 
+// Data de papel fora do normal: mais de 2 meses atrás (quase sempre o ano lido errado) ou no futuro.
+// A mesma trava existe no banco (bill_advance), que manda para Revisar.
+export function dataEstranha(data, hoje) {
+  if (!data) return null;
+  if (data > hoje) return "futura";
+  const [a, m, d] = hoje.split("-").map(Number), fim = new Date(Date.UTC(a, m - 2, 0)).getUTCDate(); // último dia de 2 meses atrás
+  return data < new Date(Date.UTC(a, m - 3, Math.min(d, fim))).toISOString().slice(0, 10) ? "antiga" : null;
+}
+
 // Uma foto: códigos de barras decodificados da imagem + documentos lidos pela IA → leituras.
 // O código decodificado vale mais que os dígitos lidos. Sem código que confira, valem os dados da foto.
 // falhas = boletos sem código e sem valor; semTotal = notas e pedidos sem o total.
+// chaveIlegivel = a nota tem chave de acesso impressa, mas a foto não deixou ler: a tela pede outra.
 export function lerFoto(codigos, docs, hoje) {
   const livres = (codigos || []).map((c) => lerCodigo(c, hoje)).filter((l) => !l.erro);
   const tira = (i) => livres.splice(i, 1)[0];
@@ -217,7 +227,7 @@ export function lerFoto(codigos, docs, hoje) {
   // Tenta cada tipo de chave, da mais segura para a que só pede o total.
   const nota = (d, chaves) => {
     const r = chaves.map((chave) => refazer({ chave, doc: d.cnpj, numero: d.numero, emissao: d.emissao, nome: d.nome, total: d.valor, parcelas: d.parcelas }, hoje)).find((x) => !x.erro);
-    if (r) out.push(r); else semTotal++;
+    if (r) out.push(chaves[0] === "nf:" && d.chave_impressa ? { ...r, chaveIlegivel: true } : r); else semTotal++;
   };
   // Primeiro os que casam pelo próprio código, para não tomarem o código de outro documento.
   const prontos = (docs || []).filter((d) => d.tipo === "boleto" || d.tipo === "nota").map((d) => {

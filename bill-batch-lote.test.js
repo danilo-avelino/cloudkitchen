@@ -1,7 +1,7 @@
 // Testes do lançamento de boletos em lote. Rodar: `node --test bill-batch-lote.test.js`
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lerCodigo, contaDe, agruparPorOrdem, validarGrupos, docValido, lerFoto, refazer, mesmaLeitura, juntarPorValor, notaDoGrupo, outroRecebedor, regrasDiretas, registroLote } from "./supabase/functions/bill-batch/lote.js";
+import { dataEstranha, lerCodigo, contaDe, agruparPorOrdem, validarGrupos, docValido, lerFoto, refazer, mesmaLeitura, juntarPorValor, notaDoGrupo, outroRecebedor, regrasDiretas, registroLote } from "./supabase/functions/bill-batch/lote.js";
 
 const HOJE = "2026-12-29";
 const EQUATORIAL = "00197000000000988850000003373383141061598617";
@@ -101,6 +101,20 @@ test("foto com dois boletos: não troca os códigos; código sem documento tamb�
   const r = lerFoto([TIM, EQUATORIAL], [BOL, { ...BOL, valor: 65.38, nome: "TIM", cnpj: null }], HOJE);
   assert.deepEqual(r.leituras.map((l) => [l.chave, l.nome]), [[EQUATORIAL, "Fornecedor"], [TIM, "TIM"]]);
   assert.deepEqual(lerFoto([TIM], [], HOJE).leituras.map((l) => l.chave), [TIM]);
+});
+
+test("nota com chave impressa que a foto não deixou ler é marcada; sem chave no papel, não", () => {
+  const marca = (d, codigos = []) => lerFoto(codigos, [d], HOJE).leituras[0].chaveIlegivel;
+  assert.equal(marca({ ...NF, codigo: "123", chave_impressa: true }), true);
+  assert.equal(marca({ ...NF, chave_impressa: false }), undefined);
+  assert.equal(marca({ ...NF, chave_impressa: true }, [nota(4521, { doc: CNPJ })]), undefined); // o código de barras resolveu
+  assert.equal(marca({ ...PED, chave_impressa: true }), undefined);
+});
+
+test("data estranha: mais de 2 meses atrás ou no futuro", () => {
+  const casos = [["2025-12-29", "2026-12-30", "antiga"], ["2026-10-29", "2026-12-30", "antiga"], ["2026-10-30", "2026-12-30", null], ["2026-12-30", "2026-12-30", null],
+    ["2026-12-31", "2026-12-30", "futura"], ["2027-02-28", "2027-04-30", null], ["2027-02-27", "2027-04-30", "antiga"], ["2026-11-30", "2027-01-31", null], ["2026-11-29", "2027-01-31", "antiga"], ["2026-12-10", "2027-02-10", null], [null, "2026-12-30", null]];
+  for (const [d, h, r] of casos) assert.equal(dataEstranha(d, h), r, `${d} em ${h}`);
 });
 
 test("mesma nota com e sem chave; recebedor diferente", () => {
