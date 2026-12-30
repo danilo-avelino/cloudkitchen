@@ -784,7 +784,7 @@ function CkSearch({ value, onChange, placeholder, width = 220 }) {
 // Card com cabeçalho + tabela em grid.
 // cols = grid-template-columns; head = [{ label, align? }];
 // rows = [{ key, cells: [node], onClick?, bg? }] (a ordem das células segue head).
-function CkTableCard({ title, sub, right, cols, head, rows, empty = "Nada encontrado.", footer, minWidth = 0, style, children }) {
+function CkTableCard({ title, sub, right, cols, head, rows, empty = "Nada encontrado.", footer, minWidth = 0, dense, style, children }) {
   const align = (i) => head[i]?.align || "left";
   return (
     <div style={{ padding: "16px 32px 0", ...style }}>
@@ -802,13 +802,13 @@ function CkTableCard({ title, sub, right, cols, head, rows, empty = "Nada encont
         {head && (
           <div style={{ overflowX: "auto" }}>
             <div style={{ minWidth }}>
-              <div style={{ display: "grid", gridTemplateColumns: cols, gap: 12, padding: "8px 16px", background: "var(--bg-2)", borderTop: "1px solid var(--line)", borderBottom: "1px solid var(--line)", fontSize: 12, color: "var(--fg-3)" }}>
+              <div style={{ display: "grid", gridTemplateColumns: cols, gap: dense ? 8 : 12, padding: dense ? "8px 12px" : "8px 16px", background: "var(--bg-2)", borderTop: "1px solid var(--line)", borderBottom: "1px solid var(--line)", fontSize: 12, color: "var(--fg-3)" }}>
                 {head.map((h, i) => <span key={i} style={{ textAlign: align(i) }}>{h.label}</span>)}
               </div>
               {rows.length === 0 && <div style={{ padding: "28px 16px", textAlign: "center", fontSize: 13, color: "var(--fg-3)" }}>{empty}</div>}
               {rows.map((r) => (
                 <div key={r.key} className={r.onClick ? "sk-row-hover" : undefined} onClick={r.onClick}
-                  style={{ display: "grid", gridTemplateColumns: cols, gap: 12, alignItems: "center", padding: "10px 16px", borderBottom: "1px solid var(--line-soft)", fontSize: 13, background: r.bg || "transparent", cursor: r.onClick ? "pointer" : undefined }}>
+                  style={{ display: "grid", gridTemplateColumns: cols, gap: dense ? 8 : 12, alignItems: "center", padding: dense ? "8px 12px" : "10px 16px", borderBottom: "1px solid var(--line-soft)", fontSize: dense ? 12.5 : 13, background: r.bg || "transparent", cursor: r.onClick ? "pointer" : undefined }}>
                   {r.cells.map((c, i) => <span key={i} style={{ minWidth: 0, textAlign: align(i) }}>{c}</span>)}
                 </div>
               ))}

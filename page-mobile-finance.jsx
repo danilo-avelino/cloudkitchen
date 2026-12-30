@@ -432,6 +432,7 @@ function FinanceEntryForm({ initial, categories, subcategories, period, onClose,
         <div style={{ flex: 1 }}><MField label="Competência" hint={comp && _fMonthOf(comp) !== period ? <_FinOutOfPeriod comp={comp} period={period} /> : "Mês contábil (DRE)"}><input type="date" value={comp} onChange={(e) => setComp(e.target.value)} style={mInput} /></MField></div>
         <div style={{ flex: 1 }}><MField label="Pagamento"><input type="date" value={paid} onChange={(e) => setPaid(e.target.value)} style={mInput} /></MField></div>
       </div>
+      {initial?.id && <window.BolComprovanteDaDespesa entryId={initial.id} />}
       {isEdit && onDelete && (
         <button onClick={onDelete} style={{ marginTop: 8, width: "100%", height: 48, borderRadius: 10, background: "transparent", border: "1px solid var(--crit-line)", color: "var(--crit)", fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
           <I.Trash size={15} />Excluir lançamento

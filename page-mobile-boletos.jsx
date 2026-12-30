@@ -14,6 +14,8 @@ function MobileBoletos({ user }) {
   const [stoneBill, setStoneBill] = useState(null);
   const [delBill, setDelBill] = useState(null);
   const [aprovar, setAprovar] = useState(null);
+  const [detBill, setDetBill] = useState(null); // mais detalhes
+  const [compBill, setCompBill] = useState(null); // comprovante
   const [q, setQ] = useState("");
 
   if (data.loading) return <PageLoading label="Carregando boletos…" variant="cards" />;
@@ -38,6 +40,8 @@ function MobileBoletos({ user }) {
   const join = (...xs) => xs.filter(Boolean).join(" · ");
   // Lixeira na linha, só para o dono; a confirmação abre no modal.
   const excluir = (b) => (data.isOwner ? [{ label: <span role="img" aria-label="Excluir boleto" style={{ display: "inline-flex" }}><I.Trash size={17} /></span>, onClick: () => setDelBill(b) }] : []);
+  const verBoleto = (b) => b.file_path && { label: "Ver boleto", busyLabel: "Abrindo…", onClick: () => window.bolOpenFile(b) };
+  const detalhes = (b) => ({ label: "Detalhes", onClick: () => setDetBill(b) }); // nota, linha digitável, excluir…
   const emptyMsg = (msg) => (q ? `Nada encontrado para “${q}”.` : msg);
 
   return (
@@ -67,8 +71,8 @@ function MobileBoletos({ user }) {
                     ? { label: "Cancelar na Stone", busyLabel: "Cancelando…", onClick: () => window.bolStoneCancel(data, b) }
                     : { label: "Desagendar", busyLabel: "…", onClick: () => window.bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar") }),
                 { label: "Pago", primary: true, onClick: () => setPayBill({ bill: b, status: "paid" }) },
-                ...window.bolArquivos(b),
-                ...excluir(b),
+                verBoleto(b),
+                detalhes(b),
               ].filter(Boolean),
             }))} />
           </>
@@ -114,8 +118,12 @@ function MobileBoletos({ user }) {
             key: b.id, title: name(b),
             sub: join(b.status === "paid" ? `Pago em ${b.paid_at ? new Date(b.paid_at).toLocaleDateString("pt-BR") : "—"}` : (b.status_reason || "Recusado"), meta(b)),
             value: b.amount != null ? _bolBRL(b.amount) : null, valueSub: <BolStatusPill bill={b} />,
-            onClick: b.file_path ? () => window.bolOpenFile(b) : undefined,
-            actions: [...window.bolArquivos(b), ...excluir(b)],
+            onClick: () => setDetBill(b),
+            actions: [
+              ...(b.file_path ? [verBoleto(b)] : []),
+              ...(b.status === "paid" ? [{ label: b.receipt_file_path ? "Comprovante ✓" : "Anexar comprovante", onClick: () => setCompBill(b) }] : []),
+              detalhes(b),
+            ],
           }))} />
         )}
 
@@ -151,6 +159,8 @@ function MobileBoletos({ user }) {
       {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}
       {stoneBill && <StoneScheduleModal data={data} bill={stoneBill} onClose={() => setStoneBill(null)} />}
       {aprovar && <window.BoletoFornecedorModal data={data} grupo={aprovar} onClose={() => setAprovar(null)} />}
+      {detBill && <window.BoletoDetalhesModal bill={detBill} onDelete={data.isOwner ? setDelBill : null} onClose={() => setDetBill(null)} />}
+      {compBill && <window.BoletoComprovanteModal data={data} bill={compBill} onClose={() => setCompBill(null)} />}
       {delBill && <BoletoDeleteModal data={data} bill={delBill} onClose={() => setDelBill(null)} />}
     </MobilePage>
   );

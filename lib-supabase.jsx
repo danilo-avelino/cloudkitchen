@@ -3533,6 +3533,26 @@ async function dbBillPhotosRemove(paths) {
   await _client.storage.from("bills").remove(paths);
 }
 
+// Comprovante de pagamento: guarda o arquivo e liga ao boleto (RLS: só Financeiro).
+// Trocar apaga o anterior. Devolve o novo caminho.
+async function dbBillReceiptAttach(bill, file) {
+  const up = await dbBillPhotoUpload(bill.tenant_id, file, file.type);
+  if (up.error) return up;
+  const { data, error } = await _client.from("bills").update({ receipt_file_path: up.data }).eq("id", bill.id).select("id");
+  if (error || !data.length) {
+    await dbBillPhotosRemove([up.data]);
+    return { data: null, error: error || new Error("Sem permissão para anexar neste boleto") };
+  }
+  if (bill.receipt_file_path) await dbBillPhotosRemove([bill.receipt_file_path]);
+  return { data: up.data, error: null };
+}
+// Boleto que deu origem a uma despesa do Financeiro (null se ela não veio de boleto).
+async function dbBillByFinanceEntry(entryId) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
+  const { data, error } = await _client.from("bills").select(_BILL_FIELDS).eq("finance_entry_id", entryId).limit(1);
+  return { data: data?.[0] || null, error };
+}
+
 // Lote (edge fn bill-batch): read (IA lê uma foto) | classify (IA junta notas e boletos) | save.
 // Recebimento por foto da nota (edge fn receipt-read + RPC stock_receipt_confirm).
 async function dbReceiptRead(payload) {
@@ -3613,6 +3633,7 @@ async function dbBillDelete(bill) {
     const { count, error: e2 } = await _client.from("bills").select("id", { count: "exact", head: true }).or(`file_path.eq."${path}",invoice_file_path.eq."${path}"`);
     if (!e2 && !count) await _client.storage.from("bills").remove([path]);
   }
+  if (!error && bill.receipt_file_path) await _client.storage.from("bills").remove([bill.receipt_file_path]);
   return { error };
 }
 
@@ -5358,7 +5379,7 @@ Object.assign(window, {
   dbInsertDreSubcategory, dbUpdateDreSubcategory, dbDeleteDreSubcategory,
   dbRevenueDaily, dbRevenueMonthly, dbStockSummary, topConsumedItems, dbListConsumptionMovements, dbListSharedSplits, dbListSalmonRequested,
   dbUploadEvidence, dbGetSignedUrl,
-  dbBillsList, dbBillExtract, dbBillSubmit, dbReceiptRead, dbReceiptAliases, dbReceiptConfirm, dbBillBatch, dbBillPhotoUpload, dbBillPhotosRemove, dbBillReview, dbBillSetStatus, dbSupplierApprovePayment, dbBillDelete, dbBillFileUrl, dbStonePayments,
+  dbBillsList, dbBillExtract, dbBillSubmit, dbReceiptRead, dbReceiptAliases, dbReceiptConfirm, dbBillBatch, dbBillPhotoUpload, dbBillPhotosRemove, dbBillReceiptAttach, dbBillByFinanceEntry, dbBillReview, dbBillSetStatus, dbSupplierApprovePayment, dbBillDelete, dbBillFileUrl, dbStonePayments,
   dbCrmListContacts, dbCrmInsertContact, dbCrmUpdateContact, dbCrmDeleteContact,
   dbCrmGetOrCreateDefaultPipeline, dbCrmListDeals, dbCrmInsertDeal, dbCrmUpdateDeal, dbCrmDeleteDeal,
   dbCrmWhatsappStatus,

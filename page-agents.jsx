@@ -5,7 +5,7 @@
 const _AG_TOPICS = {
   stock:   { label: "Estoque",     topic: "estoque: quanto tem de cada insumo, custo, mínimo, entradas e movimentações", ask: "quanto tem de salmão?" },
   revenue: { label: "Faturamento", topic: "faturamento: vendas por dia, marca e meio de pagamento", ask: "quanto vendemos ontem?" },
-  finance: { label: "Financeiro",  topic: "financeiro: despesas, receitas e contas a pagar", ask: "o que tenho para pagar hoje?" },
+  finance: { label: "Financeiro",  topic: "financeiro: despesas, receitas, contas a pagar, conciliação bancária e comprovantes", ask: "o que tenho para pagar hoje?" },
   boletos: { label: "Boletos",     topic: "boletos: enviar e acompanhar", ask: "quais boletos vencem esta semana?" },
 };
 const _agModules = (user) => Object.keys(_AG_TOPICS).filter((m) => window.getAllowedModules(user).includes(m));

@@ -1162,6 +1162,7 @@ function EntryDraft({ categories, subcategories, onClose, onSave, onDelete, peri
           <input className="input mono" type="date" value={paid} onChange={(e) => setPaid(e.target.value)} />
         </FormField>
       </div>
+      {initial?.id && <window.BolComprovanteDaDespesa entryId={initial.id} />}
     </ModalShell>
   );
 }

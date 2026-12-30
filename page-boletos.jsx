@@ -175,11 +175,12 @@ function BolCopyTodayButton({ bills, ...btn }) {
     </CkBusyButton>
   );
 }
-// Abre o papel guardado (boleto ou nota) num modal próprio, por cima de qualquer tela ou modal.
+// Abre o papel guardado (boleto, nota ou comprovante) num modal próprio, por cima de qualquer tela ou modal.
 function bolOpenFile(bill, campo = "file_path") {
   if (document.getElementById("bol-arquivo")) return; // duplo clique
   const el = document.createElement("div");
   el.id = "bol-arquivo";
+  el.style.cssText = "position:relative;z-index:400"; // acima do FullSheet do celular (300)
   document.body.append(el);
   const root = ReactDOM.createRoot(el);
   root.render(<BoletoArquivoModal bill={bill} campo={campo} onClose={() => { root.unmount(); el.remove(); }} />);
@@ -194,7 +195,8 @@ async function bolPng(blob) {
 function BoletoArquivoModal({ bill, campo, onClose }) {
   const [arq, setArq] = useState(null); // { blob, url }
   const [erro, setErro] = useState(false);
-  const nota = campo === "invoice_file_path", quem = bill.supplier?.name || bill.beneficiary_name || "";
+  const nota = campo === "invoice_file_path", comprovante = campo === "receipt_file_path";
+  const tipo = nota ? "Nota" : comprovante ? "Comprovante" : "Boleto", quem = bill.supplier?.name || bill.beneficiary_name || "";
   useEffect(() => {
     let saiu = false, url = null;
     (async () => {
@@ -223,19 +225,19 @@ function BoletoArquivoModal({ bill, campo, onClose }) {
     const ext = { "application/pdf": "pdf", "image/png": "png", "image/webp": "webp" }[arq.blob.type] || "jpg";
     const a = document.createElement("a");
     a.href = arq.url;
-    a.download = `${[nota ? "Nota" : "Boleto", nota && bill.invoice_number, quem, !nota && bill.due_date].filter(Boolean).join(" ").replace(/[\\/:*?"<>|]+/g, "-").slice(0, 100)}.${ext}`;
+    a.download = `${[tipo, nota && bill.invoice_number, quem, !nota && bill.due_date].filter(Boolean).join(" ").replace(/[\\/:*?"<>|]+/g, "-").slice(0, 100)}.${ext}`;
     document.body.append(a); a.click(); a.remove();
     await new Promise((ok) => setTimeout(ok, 800)); // segura o botão: um segundo clique baixaria de novo
   };
   return (
-    <Modal title={nota ? "Nota" : "Boleto"} subtitle={quem} onClose={onClose} width={760}
+    <Modal title={tipo} subtitle={quem} onClose={onClose} width={760}
       footer={<>
         {!pdf && <CkBusyButton onClick={copiar} disabled={!arq} busyLabel="Copiando…">Copiar</CkBusyButton>}
         <CkBusyButton variant="primary" onClick={salvar} disabled={!arq} busyLabel="Salvando…">Salvar</CkBusyButton>
       </>}>
       {erro ? <div role="alert" style={{ fontSize: 13.5, color: "var(--crit)" }}>Não foi possível abrir o arquivo. Ele pode ter sido apagado, ou a internet falhou.</div>
         : !arq ? <div role="status" style={{ padding: "48px 0", textAlign: "center", fontSize: 13.5, color: "var(--fg-2)" }}>Carregando…</div>
-        : !pdf ? <img src={arq.url} alt={nota ? "Foto da nota" : "Foto do boleto"} style={{ display: "block", maxWidth: "100%", margin: "0 auto", borderRadius: 8 }} />
+        : !pdf ? <img src={arq.url} alt={tipo} style={{ display: "block", maxWidth: "100%", margin: "0 auto", borderRadius: 8 }} />
         : window.innerWidth <= 480 ? <div style={{ fontSize: 13.5, color: "var(--fg-2)" }}>Este arquivo é um PDF. Toque em Salvar para abrir no celular.</div>
         : <iframe src={arq.url} title="PDF" style={{ display: "block", width: "100%", height: "65vh", border: 0 }} />}
     </Modal>
@@ -246,7 +248,6 @@ const bolArquivos = (b) => [
   b.file_path && { label: "Ver boleto", busyLabel: "Abrindo…", onClick: () => bolOpenFile(b) },
   b.invoice_file_path && { label: "Ver nota", busyLabel: "Abrindo…", onClick: () => bolOpenFile(b, "invoice_file_path") },
 ].filter(Boolean);
-const BolArquivosBotoes = ({ bill }) => bolArquivos(bill).map((x) => <CkBusyButton key={x.label} size="sm" onClick={x.onClick} busyLabel={x.busyLabel}>{x.label}</CkBusyButton>);
 function BolArquivos({ bill, children }) {
   const a = bolArquivos(bill);
   if (!a.length) return children;
@@ -256,6 +257,66 @@ function BolArquivos({ bill, children }) {
       <span onClick={(e) => e.stopPropagation()} style={{ display: "inline-flex", gap: 6, marginTop: 5 }}>
         {a.map((x) => <CkBusyButton key={x.label} size="sm" variant="ghost" onClick={x.onClick} busyLabel={x.busyLabel}>{x.label}</CkBusyButton>)}
       </span>
+    </div>
+  );
+}
+// ---------- Comprovante de pagamento ----------
+const BOL_COMPROVANTE_TIPOS = "application/pdf,image/jpeg,image/png,image/webp";
+const bolComprovanteErro = (f) => (!BOL_COMPROVANTE_TIPOS.split(",").includes(f.type) ? "Use PDF, JPG, PNG ou WEBP" : f.size > 10 * 1024 * 1024 ? "Arquivo acima de 10 MB" : null);
+// Ver, anexar ou trocar. O envio começa assim que o arquivo é escolhido.
+function BolComprovante({ bill: inicial, onChange }) {
+  const [bill, setBill] = useState(inicial);
+  const [enviando, setEnviando] = useState(false);
+  const trava = useRef(false), input = useRef(null);
+  const tem = !!bill.receipt_file_path;
+  const enviar = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // permite escolher o mesmo arquivo de novo
+    if (!file || trava.current) return;
+    const erro = bolComprovanteErro(file);
+    if (erro) { window.showToast?.(erro, { tone: "crit" }); return; }
+    trava.current = true; setEnviando(true);
+    try {
+      const { data: path, error } = await dbBillReceiptAttach(bill, file);
+      if (error) { window.showToast?.(`Erro ao enviar o comprovante: ${error.message}`, { tone: "crit", ttl: 5000 }); return; }
+      setBill({ ...bill, receipt_file_path: path });
+      window.showToast?.(tem ? "Comprovante trocado" : "Comprovante anexado", { tone: "ok" });
+      await onChange?.();
+    } finally { trava.current = false; setEnviando(false); }
+  };
+  return (
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+      {tem && <CkBusyButton onClick={() => bolOpenFile(bill, "receipt_file_path")} disabled={enviando} busyLabel="Abrindo…">Ver comprovante</CkBusyButton>}
+      <button type="button" className="btn" data-variant={tem ? undefined : "primary"} disabled={enviando} aria-busy={enviando} onClick={() => input.current?.click()}>
+        {enviando ? "Enviando…" : tem ? "Trocar comprovante" : "Anexar comprovante"}
+      </button>
+      <input ref={input} type="file" accept={BOL_COMPROVANTE_TIPOS} onChange={enviar} aria-label="Arquivo do comprovante" style={{ display: "none" }} />
+      <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>PDF ou imagem, até 10 MB</span>
+    </div>
+  );
+}
+function BoletoComprovanteModal({ data, bill, onClose }) {
+  return (
+    <Modal title="Comprovante de pagamento" subtitle={`${bill.supplier?.name || bill.beneficiary_name || "Boleto"} · ${_bolBRL(bill.amount)}`} onClose={onClose} width={480}
+      footer={<button className="btn" onClick={onClose}>Fechar</button>}>
+      <BolComprovante bill={bill} onChange={() => data.reload()} />
+    </Modal>
+  );
+}
+// Dentro do lançamento do Financeiro: só aparece se a despesa veio de um boleto.
+function BolComprovanteDaDespesa({ entryId }) {
+  const [bill, setBill] = useState(null);
+  useEffect(() => {
+    let saiu = false;
+    setBill(null);
+    dbBillByFinanceEntry(entryId).then((r) => { if (!saiu) setBill(r.data); });
+    return () => { saiu = true; };
+  }, [entryId]);
+  if (!bill) return null;
+  return (
+    <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line-soft)" }}>
+      <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--fg-1)", marginBottom: 8 }}>Comprovante de pagamento</div>
+      <BolComprovante key={bill.id} bill={bill} />
     </div>
   );
 }
@@ -621,6 +682,56 @@ function StoneScheduleModal({ data, bill, onClose }) {
   );
 }
 
+// ---------- Mais detalhes ----------
+// O que não cabe na lista: linha digitável, NF, CNPJ, categoria, nota e excluir.
+function BoletoDetalhesModal({ bill: b, onDelete, onClose }) {
+  const dt = (v) => (v ? new Date(v).toLocaleDateString("pt-BR") : null);
+  const campos = [
+    ["Valor", b.amount != null && _bolBRL(b.amount)],
+    ["Vencimento", b.due_date && _bolDate(b.due_date)],
+    ["Competência", b.competence_date && `${_bolDate(b.competence_date)} · ${b.issue_date ? "emissão da NF" : b.nfe_key ? "mês da NF" : "sem NF, vencimento"}`],
+    ["CNPJ/CPF", (b.beneficiary_cnpj || b.supplier?.cnpj) && _bolCnpj(b.beneficiary_cnpj || b.supplier.cnpj)],
+    ["Nota fiscal", b.invoice_number],
+    ["Categoria da DRE", b.subcategory?.name],
+    ["Descrição", b.description],
+    ["Agendado para", b.status === "scheduled" && b.scheduled_for && _bolDate(b.scheduled_for)],
+    ["Pago em", b.status === "paid" && dt(b.paid_at)],
+    ["Observação", b.status_reason || b.payment_error],
+    ["Enviado em", dt(b.created_at) && `${dt(b.created_at)}${b.uploaded_via === "agent" ? " · via agente" : ""}`],
+  ].filter(([, v]) => v);
+  const arquivos = [...bolArquivos(b), b.receipt_file_path && { label: "Ver comprovante", busyLabel: "Abrindo…", onClick: () => bolOpenFile(b, "receipt_file_path") }].filter(Boolean);
+  return (
+    <Modal title={b.supplier?.name || b.beneficiary_name || "Boleto"} subtitle={<BolStatusPill bill={b} />} onClose={onClose} width={560}
+      footer={<>
+        {onDelete && <button className="btn" data-variant="danger" onClick={() => { onClose(); onDelete(b); }} style={{ marginRight: "auto" }}>Excluir</button>}
+        <button className="btn" onClick={onClose}>Fechar</button>
+      </>}>
+      <div style={{ display: "grid", gap: 16 }}>
+        {b.digitable_line && (
+          <div>
+            <div style={{ fontSize: 12, color: "var(--fg-3)", marginBottom: 4 }}>Linha digitável</div>
+            <div className="tnum" style={{ fontSize: 13.5, overflowWrap: "anywhere", marginBottom: 8 }}>{_bolLine(b.digitable_line)}</div>
+            <CkBusyButton size="sm" onClick={() => bolCopyLine(b)} busyLabel="Copiando…">Copiar</CkBusyButton>
+          </div>
+        )}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12 }}>
+          {campos.map(([l, v]) => (
+            <div key={l} style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 12, color: "var(--fg-3)" }}>{l}</div>
+              <div className="tnum" style={{ fontSize: 13.5, color: "var(--fg-0)", overflowWrap: "anywhere" }}>{v}</div>
+            </div>
+          ))}
+        </div>
+        {arquivos.length > 0 && (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {arquivos.map((x) => <CkBusyButton key={x.label} size="sm" onClick={x.onClick} busyLabel={x.busyLabel}>{x.label}</CkBusyButton>)}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 // ---------- Excluir (só o dono) ----------
 function BolDeleteButton({ bill, onDelete }) {
   return (
@@ -665,6 +776,8 @@ function Boletos({ user }) {
   const [stoneBill, setStoneBill] = useState(null);
   const [delBill, setDelBill] = useState(null);
   const [aprovar, setAprovar] = useState(null);
+  const [compBill, setCompBill] = useState(null); // comprovante
+  const [detBill, setDetBill] = useState(null); // mais detalhes
   const [q, setQ] = useState("");
 
   if (data.loading) return <PageLoading label="Carregando boletos…" />;
@@ -689,7 +802,11 @@ function Boletos({ user }) {
   // Abas e KPIs contam tudo; as listas mostram só o que casa com a busca.
   const F = (arr) => arr.filter((b) => bolMatch(b, q));
   const subLine = (b) => [b.description || b.subcategory?.name, b.invoice_number && `NF ${b.invoice_number}`].filter(Boolean).join(" · ");
-  const compCell = (b) => <CkCell2 tnum main={_bolDate(b.competence_date)} sub={b.issue_date ? "emissão da NF" : b.nfe_key ? "mês da NF" : (b.competence_date ? "sem NF · vencimento" : null)} />;
+  // Uma linha só, com reticências; o nome inteiro aparece ao passar o mouse e em Detalhes.
+  const nome = (txt) => <span title={txt} style={{ display: "block", fontWeight: 500, color: "var(--fg-0)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{txt || "—"}</span>;
+  const acoes = (...botoes) => <span onClick={(e) => e.stopPropagation()} style={{ display: "flex", flexWrap: "wrap", gap: 5, justifyContent: "flex-end" }}>{botoes}</span>;
+  const verBoleto = (b) => b.file_path && <CkBusyButton key="ver" size="sm" onClick={() => bolOpenFile(b)} busyLabel="Abrindo…">Ver boleto</CkBusyButton>;
+  const detalhes = (b) => <button key="det" className="btn" data-variant="ghost" data-size="sm" onClick={() => setDetBill(b)}>Detalhes</button>;
   const emptyMsg = (msg) => (q ? `Nada encontrado para “${q}”.` : msg);
 
   return (
@@ -717,37 +834,36 @@ function Boletos({ user }) {
       {cur === "pay" && <StoneBar data={data} stone={stone} style={{ margin: "16px 32px 0" }} />}
       {cur === "pay" && (
         <CkTableCard title="A pagar" sub={stone.ready ? "Agende pela Stone ou marque o que foi feito no banco. A aprovação final do pagamento é sempre do dono, no app do banco." : "Agende no app do banco e marque aqui. A aprovação final do pagamento é sempre do dono, no banco."}
-          cols={`110px 120px minmax(200px, 1.4fr) minmax(240px, 1.5fr) 120px 150px ${(stone.ready ? 520 : 410) + (data.isOwner ? 40 : 0)}px`} minWidth={(stone.ready ? 1510 : 1380) + (data.isOwner ? 40 : 0)}
-          head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Linha digitável" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
+          dense cols={`76px 76px minmax(110px, 1fr) 92px 112px minmax(170px, ${stone.ready ? 510 : 392}px)`}
+          head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
           empty={emptyMsg("Nenhum boleto a pagar.")}
           rows={F(toPay).map((b) => ({
             key: b.id,
             cells: [
-              <CkCell2 tnum main={_bolDate(b.due_date)} sub={b.status === "scheduled" && b.scheduled_for ? `agendado p/ ${_bolDate(b.scheduled_for)}` : null} />,
-              compCell(b),
-              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={b.status === "ready" && b.payment_error ? `Stone: ${b.payment_error}` : subLine(b)} />,
-              <span className="tnum" style={{ fontSize: 12, color: "var(--fg-2)", wordBreak: "break-all" }}>{_bolLine(b.digitable_line)}</span>,
-              <span className="tnum" style={{ fontWeight: 600 }}>{_bolBRL(b.amount)}</span>,
-              <BolStatusPill bill={b} />,
-              <span style={{ display: "inline-flex", gap: 6, justifyContent: "flex-end" }}>
-                <BolArquivosBotoes bill={b} />
-                <CkBusyButton size="sm" onClick={() => bolCopyLine(b)} busyLabel="…" title="Copiar linha digitável">Copiar</CkBusyButton>
-                {b.status === "ready" && stone.ready && <button className="btn" data-size="sm" onClick={() => setStoneBill(b)}>Agendar na Stone</button>}
-                {b.status === "ready"
-                  ? <button className="btn" data-size="sm" onClick={() => setPayBill({ bill: b, status: "scheduled" })}>Agendado</button>
+              <span className="tnum" style={{ fontWeight: 500 }}>{_bolDate(b.due_date)}</span>,
+              <span className="tnum" style={{ color: "var(--fg-2)" }}>{_bolDate(b.competence_date)}</span>,
+              nome(b.supplier?.name || b.beneficiary_name),
+              <span className="tnum" style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{_bolBRL(b.amount)}</span>,
+              <CkCell2 tnum main={<BolStatusPill bill={b} />} sub={b.status === "scheduled" && b.scheduled_for ? `p/ ${_bolDate(b.scheduled_for)}` : null} />,
+              acoes(
+                verBoleto(b),
+                <CkBusyButton key="cop" size="sm" onClick={() => bolCopyLine(b)} disabled={!b.digitable_line} busyLabel="…" title="Copiar linha digitável">Copiar</CkBusyButton>,
+                b.status === "ready" && stone.ready && <button key="sto" className="btn" data-size="sm" onClick={() => setStoneBill(b)}>Agendar na Stone</button>,
+                b.status === "ready"
+                  ? <button key="age" className="btn" data-size="sm" onClick={() => setPayBill({ bill: b, status: "scheduled" })}>Agendado</button>
                   : (b.payment_provider === "stone" && b.payment_external_id
-                    ? <CkBusyButton size="sm" onClick={() => bolStoneCancel(data, b)} busyLabel="Cancelando…">Cancelar na Stone</CkBusyButton>
-                    : <CkBusyButton size="sm" onClick={() => bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar")} busyLabel="…">Desagendar</CkBusyButton>)}
-                <button className="btn" data-size="sm" data-variant="primary" onClick={() => setPayBill({ bill: b, status: "paid" })}>Pago</button>
-                {data.isOwner && <BolDeleteButton bill={b} onDelete={setDelBill} />}
-              </span>,
+                    ? <CkBusyButton key="age" size="sm" onClick={() => bolStoneCancel(data, b)} busyLabel="Cancelando…">Cancelar na Stone</CkBusyButton>
+                    : <CkBusyButton key="age" size="sm" onClick={() => bolSetStatus(data, b, "ready", { reason: "Desagendado manualmente" }, "Voltou para a pagar")} busyLabel="…">Desagendar</CkBusyButton>),
+                <button key="pag" className="btn" data-size="sm" data-variant="primary" onClick={() => setPayBill({ bill: b, status: "paid" })}>Pago</button>,
+                detalhes(b),
+              ),
             ],
           }))} />
       )}
 
       {cur === "review" && (
         <CkTableCard title="Revisar" sub="Leitura incompleta, linha digitável inválida ou dado divergente. Clique para corrigir."
-          cols={`130px minmax(200px, 1.3fr) minmax(260px, 2fr) 120px 110px${data.isOwner ? " 40px" : ""}`} minWidth={900}
+          dense cols={`minmax(76px, 110px) minmax(110px, 1.3fr) minmax(130px, 2fr) 92px 112px${data.isOwner ? " 36px" : ""}`}
           head={[{ label: "Enviado" }, { label: "Beneficiário" }, { label: "Motivo" }, { label: "Valor", align: "right" }, { label: "Status" }, ...(data.isOwner ? [{ label: "", align: "right" }] : [])]}
           empty={emptyMsg("Nada para revisar.")}
           rows={F(review).map((b) => ({
@@ -789,29 +905,29 @@ function Boletos({ user }) {
       )}
 
       {cur === "history" && (
-        <CkTableCard title="Histórico" cols={`110px 120px minmax(200px, 1.5fr) minmax(200px, 1.5fr) 120px 110px ${data.isOwner ? 230 : 180}px`} minWidth={1110}
-          head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Detalhe" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
+        <CkTableCard title="Histórico" dense cols="76px 76px minmax(110px, 1fr) 92px 112px minmax(170px, 310px)"
+          head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
           empty={emptyMsg("Nada por aqui ainda.")}
           rows={F(history).map((b) => ({
-            key: b.id, onClick: b.file_path ? () => bolOpenFile(b) : undefined,
+            key: b.id, onClick: () => setDetBill(b),
             cells: [
               <span className="tnum">{_bolDate(b.due_date)}</span>,
-              compCell(b),
-              <CkCell2 main={b.supplier?.name || b.beneficiary_name || "—"} sub={subLine(b)} />,
-              <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{b.status === "paid" ? `Pago em ${b.paid_at ? new Date(b.paid_at).toLocaleDateString("pt-BR") : "—"}` : (b.status_reason || "—")}</span>,
-              <span className="tnum">{b.amount != null ? _bolBRL(b.amount) : "—"}</span>,
-              <BolStatusPill bill={b} />,
-              <span onClick={(e) => e.stopPropagation()} style={{ display: "inline-flex", gap: 6, justifyContent: "flex-end" }}>
-                <BolArquivosBotoes bill={b} />
-                {data.isOwner && <BolDeleteButton bill={b} onDelete={setDelBill} />}
-              </span>,
+              <span className="tnum" style={{ color: "var(--fg-2)" }}>{_bolDate(b.competence_date)}</span>,
+              nome(b.supplier?.name || b.beneficiary_name),
+              <span className="tnum" style={{ whiteSpace: "nowrap" }}>{b.amount != null ? _bolBRL(b.amount) : "—"}</span>,
+              <CkCell2 tnum main={<BolStatusPill bill={b} />} sub={b.status === "paid" && b.paid_at ? `em ${new Date(b.paid_at).toLocaleDateString("pt-BR")}` : null} />,
+              acoes(
+                verBoleto(b),
+                b.status === "paid" && <button key="com" className="btn" data-size="sm" onClick={() => setCompBill(b)}>{b.receipt_file_path ? "Comprovante ✓" : "Anexar comprovante"}</button>,
+                detalhes(b),
+              ),
             ],
           }))} />
       )}
 
       {cur === "mine" && (
         <CkTableCard title="Meus envios" sub="Você vê só os boletos que enviou. O Financeiro cuida do cadastro e do pagamento."
-          cols="130px minmax(200px, 1.5fr) minmax(200px, 1.5fr) 120px 140px 90px" minWidth={900}
+          dense cols="minmax(76px, 110px) minmax(110px, 1.5fr) minmax(110px, 1.5fr) 92px 128px 70px"
           head={[{ label: "Enviado" }, { label: "Beneficiário" }, { label: "Situação" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
           empty={emptyMsg("Você ainda não enviou boletos.")}
           rows={F(myUploads).map((b) => ({
@@ -839,6 +955,8 @@ function Boletos({ user }) {
       {payBill && <BoletoPayModal data={data} bill={payBill.bill} status={payBill.status} onClose={() => setPayBill(null)} />}
       {stoneBill && <StoneScheduleModal data={data} bill={stoneBill} onClose={() => setStoneBill(null)} />}
       {aprovar && <BoletoFornecedorModal data={data} grupo={aprovar} onClose={() => setAprovar(null)} />}
+      {detBill && <BoletoDetalhesModal bill={detBill} onDelete={data.isOwner ? setDelBill : null} onClose={() => setDetBill(null)} />}
+      {compBill && <BoletoComprovanteModal data={data} bill={compBill} onClose={() => setCompBill(null)} />}
       {delBill && <BoletoDeleteModal data={data} bill={delBill} onClose={() => setDelBill(null)} />}
     </div>
   );
@@ -848,19 +966,33 @@ function Boletos({ user }) {
 function BoletoPayModal({ data, bill, status, onClose }) {
   const [date, setDate] = useState(status === "paid" ? _bolToday() : (bill.due_date || _bolToday()));
   const isPaid = status === "paid";
+  const [file, setFile] = useState(null);
+  const fileErro = file && bolComprovanteErro(file);
   const go = async () => {
-    if (await bolSetStatus(data, bill, status, { date }, isPaid ? "Boleto marcado como pago" : "Boleto marcado como agendado")) onClose();
+    if (!await bolSetStatus(data, bill, status, { date }, isPaid ? "Boleto marcado como pago" : "Boleto marcado como agendado")) return;
+    if (file) {
+      const { error } = await dbBillReceiptAttach(bill, file);
+      if (error) window.showToast?.(`Boleto pago, mas o comprovante não subiu (${error.message}). Anexe pelo Histórico.`, { tone: "crit", ttl: 8000 });
+      else await data.reload();
+    }
+    onClose();
   };
   return (
     <Modal title={isPaid ? "Marcar como pago" : "Marcar como agendado"} subtitle={`${bill.supplier?.name || bill.beneficiary_name || "Boleto"} · ${_bolBRL(bill.amount)}`} onClose={onClose} width={420}
       footer={<>
         <button className="btn" onClick={onClose}>Cancelar</button>
-        <CkBusyButton variant="primary" onClick={go} disabled={!date} busyLabel="Salvando…">{isPaid ? "Marcar pago" : "Marcar agendado"}</CkBusyButton>
+        <CkBusyButton variant="primary" onClick={go} disabled={!date || !!fileErro} busyLabel="Salvando…">{isPaid ? "Marcar pago" : "Marcar agendado"}</CkBusyButton>
       </>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <FormRow label={isPaid ? "Data do pagamento" : "Data agendada no banco"}>
           <input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </FormRow>
+        {isPaid && (
+          <FormRow label="Comprovante (opcional)" hint={fileErro || "PDF ou imagem, até 10 MB. Dá para anexar depois, no Histórico."}>
+            <input type="file" accept={BOL_COMPROVANTE_TIPOS} onChange={(e) => setFile(e.target.files?.[0] || null)}
+              style={{ fontSize: 13, color: "var(--fg-1)", maxWidth: "100%" }} />
+          </FormRow>
+        )}
         {!isPaid && <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>O pagamento só sai depois que o dono aprovar no app do banco.</span>}
       </div>
     </Modal>
@@ -868,7 +1000,7 @@ function BoletoPayModal({ data, bill, status, onClose }) {
 }
 
 Object.assign(window, {
-  Boletos, useBoletosData, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BolStatusPill,
+  Boletos, useBoletosData, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BoletoComprovanteModal, BoletoDetalhesModal, BolComprovanteDaDespesa, BolStatusPill,
   useStoneStatus, StoneBar, StoneScheduleModal, bolStoneCancel, BOL_STONE_STATUS,
   bolCopyLine, BolCopyTodayButton, bolOpenFile, bolArquivos, bolMatch, bolSetStatus, bolApproveSupplier, BoletoFornecedorModal, bolSubmitToast,
   _bolBRL, _bolDate, _bolDays, _bolCnpj, _bolLine, BOL_STATUS,

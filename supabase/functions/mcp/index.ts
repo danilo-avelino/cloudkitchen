@@ -11,6 +11,7 @@
 // Deploy com verify_jwt = false (a chave não é um JWT do Supabase).
 
 import postgres from "npm:postgres@3.4.5";
+import { buildCandidates, enrichTx, idemHash, matchMemory, memorySignature, parseCSV, parseOFX } from "./extrato.js";
 
 const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, { prepare: false, max: 3, idle_timeout: 20 });
 
@@ -114,6 +115,36 @@ async function assertBill(tx: Tx, ctx: Ctx, id: string) {
   return id;
 }
 
+async function getBankTx(tx: Tx, ctx: Ctx, ref: unknown) {
+  const id = reqStr(ref, "transacao_id");
+  const [t] = UUID_RE.test(id) ? await tx`
+    select id, amount::float8 as amount, direction, state, counterparty_name_norm as "nameNorm", counterparty_document as document
+      from public.bank_transactions where tenant_id = ${ctx.tenantId} and id = ${id} for update` : [];
+  if (!t) throw new ToolError("Transação do extrato não encontrada (use conciliacao_pendentes)");
+  return t;
+}
+
+// Arquivos no bucket privado `bills`, na pasta do usuário da chave.
+function newBillPath(ctx: Ctx, mime: string, prefix = "") {
+  if (!BILL_MIME_TYPES.includes(mime)) throw new ToolError(`mime_type não aceito: ${mime}`);
+  return `${ctx.tenantId}/${ctx.userId}/${prefix}${Date.now()}_${crypto.randomUUID().slice(0, 8)}.${mime === "application/pdf" ? "pdf" : mime.split("/")[1]}`;
+}
+async function uploadBase64(ctx: Ctx, base64: unknown, mimeArg: unknown, prefix = "") {
+  const mime = reqStr(mimeArg, "mime_type");
+  const path = newBillPath(ctx, mime, prefix);
+  let bytes: Uint8Array<ArrayBuffer>;
+  try { bytes = Uint8Array.from(atob(String(base64).replace(/^data:[^,]*,/, "")), (c) => c.charCodeAt(0)); }
+  catch { throw new ToolError("file_base64 inválido"); }
+  if (bytes.length > 10 * 1024 * 1024) throw new ToolError("Arquivo acima de 10 MB");
+  const up = await fetch(`${SUPABASE_URL}/storage/v1/object/bills/${path}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${SERVICE_KEY}`, "content-type": mime, "x-upsert": "false" },
+    body: bytes,
+  });
+  if (!up.ok) throw new ToolError(`Falha ao guardar o arquivo: ${await up.text()}`);
+  return path;
+}
+
 async function writeBreakdown(tx: Tx, ctx: Ctx, entryId: string, breakdown: unknown) {
   if (breakdown == null || typeof breakdown !== "object" || Array.isArray(breakdown)) {
     throw new ToolError("breakdown deve ser um objeto { slug_do_meio_de_pagamento: valor }");
@@ -188,7 +219,7 @@ const BILL_SELECT = (tx: Tx) => tx`
          b.beneficiary_name, b.beneficiary_cnpj, b.description, b.subcategory_id, sc.name as subcategory,
          b.supplier_id, s.name as supplier, (s.payment_approved_at is not null) as supplier_approved,
          b.finance_entry_id, b.scheduled_for::text as scheduled_for, b.paid_at, b.payment_provider,
-         b.payment_external_id, b.payment_status, b.payment_error, b.uploaded_via, b.created_at
+         b.payment_external_id, b.payment_status, b.payment_error, (b.receipt_file_path is not null) as tem_comprovante, b.uploaded_via, b.created_at
     from public.bills b
     left join public.suppliers s on s.id = b.supplier_id
     left join public.dre_subcategories sc on sc.id = b.subcategory_id`;
@@ -777,23 +808,8 @@ const TOOLS: Tool[] = [
     },
     run: async (tx, a, ctx) => {
       if (!a.file_base64 && !a.linha_digitavel) throw new ToolError("Envie file_base64 ou linha_digitavel");
-      let filePath: string | null = null, mime: string | null = null;
-      if (a.file_base64) {
-        mime = reqStr(a.mime_type, "mime_type");
-        if (!BILL_MIME_TYPES.includes(mime)) throw new ToolError(`mime_type não aceito: ${mime}`);
-        let bytes: Uint8Array<ArrayBuffer>;
-        try { bytes = Uint8Array.from(atob(String(a.file_base64).replace(/^data:[^,]*,/, "")), (c) => c.charCodeAt(0)); }
-        catch { throw new ToolError("file_base64 inválido"); }
-        if (bytes.length > 10 * 1024 * 1024) throw new ToolError("Arquivo acima de 10 MB");
-        const ext = mime === "application/pdf" ? "pdf" : mime.split("/")[1];
-        filePath = `${ctx.tenantId}/${ctx.userId}/${Date.now()}_${crypto.randomUUID().slice(0, 8)}.${ext}`;
-        const up = await fetch(`${SUPABASE_URL}/storage/v1/object/bills/${filePath}`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${SERVICE_KEY}`, "content-type": mime, "x-upsert": "false" },
-          body: bytes,
-        });
-        if (!up.ok) throw new ToolError(`Falha ao guardar o arquivo: ${await up.text()}`);
-      }
+      const mime: string | null = a.file_base64 ? reqStr(a.mime_type, "mime_type") : null;
+      const filePath = mime ? await uploadBase64(ctx, a.file_base64, mime) : null;
       const row = {
         tenant_id: ctx.tenantId, uploaded_by: ctx.userId, uploaded_via: "agent",
         file_path: filePath, file_name: a.file_name || null, mime_type: mime,
@@ -1092,6 +1108,302 @@ const TOOLS: Tool[] = [
        group by s.id
        order by min(b.due_date)`,
   },
+  // ----- Conciliação bancária (mesmas regras da aba Financeiro > Conciliação) -----
+  {
+    name: "conciliacao_importar_extrato",
+    module: "finance",
+    level: "write",
+    description:
+      "Importa o extrato da conta (conteúdo do arquivo OFX ou CSV exportado do banco, sem alterar nada). Linha já importada não duplica, " +
+      "mesmo que tenha entrado pelo app. Prefira OFX. Depois use conciliacao_pendentes.",
+    inputSchema: {
+      type: "object",
+      required: ["conteudo"],
+      properties: {
+        conteudo: { type: "string", description: "Texto completo do arquivo OFX ou CSV" },
+        conta_id: { type: "string", description: "Conta bancária; só é preciso se a unidade tiver mais de uma" },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      const texto = reqStr(a.conteudo, "conteudo");
+      const lidas = (/<STMTTRN>/i.test(texto) ? parseOFX(texto) : parseCSV(texto)).map(enrichTx);
+      if (!lidas.length) throw new ToolError("Nenhuma transação reconhecida no arquivo (OFX ou CSV com data, valor e descrição)");
+      let contas = await tx`select id, label from public.bank_accounts where tenant_id = ${ctx.tenantId} order by created_at`;
+      if (a.conta_id) {
+        contas = contas.filter((c: any) => c.id === a.conta_id);
+        if (!contas.length) throw new ToolError("Conta bancária não encontrada");
+      } else if (contas.length > 1) {
+        throw new ToolError(`Informe conta_id: ${contas.map((c: any) => `${c.label} = ${c.id}`).join("; ")}`);
+      } else if (!contas.length) {
+        contas = await tx`insert into public.bank_accounts ${tx({ tenant_id: ctx.tenantId, provider: "manual", label: "Conta importada" })} returning id, label`;
+      }
+      const conta = contas[0].id;
+      let novas = 0;
+      for (const t of lidas) {
+        const res = await tx`
+          insert into public.bank_transactions ${tx({
+            tenant_id: ctx.tenantId, account_id: conta, external_id: t.externalId || null, idempotency_hash: idemHash(conta, t),
+            transaction_date: t.date, amount: t.amount, direction: t.direction, raw_description: t.rawDesc || "",
+            counterparty_name_norm: t.nameNorm || null, counterparty_document: t.document || null, identifiers: tx.json(t.identifiers),
+            state: t.direction === "credit" ? "ignored" : "unidentified", // entradas vêm pelo Faturamento
+          })}
+          on conflict (tenant_id, idempotency_hash) do nothing returning id`;
+        novas += res.length;
+      }
+      const datas = lidas.map((t: any) => t.date).sort();
+      return { conta: contas[0].label, lidas: lidas.length, novas, ja_existiam: lidas.length - novas, de: datas[0], ate: datas.at(-1) };
+    },
+  },
+  {
+    name: "conciliacao_pendentes",
+    module: "finance",
+    level: "read",
+    description:
+      "Saídas do extrato ainda sem conciliar no período, cada uma com até 5 lançamentos candidatos de mesmo valor (score de 0 a 1 e os sinais que bateram) " +
+      "e o que já foi aprendido sobre a contraparte. Valor igual sozinho não prova nada: confira nome, documento e data. " +
+      "Sem candidato: procure em list_finance_entries e boletos_listar antes de criar um lançamento novo.",
+    inputSchema: {
+      type: "object",
+      required: ["from", "to"],
+      properties: { ...dateRangeProps, limit: { type: "integer", default: 100 } },
+    },
+    run: async (tx, a, ctx) => {
+      const from = reqDate(a.from, "from"), to = reqDate(a.to, "to");
+      const [{ total }] = await tx`
+        select count(*)::int as total from public.bank_transactions
+         where tenant_id = ${ctx.tenantId} and direction = 'debit' and state in ('unidentified', 'suggested')
+           and transaction_date between ${from}::date and ${to}::date`;
+      const txs = await tx`
+        select id, transaction_date::text as date, amount::float8 as amount, direction, raw_description as "rawDesc",
+               counterparty_name_norm as "nameNorm", counterparty_document as document
+          from public.bank_transactions
+         where tenant_id = ${ctx.tenantId} and direction = 'debit' and state in ('unidentified', 'suggested')
+           and transaction_date between ${from}::date and ${to}::date
+         order by transaction_date desc, id
+         limit ${limitOf(a.limit, 100)}`;
+      // Candidatos: competência do mês inicial menos 2 até o fim do mês final, sem vínculo confirmado.
+      const entries = await tx`
+        select fe.id, fe.value::float8 as value, fe.competence_date::text as comp, fe.payment_date::text as paid, fe.status,
+               fe.description as desc, fe.subcategory_id as cat, sc.name as subcategoria, fe.counterparty_id as "counterpartyId",
+               s.name as fornecedor, s.cnpj, b.id as boleto_id, (b.receipt_file_path is not null) as tem_comprovante
+          from public.finance_entries fe
+          left join public.dre_subcategories sc on sc.id = fe.subcategory_id
+          left join public.suppliers s on s.id = fe.counterparty_id
+          left join public.bills b on b.finance_entry_id = fe.id
+         where fe.tenant_id = ${ctx.tenantId}
+           and fe.competence_date >= date_trunc('month', ${from}::date) - interval '2 months'
+           and fe.competence_date < date_trunc('month', ${to}::date) + interval '1 month'
+           and fe.value = any(${txs.map((t: any) => t.amount)}::numeric[])
+           and not exists (select 1 from public.reconciliation_links l where l.finance_entry_id = fe.id and l.state = 'confirmed')`;
+      const memoria = await tx`
+        select m.action, m.subcategory_id as "subcategoryId", sc.name as subcategoria, m.counterparty_id as "counterpartyId",
+               m.document, m.name_norm as "nameNorm", m.direction, m.sample_label as rotulo,
+               m.confidence::float8 as confidence, m.occurrences
+          from public.reconciliation_memory m
+          left join public.dre_subcategories sc on sc.id = m.subcategory_id
+         where m.tenant_id = ${ctx.tenantId}`;
+      const fornecedores = Object.fromEntries(entries.filter((e: any) => e.counterpartyId)
+        .map((e: any) => [e.counterpartyId, { name: e.fornecedor, cnpj: e.cnpj }]));
+      return {
+        total_pendentes: total,
+        transacoes: txs.map((t: any) => {
+          const mem: any = matchMemory(t, memoria);
+          return {
+            id: t.id, data: t.date, valor: t.amount, descricao: t.rawDesc, documento: t.document,
+            aprendido: mem ? { rotulo: mem.mem.rotulo, subcategory_id: mem.mem.subcategoryId, subcategoria: mem.mem.subcategoria, vezes: mem.mem.occurrences } : null,
+            candidatos: buildCandidates(t, entries, { valueTolerance: 0, dateWindowDays: 3 }, fornecedores, new Set(), mem).map((c: any) => ({
+              lancamento_id: c.entry.id, score: Math.round(c.score * 100) / 100, sinais: c.signals, descricao: c.entry.desc,
+              fornecedor: c.entry.fornecedor, subcategoria: c.entry.subcategoria, competencia: c.entry.comp, pagamento: c.entry.paid,
+              status: c.entry.status, boleto_id: c.entry.boleto_id, tem_comprovante: c.entry.boleto_id ? c.entry.tem_comprovante : undefined,
+            })),
+          };
+        }),
+      };
+    },
+  },
+  {
+    name: "conciliacao_conciliar",
+    module: "finance",
+    level: "write",
+    description:
+      "Vincula uma saída do extrato a um ou mais lançamentos do Financeiro. A soma precisa bater com o valor do extrato; se houver juros, multa ou desconto, " +
+      "explique a diferença à pessoa e só então use aceitar_diferenca. Não muda o status do lançamento: boleto em aberto se marca com boleto_marcar_pago. " +
+      "Para gasto sem lançamento, crie com create_finance_entry e concilie com o id criado.",
+    inputSchema: {
+      type: "object",
+      required: ["transacao_id", "lancamento_ids"],
+      properties: {
+        transacao_id: { type: "string" },
+        lancamento_ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 50 },
+        aceitar_diferenca: { type: "boolean", default: false },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      const t = await getBankTx(tx, ctx, a.transacao_id);
+      if (t.direction !== "debit") throw new ToolError("Só saídas são conciliadas; entradas vêm pelo Faturamento");
+      if (t.state === "reconciled" || t.state === "created") throw new ToolError("Transação já conciliada (use conciliacao_desfazer antes)");
+      if (!Array.isArray(a.lancamento_ids) || !a.lancamento_ids.length || a.lancamento_ids.length > 50) throw new ToolError("lancamento_ids deve ter de 1 a 50 lançamentos");
+      const ids = [...new Set(a.lancamento_ids as string[])];
+      if (!ids.every((x) => UUID_RE.test(x))) throw new ToolError("lancamento_ids inválido");
+      // FOR UPDATE: duas conciliações simultâneas não usam o mesmo lançamento.
+      const entries = await tx`
+        select id, value::float8 as value, description, subcategory_id, counterparty_id from public.finance_entries
+         where tenant_id = ${ctx.tenantId} and id = any(${ids}::uuid[]) order by id for update`;
+      if (entries.length !== ids.length) throw new ToolError("Algum lançamento não foi encontrado");
+      const usados = await tx`
+        select finance_entry_id from public.reconciliation_links
+         where tenant_id = ${ctx.tenantId} and finance_entry_id = any(${ids}::uuid[]) and state = 'confirmed'`;
+      if (usados.length) throw new ToolError(`Lançamento já conciliado com outra transação: ${usados.map((u: any) => u.finance_entry_id).join(", ")}`);
+      const soma = Math.round(entries.reduce((s: number, e: any) => s + e.value, 0) * 100) / 100;
+      const diferenca = Math.round((t.amount - soma) * 100) / 100;
+      if (diferenca !== 0 && a.aceitar_diferenca !== true) {
+        throw new ToolError(`A soma dos lançamentos (${soma.toFixed(2)}) não bate com o extrato (${t.amount.toFixed(2)}); diferença de ${diferenca.toFixed(2)}`);
+      }
+      for (const id of ids) {
+        await tx`insert into public.reconciliation_links ${tx({
+          tenant_id: ctx.tenantId, bank_transaction_id: t.id, finance_entry_id: id, relation_type: ids.length > 1 ? "one_to_n" : "one_to_one",
+          state: "confirmed", match_method: "agent", author_id: ctx.userId, confirmed_at: new Date(),
+        })}`;
+      }
+      await tx`update public.bank_transactions set state = 'reconciled' where id = ${t.id}`;
+      // Aprende a contraparte, como no app.
+      if (t.document || t.nameNorm) {
+        const e = entries.find((x: any) => x.id === ids[0]);
+        const [sup] = e.counterparty_id ? await tx`select name from public.suppliers where id = ${e.counterparty_id}` : [];
+        await tx`
+          insert into public.reconciliation_memory ${tx({
+            tenant_id: ctx.tenantId, signature: memorySignature(t), action: "reconcile_default", subcategory_id: e.subcategory_id,
+            counterparty_id: e.counterparty_id, document: t.document, name_norm: t.nameNorm, direction: t.direction,
+            sample_label: sup?.name || e.description, confidence: 0.7,
+          })}
+          on conflict (tenant_id, signature) do update set
+            action = excluded.action, subcategory_id = excluded.subcategory_id, counterparty_id = excluded.counterparty_id,
+            document = excluded.document, name_norm = excluded.name_norm, direction = excluded.direction, sample_label = excluded.sample_label,
+            occurrences = reconciliation_memory.occurrences + 1, confidence = least(0.99, reconciliation_memory.confidence + 0.1),
+            last_applied_at = (now() at time zone 'America/Sao_Paulo')::date`;
+      }
+      return { transacao_id: t.id, state: "reconciled", lancamento_ids: ids, diferenca };
+    },
+  },
+  {
+    name: "conciliacao_ignorar",
+    module: "finance",
+    level: "write",
+    description: "Marca uma saída do extrato como ignorada (ex.: transferência entre contas próprias). Ela deixa de cobrar conciliação. Só com pedido da pessoa.",
+    inputSchema: { type: "object", required: ["transacao_id"], properties: { transacao_id: { type: "string" } } },
+    run: async (tx, a, ctx) => {
+      const t = await getBankTx(tx, ctx, a.transacao_id);
+      if (t.state === "reconciled" || t.state === "created") throw new ToolError("Transação já conciliada (use conciliacao_desfazer antes)");
+      await tx`update public.bank_transactions set state = 'ignored' where id = ${t.id}`;
+      return { transacao_id: t.id, state: "ignored" };
+    },
+  },
+  {
+    name: "conciliacao_desfazer",
+    module: "finance",
+    level: "write",
+    description: "Reabre uma transação conciliada ou ignorada: remove os vínculos e ela volta para pendente. Os lançamentos continuam no Financeiro.",
+    inputSchema: { type: "object", required: ["transacao_id"], properties: { transacao_id: { type: "string" } } },
+    run: async (tx, a, ctx) => {
+      const t = await getBankTx(tx, ctx, a.transacao_id);
+      const links = await tx`delete from public.reconciliation_links where bank_transaction_id = ${t.id} returning finance_entry_id`;
+      await tx`update public.bank_transactions set state = 'unidentified' where id = ${t.id}`;
+      return { transacao_id: t.id, state: "unidentified", lancamentos_soltos: links.map((l: any) => l.finance_entry_id) };
+    },
+  },
+
+  // ----- Comprovantes de pagamento (contas que vieram de Boletos) -----
+  {
+    name: "comprovantes_pendentes",
+    module: "finance",
+    level: "read",
+    description: "Contas pagas (vindas de Boletos) ainda sem comprovante de pagamento, da mais recente para a mais antiga. Filtro opcional pela data do pagamento.",
+    inputSchema: { type: "object", properties: { ...dateRangeProps, limit: { type: "integer", default: 200 } } },
+    run: async (tx, a, ctx) => {
+      const from = optDate(a.from, "from"), to = optDate(a.to, "to");
+      return tx`
+        select b.id as boleto_id, b.finance_entry_id as lancamento_id, coalesce(s.name, b.beneficiary_name) as beneficiario,
+               b.beneficiary_cnpj as cnpj, b.amount::float8 as valor, b.due_date::text as vencimento, b.paid_at::date::text as pago_em,
+               b.invoice_number as nota_fiscal, b.digitable_line as linha_digitavel
+          from public.bills b
+          left join public.suppliers s on s.id = b.supplier_id
+         where b.tenant_id = ${ctx.tenantId} and b.status = 'paid' and b.receipt_file_path is null
+           ${from ? tx`and b.paid_at::date >= ${from}::date` : tx``}
+           ${to ? tx`and b.paid_at::date <= ${to}::date` : tx``}
+         order by b.paid_at desc nulls last, b.id
+         limit ${limitOf(a.limit, 200)}`;
+    },
+  },
+  {
+    name: "comprovante_link_envio",
+    module: "finance",
+    level: "write",
+    description:
+      "Gera um link para enviar o arquivo do comprovante direto, sem base64 (melhor opção para quem consegue fazer uma requisição HTTP). " +
+      "Faça PUT do arquivo em upload_url com o Content-Type certo e depois chame comprovante_anexar com o campo arquivo devolvido. O link vale 2 horas e serve para um arquivo.",
+    inputSchema: { type: "object", required: ["mime_type"], properties: { mime_type: { type: "string", enum: BILL_MIME_TYPES } } },
+    run: async (_tx, a, ctx) => {
+      const arquivo = newBillPath(ctx, reqStr(a.mime_type, "mime_type"), "comprovante_");
+      const r = await fetch(`${SUPABASE_URL}/storage/v1/object/upload/sign/bills/${arquivo}`, {
+        method: "POST", headers: { Authorization: `Bearer ${SERVICE_KEY}`, "content-type": "application/json" }, body: "{}",
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.url) throw new ToolError(`Falha ao gerar o link: ${j.message || r.status}`);
+      const upload_url = `${SUPABASE_URL}/storage/v1${j.url}`;
+      return { arquivo, upload_url, exemplo: `curl -X PUT -H "Content-Type: ${a.mime_type}" --data-binary @comprovante "${upload_url}"` };
+    },
+  },
+  {
+    name: "comprovante_anexar",
+    module: "finance",
+    level: "write",
+    description:
+      "Anexa o comprovante de pagamento a uma conta paga vinda de Boletos. Diga a conta por boleto_id ou lancamento_id, e o arquivo por arquivo " +
+      "(de comprovante_link_envio) ou file_base64. Antes, confira no comprovante o valor, o beneficiário e a data. " +
+      "Se já houver comprovante, só troca com substituir = true (o anterior é apagado).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        boleto_id: { type: "string" },
+        lancamento_id: { type: "string", description: "Lançamento do Financeiro que veio de um boleto" },
+        arquivo: { type: "string", description: "Campo arquivo devolvido por comprovante_link_envio, depois do envio" },
+        file_base64: { type: "string", description: "PDF, JPG, PNG ou WEBP em base64, até 10 MB" },
+        mime_type: { type: "string", enum: BILL_MIME_TYPES, description: "Obrigatório com file_base64" },
+        substituir: { type: "boolean", default: false },
+      },
+    },
+    run: async (tx, a, ctx) => {
+      if (!a.boleto_id === !a.lancamento_id) throw new ToolError("Informe boleto_id ou lancamento_id (só um)");
+      if (!a.arquivo === !a.file_base64) throw new ToolError("Informe arquivo ou file_base64 (só um)");
+      const id = reqStr(a.boleto_id || a.lancamento_id, "id");
+      const [b] = UUID_RE.test(id) ? await tx`
+        select id, status, amount::float8 as amount, beneficiary_name, receipt_file_path from public.bills
+         where tenant_id = ${ctx.tenantId} and ${a.boleto_id ? tx`id` : tx`finance_entry_id`} = ${id} for update` : [];
+      if (!b) throw new ToolError(a.boleto_id ? "Boleto não encontrado" : "Este lançamento não veio de Boletos; só essas contas guardam comprovante");
+      if (b.status !== "paid") throw new ToolError(`A conta ainda não está paga (status ${b.status}); marque com boleto_marcar_pago antes`);
+      if (b.receipt_file_path && a.substituir !== true) throw new ToolError("Esta conta já tem comprovante (use substituir para trocar)");
+      let path: string;
+      if (a.arquivo) {
+        path = String(a.arquivo);
+        if (!path.startsWith(`${ctx.tenantId}/${ctx.userId}/comprovante_`)) throw new ToolError("arquivo inválido: use o devolvido por comprovante_link_envio");
+        const [obj] = await tx`select 1 from storage.objects where bucket_id = 'bills' and name = ${path}`;
+        if (!obj) throw new ToolError("O arquivo ainda não foi enviado ao upload_url");
+        const [uso] = await tx`select 1 from public.bills where tenant_id = ${ctx.tenantId} and receipt_file_path = ${path}`;
+        if (uso) throw new ToolError("Este arquivo já está anexado a uma conta; gere um link novo");
+      } else {
+        path = await uploadBase64(ctx, a.file_base64, a.mime_type, "comprovante_");
+      }
+      const res = await tx`update public.bills set receipt_file_path = ${path} where id = ${b.id} returning id`;
+      if (!res.length) throw new ToolError("Sem permissão para anexar nesta conta");
+      return { boleto_id: b.id, beneficiario: b.beneficiary_name, valor: b.amount, comprovante: "anexado", anterior: b.receipt_file_path };
+    },
+    after: async ({ anterior, ...res }) => {
+      if (anterior) {
+        await fetch(`${SUPABASE_URL}/storage/v1/object/bills/${anterior}`, { method: "DELETE", headers: { Authorization: `Bearer ${SERVICE_KEY}` } }).catch(() => {});
+      }
+      return res;
+    },
+  },
 ];
 
 // Quem tem Financeiro também envia/lista boletos (espelha a RLS de public.bills).
@@ -1167,9 +1479,12 @@ async function callTool(ctx: Ctx, name: string, args: any) {
     ok = false;
     errMsg = e instanceof Error ? e.message : String(e);
   }
+  // Arquivo e extrato inteiros não vão para a auditoria, só o tamanho.
+  const logArgs = { ...(args || {}) };
+  for (const k of ["file_base64", "conteudo"]) if (typeof logArgs[k] === "string") logArgs[k] = `[${logArgs[k].length} caracteres]`;
   await sql`
     insert into public.agent_audit_log (tenant_id, key_id, tool, args, ok, error)
-    values (${ctx.tenantId}, ${ctx.keyId}, ${name}, ${sql.json(args || {})}, ${ok}, ${errMsg})`.catch(() => {});
+    values (${ctx.tenantId}, ${ctx.keyId}, ${name}, ${sql.json(logArgs)}, ${ok}, ${errMsg})`.catch(() => {});
   if (!ok) return { content: [{ type: "text", text: `Erro: ${errMsg}` }], isError: true };
   return { content: [{ type: "text", text: JSON.stringify(result) }] };
 }
@@ -1178,7 +1493,7 @@ async function callTool(ctx: Ctx, name: string, args: any) {
 const TOPICS: Record<string, string> = {
   stock: "estoque (quanto tem de cada insumo, custo, mínimo, entradas e movimentações)",
   revenue: "faturamento (vendas por dia, marca e meio de pagamento)",
-  finance: "financeiro (despesas, receitas e contas a pagar)",
+  finance: "financeiro (despesas, receitas, contas a pagar, conciliação do extrato bancário e comprovantes de pagamento)",
   boletos: "boletos (enviar e acompanhar)",
 };
 
@@ -1199,6 +1514,7 @@ function instructionsFor(ctx: Ctx): string {
       : "Esta conexão é só de leitura: se pedirem para lançar, alterar ou apagar algo, diga que isso é feito no próprio sistema.",
     has("stock", "entries") && "Para dar entrada de mercadoria no estoque use registrar_entrada_estoque, confirmando insumo, quantidade e unidade.",
     has("boletos", "write") && "Boletos: envie com boletos_enviar; fornecedor novo só é aprovado por uma pessoa no app.",
+    has("finance", "write") && "Para conciliar o banco: conciliacao_importar_extrato, conciliacao_pendentes e conciliacao_conciliar; mostre os pares em uma lista só e peça uma confirmação para o lote. Para os comprovantes: comprovantes_pendentes e comprovante_anexar; na dúvida entre duas contas, pergunte.",
     has("finance", "read") && "Para os pagamentos do dia use boletos_pagamentos_hoje. Pagamentos são apenas agendados no banco; a aprovação final é sempre do dono, no app do banco.",
   ].filter(Boolean).join(" ");
 }
