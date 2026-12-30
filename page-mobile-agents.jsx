@@ -46,7 +46,6 @@ function MobileAgents({ user }) {
   );
 }
 
-const _maCopy = async (text) => { try { await navigator.clipboard.writeText(text); window.showToast?.("Mensagem copiada", { tone: "ok", ttl: 1800 }); } catch { window.showToast?.("Não deu para copiar. Selecione o texto e copie.", { tone: "crit", ttl: 3500 }); } };
 const _maFmt = (iso) => iso ? new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "—";
 
 function AgentKeyCreateSheet({ tenantId, tenantName, onClose, onCreated }) {
@@ -73,13 +72,10 @@ function AgentKeyCreateSheet({ tenantId, tenantName, onClose, onCreated }) {
   };
 
   if (createdKey) {
-    const message = agentPrompt({ key: createdKey, mods: Object.keys(access), tenantName });
     return (
       <FullSheet title="Chave criada" subtitle="Copie agora: ela não será exibida de novo." onBack={onClose}
-        footer={<MPrimaryButton onClick={() => _maCopy(message)}>Copiar mensagem</MPrimaryButton>}>
-        <MField label="Mensagem para colar no Muse" hint="A mensagem contém a chave. Envie só para quem vai usar.">
-          <textarea readOnly rows={16} value={message} style={{ ...mInput, height: "auto", padding: 10, fontSize: 12, resize: "none" }} />
-        </MField>
+        footer={<MPrimaryButton onClick={onClose}>Concluir</MPrimaryButton>}>
+        <window.AgentSteps mobile mods={Object.keys(access)} tenantName={tenantName} keyText={createdKey} />
       </FullSheet>
     );
   }

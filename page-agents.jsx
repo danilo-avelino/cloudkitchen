@@ -11,9 +11,9 @@ const _AG_TOPICS = {
 const _agModules = (user) => Object.keys(_AG_TOPICS).filter((m) => window.getAllowedModules(user).includes(m));
 const _agFmt = (iso) => iso ? new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "ainda não usou";
 
-// Mensagem que a pessoa cola no agente: diz o que é o Cloud Kitchen, para que serve, leva a chave
-// e explica quando consultar. `mods` = áreas que a chave alcança; `own` = chave de um login.
-function agentPrompt({ key, mods, tenantName, own }) {
+// Mensagem que a pessoa cola no agente: diz o que é o Cloud Kitchen, para que serve
+// e quando consultar. A chave fica de fora: o Muse a pede numa página segura. `mods` = áreas que ela alcança.
+function agentPrompt({ mods, tenantName }) {
   const areas = mods.map((m) => _AG_TOPICS[m]);
   return `Conecte-se ao Cloud Kitchen, o sistema de gestão da empresa onde eu trabalho${tenantName ? ` (unidade ${tenantName})` : ""}. É nele que ficam os dados de ${areas.map((a) => a.label.toLowerCase()).join(", ")}. A conexão serve para você consultar esses dados e responder às minhas perguntas do trabalho.
 
@@ -21,9 +21,9 @@ Crie um conector personalizado chamado "Cloud Kitchen" com estes dados:
 
 Tipo: servidor MCP remoto (Streamable HTTP)
 Endereço: ${window.agentMcpUrl()}
-Cabeçalho: Authorization: Bearer ${key}
+Autenticação: cabeçalho Authorization, com o valor Bearer seguido da minha chave
 
-A chave é ${own ? "só minha" : "secreta"}. Guarde-a na credencial segura do conector e nunca a mostre, repita ou envie para outro lugar.
+Já tenho a chave. Abra a página segura do conector para eu colar lá. Não peça a chave aqui na conversa e nunca a mostre, repita ou envie para outro lugar.
 
 Depois de conectar, chame get_context para testar e guarde estas regras para todas as nossas conversas:
 
@@ -35,6 +35,33 @@ Exemplo: se eu perguntar "${areas[0]?.ask}", consulte o Cloud Kitchen e responda
 4. O get_context diz o que o meu acesso permite em cada área. Onde for só leitura (read), não tente lançar nada: diga que isso é feito no próprio sistema. Onde puder lançar, antes de lançar, alterar ou apagar, me mostre o que vai gravar e espere eu confirmar.
 
 Quando terminar, me diga se a conexão funcionou.`;
+}
+
+// Os dois passos para conectar: a mensagem vai na conversa, a chave só na página segura do agente.
+function AgentSteps({ mods, tenantName, keyText, mobile }) {
+  const prompt = agentPrompt({ mods, tenantName });
+  const step = (title, field, label, value, variant) => (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)" }}>{title}</div>
+      {field}
+      <button className="btn" data-variant={variant} data-size={mobile ? undefined : "sm"} onClick={() => agentCopy(value, label)}
+        style={mobile ? { width: "100%", height: 48, justifyContent: "center" } : { alignSelf: "flex-start" }}>Copiar {label.toLowerCase()}</button>
+    </div>
+  );
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      {step("1. Cole esta mensagem na conversa com o Muse",
+        <textarea className="input" readOnly rows={mobile ? 8 : 9} value={prompt} aria-label="Mensagem de conexão"
+          style={{ width: "100%", height: "auto", padding: 10, fontSize: 12, lineHeight: 1.45, resize: "none" }} />,
+        "Mensagem", prompt, "primary")}
+      {step("2. Quando o Muse mostrar o botão Conectar, abra e cole esta chave",
+        <input className="input mono" readOnly value={keyText} aria-label="Chave" style={{ width: "100%", fontSize: 12 }} />,
+        "Chave", keyText, "primary")}
+      <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: "var(--warn)" }}>
+        Não cole a chave na conversa nem a encaminhe: quem tiver a chave entra com este acesso. Ela só aparece agora; se perder, gere outra.
+      </p>
+    </div>
+  );
 }
 
 // Conexão do próprio login (desktop e celular).
@@ -71,12 +98,6 @@ function AgentConnect({ user, mobile, onChange }) {
     } finally { busyRef.current = false; setBusy(null); }
   };
 
-  const prompt = newKey ? agentPrompt({ key: newKey, mods, tenantName: user?.tenantName, own: true }) : "";
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(prompt); window.showToast?.("Mensagem copiada", { tone: "ok", ttl: 1800 }); }
-    catch { window.showToast?.("Não deu para copiar. Selecione o texto e copie.", { tone: "crit", ttl: 3500 }); }
-  };
-
   const text = { margin: 0, fontSize: 13, lineHeight: 1.5, color: "var(--fg-2)" };
   const btn = (label, onClick, variant, loadingLabel) => (
     <button className="btn" data-variant={variant} data-size={mobile ? undefined : "sm"} disabled={!!busy} onClick={onClick}
@@ -97,26 +118,19 @@ function AgentConnect({ user, mobile, onChange }) {
           {" "}{access === "write" ? "O que ele lançar fica registrado no seu nome." : "Ele só consulta, não lança nem altera. Quem libera o acesso total é o responsável pela unidade."}
         </p>
         {newKey ? (
-          <>
-            <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)" }}>Copie e cole esta mensagem na conversa com o Muse</div>
-            <textarea className="input" readOnly rows={mobile ? 14 : 13} value={prompt} aria-label="Mensagem de conexão"
-              style={{ width: "100%", height: "auto", padding: 10, fontSize: 12, lineHeight: 1.45, resize: "none" }} />
-            <p style={{ ...text, color: "var(--warn)" }}>
-              A mensagem contém a sua chave: quem tiver esse texto entra com o seu acesso. Não encaminhe. Ela só aparece agora; se perder, gere outra.
-            </p>
-          </>
+          <AgentSteps mods={mods} tenantName={user?.tenantName} keyText={newKey} mobile={mobile} />
         ) : current ? (
           <p style={text}>
             Conexão criada em {_agFmt(current.created_at)}. Último uso: {_agFmt(current.last_used_at)}.
-            {" "}Gerar outra mensagem desliga a conexão atual.
+            {" "}Gerar outra chave desliga a conexão atual.
           </p>
         ) : null}
       </div>
     );
-    footer = newKey ? <>{btn("Copiar mensagem", copy, "primary")}</> : (
+    footer = newKey ? null : (
       <>
         {current && btn("Desconectar", () => run("disconnect"), "ghost", busy === "disconnect" && "Desconectando…")}
-        {btn(current ? "Gerar outra mensagem" : "Gerar mensagem de conexão", () => run("connect"), "primary", busy === "connect" && "Gerando…")}
+        {btn(current ? "Gerar outra chave" : "Conectar meu agente", () => run("connect"), "primary", busy === "connect" && "Gerando…")}
       </>
     );
   }
@@ -172,8 +186,8 @@ const agentFmtDate = (iso) => iso ? new Date(iso).toLocaleString("pt-BR", { date
 async function agentCopy(text, label) {
   try {
     await navigator.clipboard.writeText(text);
-    window.showToast?.(`${label} copiado`, { tone: "ok", ttl: 1800 });
-  } catch (_) { /* noop */ }
+    window.showToast?.(`${label} ${label === "Comando" ? "copiado" : "copiada"}`, { tone: "ok", ttl: 1800 });
+  } catch (_) { window.showToast?.("Não deu para copiar. Selecione o texto e copie.", { tone: "crit", ttl: 3500 }); }
 }
 
 function AgentKeysPanel({ user, keys, reload }) {
@@ -260,20 +274,11 @@ function AgentKeyModal({ tenantId, tenantName, onClose, onCreated }) {
   };
 
   if (createdKey) {
-    const message = agentPrompt({ key: createdKey, mods: Object.keys(access), tenantName });
     return (
       <Modal title="Chave criada" subtitle="Copie agora: por segurança, ela não será exibida de novo." onClose={onClose} width={620}
-        footer={<>
-          <button className="btn" data-size="sm" onClick={onClose}>Concluir</button>
-          <button className="btn" data-variant="primary" data-size="sm" onClick={() => agentCopy(message, "Mensagem")}>Copiar mensagem</button>
-        </>}>
+        footer={<button className="btn" data-size="sm" onClick={onClose}>Concluir</button>}>
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <FormRow label="Mensagem para colar na conversa com o Muse">
-            <textarea className="input" readOnly rows={11} value={message} style={{ width: "100%", height: "auto", padding: 10, fontSize: 12, lineHeight: 1.45, resize: "none" }} />
-            <p style={{ margin: "6px 0 0", fontSize: 12, color: "var(--warn)" }}>
-              A mensagem contém a chave. Envie só para quem vai usar.
-            </p>
-          </FormRow>
+          <AgentSteps mods={Object.keys(access)} tenantName={tenantName} keyText={createdKey} />
           <FormRow label="Claude Code · comando para conectar">
             <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
               <textarea className="input mono" readOnly rows={3} value={agentClaudeCmd(createdKey)} style={{ flex: 1, fontSize: 11, resize: "none" }} />
@@ -347,4 +352,4 @@ function AgentRevokeModal({ tenantId, agentKey, onClose, onRevoked }) {
   );
 }
 
-Object.assign(window, { Agents, AgentConnect, agentPrompt, useAgentAdmin });
+Object.assign(window, { Agents, AgentConnect, AgentSteps, useAgentAdmin });
