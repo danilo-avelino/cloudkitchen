@@ -17,12 +17,12 @@
 <body class="marca">
 <main id="app"><p class="muted" style="padding-top:28px">Carregando…</p></main>
 <div id="bar" class="bar" hidden></div>
-<script src="pdv-celular.js"></script>
+<script src="pdv-celular.js?v=2"></script>
 <script>
 (function () {
   var P = window.PDV, h = P.h, app = document.getElementById("app"), bar = document.getElementById("bar");
   var token = new URLSearchParams(location.search).get("m");
-  var cart = P.Cart(), menu = [], state = null, view = "menu", last = "", lastQueue = "", offline = false;
+  var cart = P.Cart("pdv.cart." + token), restored = false, menu = [], state = null, view = "menu", last = "", lastQueue = "", offline = false;
 
   function load(withMenu) {
     return P.call("table.state", { t: token, menu: withMenu }).then(function (s) {
@@ -30,7 +30,9 @@
       delete s.menu;
       var queue = JSON.stringify(s.queue), rest = JSON.stringify(Object.assign({}, s, { queue: null }));
       var changed = rest !== last || (view !== "menu" && queue !== lastQueue) || withMenu || offline; // a fila andar não redesenha o cardápio
-      last = rest; lastQueue = queue; state = s; offline = false; P.paint(s.brand); P.updateQueue(s.queue);
+      last = rest; lastQueue = queue; state = s; offline = false;
+      if (!restored && withMenu) { restored = true; cart.restore(menu); }
+      P.paint(s.brand); P.updateQueue(s.queue);
       if (changed) render();
     });
   }
@@ -95,7 +97,7 @@
 
   function render() {
     if (view === "tab" && !state.tab) view = "menu"; // a conta foi fechada
-    if (!canOrder()) cart.lines = {};
+    if (!canOrder() && cart.count()) cart.clear();
     var y = scrollY;
     document.title = state.title + " · " + state.table;
     var start = [top(), notice()];

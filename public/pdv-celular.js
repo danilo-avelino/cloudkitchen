@@ -5,6 +5,7 @@
   // Monta elementos com textContent: nada vindo do servidor vira HTML.
   function h(tag, props) {
     var n = document.createElement(tag);
+    if (tag === "img") n.loading = "lazy"; // antes do src: no iPhone, depois dele já baixou todas as fotos do cardápio de uma vez
     Object.keys(props || {}).forEach(function (k) {
       if (k === "class") n.className = props[k];
       else if (k.slice(0, 2) === "on") n[k] = props[k];
@@ -191,15 +192,34 @@
 
   // Carrinho: { chave: { id, qty, notes, options } }; a chave é o item + complementos. A chave do pedido só muda quando o carrinho muda,
   // então reenviar depois de uma queda de sinal não duplica.
-  function Cart() {
+  // store = nome no aparelho: o carrinho volta se o celular recarregar a página (vale 2 horas). Sem store, só na memória.
+  function Cart(store) {
     var self = { lines: {}, obs: "", key: crypto.randomUUID(), onchange: function () {} };
+    function save() {
+      if (!store) return;
+      try { if (self.count()) localStorage.setItem(store, JSON.stringify({ at: Date.now(), key: self.key, lines: self.lines })); else localStorage.removeItem(store); } catch (e) {}
+    }
+    // Uma vez, com o cardápio já carregado: o que saiu dele ou esgotou não volta. Mantém a chave, para não duplicar pedido já enviado.
+    self.restore = function (menu) {
+      if (!store) return;
+      var old = null;
+      try { old = JSON.parse(localStorage.getItem(store)); } catch (e) {}
+      if (!old || !old.lines || Date.now() - old.at > 2 * 3600000) return;
+      var keys = Object.keys(old.lines), good = keys.filter(function (k) {
+        var l = old.lines[k], i = menu.find(function (x) { return x.id === l.id; });
+        return i && !soldOut(i) && l.options.every(function (p) { return (i.options || []).some(function (g) { return g.options.some(function (o) { return o.id === p.id && o.available; }); }); });
+      });
+      good.forEach(function (k) { self.lines[k] = old.lines[k]; });
+      if (good.length === keys.length) self.key = old.key;
+      save();
+    };
     self.set = function (key, qty, id, options) {
       if (qty <= 0) delete self.lines[key]; else self.lines[key] = Object.assign({ id: id || key, notes: "", options: options || [] }, self.lines[key], { qty: Math.min(99, qty) });
-      self.key = crypto.randomUUID(); self.onchange();
+      self.key = crypto.randomUUID(); save(); self.onchange();
     };
-    self.note = function (id, text) { if (self.lines[id]) { self.lines[id].notes = text; self.key = crypto.randomUUID(); } };
+    self.note = function (id, text) { if (self.lines[id]) { self.lines[id].notes = text; self.key = crypto.randomUUID(); save(); } };
     self.setObs = function (text) { self.obs = text; self.key = crypto.randomUUID(); }; // observação do pedido inteiro
-    self.clear = function () { self.lines = {}; self.obs = ""; self.key = crypto.randomUUID(); self.onchange(); };
+    self.clear = function () { self.lines = {}; self.obs = ""; self.key = crypto.randomUUID(); save(); self.onchange(); };
     self.items = function () { return Object.keys(self.lines).map(function (k) { return self.lines[k]; }); };
     self.qtyOf = function (id) { return self.items().reduce(function (s, l) { return s + (l.id === id ? l.qty : 0); }, 0); };
     self.count = function () { return self.items().reduce(function (s, l) { return s + l.qty; }, 0); };
@@ -234,7 +254,7 @@
         var q = pickQty(picks, o.id);
         function change(delta) { return function () { picks = pick(g, picks, o.id, delta); draw(); }; }
         var text = h("span", {}, o.name, (!o.available || o.price > 0) && h("small", { class: "num" }, o.available ? "+ " + brl(o.price) : "Esgotado"));
-        var img = o.photo && h("img", { src: photo(o.photo), alt: "", loading: "lazy" });
+        var img = o.photo && h("img", { src: photo(o.photo), alt: "" });
         if (!cart) return h("div", { class: "pick view" }, img, text);
         return h("div", { class: "pick" + (q ? " on" : "") },
           h("button", { type: "button", disabled: !o.available || (full && !q), "aria-pressed": String(q > 0), onclick: change(g.max === 1 && q && !g.min ? -1 : 1) },
@@ -300,7 +320,7 @@
       var pickable = !!options(i), box = h("div", { class: "pic" }), desc = i.description && h("p", { class: "desc", onclick: function () { desc.classList.toggle("open"); } }, i.description);
       function draw() {
         var n = cart ? cart.qtyOf(i.id) : 0;
-        box.replaceChildren.apply(box, [i.photo && h("img", { src: photo(i.photo), alt: "", loading: "lazy" }),
+        box.replaceChildren.apply(box, [i.photo && h("img", { src: photo(i.photo), alt: "" }),
           cart && (options(i) ? h("div", { class: "act" }, h("button", { type: "button", class: n ? "on num" : "", "aria-label": "Escolher " + i.name + (n ? ", " + n + " no pedido" : ""), onclick: choose(i, draw) }, n ? String(n) : icon("plus", 18)))
             : h("div", { class: "act" }, qty(cart, i)))].filter(Boolean));
       }
@@ -312,7 +332,7 @@
       function draw() {
         var n = cart ? cart.qtyOf(i.id) : 0;
         b.className = n ? "on" : "";
-        b.replaceChildren.apply(b, [i.photo ? h("img", { src: photo(i.photo), alt: "", loading: "lazy" }) : h("i"), h("b", {}, i.name), h("span", { class: "num" }, off ? "Esgotado" : priceText(i)), n > 0 && h("em", { class: "num" }, String(n))].filter(Boolean));
+        b.replaceChildren.apply(b, [i.photo ? h("img", { src: photo(i.photo), alt: "" }) : h("i"), h("b", {}, i.name), h("span", { class: "num" }, off ? "Esgotado" : priceText(i)), n > 0 && h("em", { class: "num" }, String(n))].filter(Boolean));
       }
       draw();
       return b;
@@ -349,7 +369,7 @@
     var stars = opts.stars ? menu.filter(function (i) { return i.featured && i.photo; }) : [];
     if (stars.length) root.append(h("h2", { class: "lead" }, "Para começar"), h("div", { class: "stars" }, stars.map(function (i) {
       var tap = cart || options(i);
-      return h("button", { type: "button", disabled: !tap, style: tap ? "" : "opacity:1", onclick: tap && choose(i, function () { draw(); toast(i.name + " no pedido"); }) }, h("img", { src: photo(i.photo), alt: "", loading: "lazy" }), h("b", {}, i.name), h("span", { class: "num" }, priceText(i)));
+      return h("button", { type: "button", disabled: !tap, style: tap ? "" : "opacity:1", onclick: tap && choose(i, function () { draw(); toast(i.name + " no pedido"); }) }, h("img", { src: photo(i.photo), alt: "" }), h("b", {}, i.name), h("span", { class: "num" }, priceText(i)));
     })));
     if (cats.length > 1) root.append(chips);
     if (opts.search) root.append(h("div", { class: "find" }, search = h("input", { type: "search", placeholder: "Buscar item", "aria-label": "Buscar item", oninput: function () { term = this.value.trim(); draw(); } })));

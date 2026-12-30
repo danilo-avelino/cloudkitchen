@@ -16,14 +16,14 @@
 <body class="marca">
 <main id="app"><p class="muted" style="padding-top:28px">Carregando…</p></main>
 <div id="bar" class="bar" hidden></div>
-<script src="pdv-celular.js"></script>
+<script src="pdv-celular.js?v=2"></script>
 <script>
 (function () {
   var P = window.PDV, h = P.h, app = document.getElementById("app"), bar = document.getElementById("bar");
   var link = new URLSearchParams(location.search).get("u"), KEY = "pdv_online_" + link;
   var me = { name: "", phone: "", tabs: [] }; // o que este celular lembra: cadastro e pedidos feitos aqui
   try { me = Object.assign(me, JSON.parse(localStorage.getItem(KEY))); } catch (e) {}
-  var cart = P.Cart(), menu = [], state = null, view = me.phone ? "menu" : "join", last = "", lastQueue = "", offline = false;
+  var cart = P.Cart("pdv.cart." + link), restored = false, menu = [], state = null, view = me.phone ? "menu" : "join", last = "", lastQueue = "", offline = false;
 
   function save() { try { localStorage.setItem(KEY, JSON.stringify(me)); } catch (e) {} }
   // O cadastro não expira. Pede ao navegador para não apagar quando faltar espaço no celular.
@@ -34,7 +34,9 @@
       delete s.menu;
       var queue = JSON.stringify(s.queue), rest = JSON.stringify(Object.assign({}, s, { queue: null }));
       var changed = rest !== last || (view !== "menu" && queue !== lastQueue) || withMenu || offline; // a fila andar não redesenha o cardápio
-      last = rest; lastQueue = queue; state = s; offline = false; P.paint(s.brand); P.updateQueue(s.queue);
+      last = rest; lastQueue = queue; state = s; offline = false;
+      if (!restored && withMenu) { restored = true; cart.restore(menu); }
+      P.paint(s.brand); P.updateQueue(s.queue);
       if (changed && view !== "join") render(); // não apaga o que está sendo digitado
     });
   }
@@ -114,7 +116,7 @@
   function render() {
     if (view === "join") return join(!!me.phone);
     if (view === "orders" && !state.tabs.length) view = "menu";
-    if (!canOrder()) cart.lines = {};
+    if (!canOrder() && cart.count()) cart.clear();
     var y = scrollY;
     document.title = state.title + " · Cardápio";
     var start = [top(), notice()];
