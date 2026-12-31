@@ -189,12 +189,12 @@ export function pdvCallsToPrint(tables, printed) {
   return tables.filter((t) => t.call_at && !printed.has(pdvCallKey(t))).sort((a, b) => a.call_at.localeCompare(b.call_at));
 }
 
-// Resultado do caixa fechado: informado menos sistema em cada forma. ok só se todas baterem (uma sobra não esconde uma falta).
+// Resultado do caixa fechado: informado menos sistema em cada forma. ok se nenhuma faltar: só falta quebra o caixa, sobra não (mas uma sobra não esconde uma falta).
 // off null = fechado antes de existir a contagem dessa forma: não entra na conta.
 export function pdvCashResult(methods) {
   const rows = methods.map((m) => ({ ...m, off: m.counted == null ? null : (Math.round(m.counted * 100) - Math.round(m.expected * 100)) / 100 }));
   const sum = (f) => rows.reduce((s, m) => s + (f(m.off) ? Math.round(m.off * 100) : 0), 0) / 100;
-  return { rows, ok: rows.every((m) => !m.off), short: Math.abs(sum((v) => v < 0)), over: sum((v) => v > 0), diff: sum(() => true) };
+  return { rows, ok: rows.every((m) => !(m.off < 0)), short: Math.abs(sum((v) => v < 0)), over: sum((v) => v > 0), diff: sum(() => true) };
 }
 
 // Quem passa na frente: a prioridade dada à mão mais recente, depois as categorias com prioridade.

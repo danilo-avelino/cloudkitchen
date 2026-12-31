@@ -525,8 +525,8 @@ function pdvPrintCash(d, s, r) {
     ${rows.map((m) => `<div class="big b">${_pdvEsc(m.label)}</div>${row("Sistema", _pdvBRL(m.expected))}${row("Informado", m.counted == null ? "-" : _pdvBRL(m.counted))}${row("Resultado", off(m.off), "b")}<hr>`).join("")}
     ${row("Total sistema", _pdvBRL(total("expected")))}${row("Total informado", _pdvBRL(total("counted")))}<hr>
     ${cash && (r.opening || r.moves.length) ? `<div class="b">Dinheiro no sistema</div>${row("Abertura", _pdvBRL(r.opening))}${row("Vendas", _pdvBRL(Math.round((cash.expected - r.opening - supply + out) * 100) / 100))}${supply ? row("Suprimentos", `+ ${_pdvBRL(supply)}`) : ""}${out ? row("Sangrias", `- ${_pdvBRL(out)}`) : ""}<hr>` : ""}
-    ${ok ? "" : `${row("Total que faltou", _pdvBRL(short))}${row("Total que sobrou", _pdvBRL(over))}`}
-    <div class="c b" style="margin:8px 0;padding:8px 4px;border:3px solid #000;font-size:24px;line-height:1.25">${ok ? "CAIXA BATEU" : `CAIXA QUEBROU<div style="font-size:18px">${diff === 0 ? `Diferença final ${_pdvBRL(0)}` : off(diff)}</div>`}</div>`);
+    ${!short && !over ? "" : `${row("Total que faltou", _pdvBRL(short))}${row("Total que sobrou", _pdvBRL(over))}`}
+    <div class="c b" style="margin:8px 0;padding:8px 4px;border:3px solid #000;font-size:24px;line-height:1.25">${ok ? "CAIXA BATEU" : "CAIXA QUEBROU"}${ok && !over ? "" : `<div style="font-size:18px">${!ok && diff >= 0 ? `Diferença final ${diff ? "+ " : ""}${_pdvBRL(diff)}` : off(diff)}</div>`}</div>`);
 }
 
 // inverted: código branco sobre fundo preto.

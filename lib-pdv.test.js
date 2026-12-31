@@ -240,11 +240,12 @@ test("por pessoa: sem nenhum nome não há divisão", () => {
   assert.deepEqual(pdvGuests(gTab({ service_pct: 10 }, [gOrder(null, 30), gOrder("  ", 5)])), []);
 });
 
-test("resultado do caixa: bate só se todas as formas baterem; sobra não esconde falta", () => {
+test("resultado do caixa: só falta quebra; sobra não quebra nem esconde falta", () => {
   const m = (expected, counted) => ({ label: "x", expected, counted });
   const total = (l) => { const { rows, ...r } = pdvCashResult(l); return [rows.map((x) => x.off), r]; };
   assert.deepEqual(total([m(380.76, 382), m(1642.22, 1394.6), m(700.24, 743.22), m(691.84, 890.47)]), [[1.24, -247.62, 42.98, 198.63], { ok: false, short: 247.62, over: 242.85, diff: -4.77 }]);
   assert.deepEqual(total([m(100, 90), m(50, 60)]), [[-10, 10], { ok: false, short: 10, over: 10, diff: 0 }]);
+  assert.deepEqual(total([m(366, 366), m(904.82, 905.02)]), [[0, 0.2], { ok: true, short: 0, over: 0.2, diff: 0.2 }]);
   assert.deepEqual(total([m(0.1 + 0.2, 0.3), m(10, null)]), [[0, null], { ok: true, short: 0, over: 0, diff: 0 }]);
 });
 
