@@ -23,8 +23,21 @@ function fmtReqStampTitle(iso) {
   return d.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-// Requisições já enviadas para a impressora (só marcação visual, ✅ no card).
-const PRINTED_KEY = "stockkitchen.requests.printed.v1";
+// Programa do Windows que imprime as requisições sozinho (windows/impressao-requisicoes).
+async function downloadRequestPrinter() {
+  try {
+    const res = await fetch(`${import.meta.env.BASE_URL}impressao-requisicoes.exe`, { cache: "no-store" });
+    if (!res.ok) throw new Error(res.status);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await res.blob());
+    a.download = "Impressao de Requisicoes.exe";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    window.showToast?.("Baixado. Abra o arquivo no computador da impressora. Se o Windows avisar, clique em Mais informações e em Executar assim mesmo.", { tone: "ok", ttl: 12000 });
+  } catch {
+    window.showToast?.("Não foi possível baixar. Confira a internet e tente de novo.", { tone: "crit", ttl: 5000 });
+  }
+}
 
 // pdv: dentro do PDV do Windows, que não tem a tela de Estoque para onde o alerta de pendências manda.
 function Requests({ scope, pdv }) {
@@ -53,10 +66,6 @@ function Requests({ scope, pdv }) {
   const [creating, setCreating] = useState(false);
   const [editingReq, setEditingReq] = useState(null);
   const [printingReq, setPrintingReq] = useState(null);
-  const [printedIds, setPrintedIds] = useState(() => {
-    try { return new Set(JSON.parse(localStorage.getItem(PRINTED_KEY)) || []); }
-    catch { return new Set(); }
-  });
   const [showHistory, setShowHistory] = useState(false);
   // Requisições com avanço de status em andamento — bloqueia duplo clique em
   // "Separar"/"Confirmar entrega" (ref p/ guard síncrono + state p/ desabilitar o botão).
@@ -73,12 +82,6 @@ function Requests({ scope, pdv }) {
   // dividem o quadro — pendente → separada → entregue, mesmo ritual.
   const [prodOrders, setProdOrders] = useState([]);
   const [editingProd, setEditingProd] = useState(null);  // ajuste da separação
-
-  // Persiste o conjunto de impressas para que o ✅ sobreviva ao reload da página.
-  useEffect(() => {
-    try { localStorage.setItem(PRINTED_KEY, JSON.stringify([...printedIds])); }
-    catch {}
-  }, [printedIds]);
 
   // Carrega do DB quando online
   useEffect(() => {
@@ -152,25 +155,20 @@ function Requests({ scope, pdv }) {
   // template, abrimos o diálogo nativo de impressão, e limpamos depois.
   useEffect(() => {
     if (!printingReq) return;
-    const idToMark = printingReq.id;
-    const t = setTimeout(() => {
+    const { id, isProduction } = printingReq;
+    let cancelled = false;
+    const t = setTimeout(async () => {
       // Marca ANTES de imprimir: window.print() bloqueia até o diálogo fechar e
       // nada garante que o que vem depois rode (ver o guard de impressão em
-      // useIsMobile). Grava direto no localStorage porque o effect de
-      // persistência só roda no próximo commit do React.
-      setPrintedIds((prev) => {
-        const next = new Set(prev);
-        next.add(idToMark);
-        return next;
-      });
-      try {
-        const cur = JSON.parse(localStorage.getItem(PRINTED_KEY)) || [];
-        if (!cur.includes(idToMark)) localStorage.setItem(PRINTED_KEY, JSON.stringify([...cur, idToMark]));
-      } catch {}
+      // useIsMobile). No banco, para o programa do Windows não imprimir de novo.
+      const { error } = source === "db" ? await dbMarkRequestPrinted(id, isProduction) : {};
+      if (cancelled) return;
+      if (error) window.showToast(`Não foi possível marcar como impressa: ${error.message}`, { tone: "warn", ttl: 5000 });
+      else (isProduction ? setProdOrders : setItems)((prev) => prev.map((r) => r.id === id ? { ...r, printedAt: new Date().toISOString() } : r));
       window.print();
       setPrintingReq(null);
     }, 60);
-    return () => clearTimeout(t);
+    return () => { cancelled = true; clearTimeout(t); };
   }, [printingReq]);
 
   // Requisições com rateio aparecem em qualquer escopo cujas ops estejam no rateio
@@ -228,6 +226,7 @@ function Requests({ scope, pdv }) {
           requestedAt: o.createdAt,
           separatedAt: o.separatedAt,
           deliveredAt: o.issuedAt,
+          printedAt: o.printedAt,
           order: o,
         };
       })
@@ -545,6 +544,11 @@ function Requests({ scope, pdv }) {
             <h1 className="h-title" style={{ margin: 0 }}>{ownOnly ? "Minhas requisições" : "Requisições"}</h1>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {!pdv && !ownOnly && (
+              <CkBusyButton onClick={downloadRequestPrinter} title="Programa para Windows: imprime cada requisição nova sozinho e marca como impressa">
+                <I.Print size={14} />Baixar impressão automática
+              </CkBusyButton>
+            )}
             <button className="btn" onClick={() => setShowHistory(true)} title="Requisições por mês × operação">
               <I.Calendar size={14} />Resumo mensal
             </button>
@@ -612,7 +616,7 @@ function Requests({ scope, pdv }) {
                         onRevert={col.id === "separated" ? () => revertProd(c) : null}
                         reverting={revertingIds.has(c.id)}
                         onPrint={col.id === "pending" ? () => setPrintingReq(c) : null}
-                        printed={printedIds.has(c.id)}
+                        printed={!!c.printedAt}
                         onEdit={col.id === "pending" ? () => setEditingProd(c) : null}
                       />
                     ))}
@@ -628,7 +632,7 @@ function Requests({ scope, pdv }) {
                         reverting={revertingIds.has(r.id)}
                         onEdit={col.id === "pending" ? () => setEditingReq(r) : null}
                         onPrint={!ownOnly && col.id === "pending" ? () => setPrintingReq(r) : null}
-                        printed={printedIds.has(r.id)}
+                        printed={!!r.printedAt}
                       />
                     ))}
                   </div>
@@ -729,8 +733,8 @@ function Requests({ scope, pdv }) {
                         {r.status === "pending" && (
                           <>
                             {!ownOnly && <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setPrintingReq(r)}
-                                    title={printedIds.has(r.id) ? "Reimprimir (já impresso)" : "Imprimir"}>
-                              {printedIds.has(r.id) ? <span aria-label="já impresso">✅</span> : <I.Print size={11} />}
+                                    title={r.printedAt ? "Reimprimir (já impresso)" : "Imprimir"}>
+                              {r.printedAt ? <span aria-label="já impresso">✅</span> : <I.Print size={11} />}
                             </button>}
                             <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setEditingReq(r)}>
                               <I.Edit size={11} />Editar
@@ -1386,6 +1390,48 @@ function RequestCard({ r, userName, onAdvance, canAdvance, advancing, onRevert, 
     </div>
   );
 }
+
+// ===== Conexão do programa do Windows (App.jsx: ?impressora=<porta>&desafio=<hash>&pc=<nome>) =====
+// O programa abre esta tela no navegador. Com o login daqui, autoriza o computador e leva o código de volta
+// ao próprio programa, em 127.0.0.1. Só pergunta algo a quem imprime em mais de uma unidade.
+function RequestPrinterConnect({ link, user, onLogout }) {
+  const dbStatus = useDbStatus();
+  const canPrint = (u) => ["requests", "stock"].every((m) => getAllowedModules(u).includes(m));
+  const units = (user.tenants?.length ? user.tenants : [{ id: user.tenantId, name: user.tenantName, role: user.role, modules: user.modules }])
+    .filter((t) => t.id && canPrint({ tenantId: t.id, role: user.isSuperadmin ? user.role : t.role, modules: t.modules ?? null, isSuperadmin: user.isSuperadmin }));
+  const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const connect = async (unit) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setError("");
+    const { data, error: err } = await dbAuthorizeRequestPrinter(unit.id, link.challenge, link.device);
+    if (data?.code) { window.location.replace(`http://127.0.0.1:${link.port}/?code=${data.code}`); return; }
+    busyRef.current = false;
+    setError(err?.message || "Não foi possível conectar");
+  };
+  const only = units.length === 1 ? units[0] : null;
+  useEffect(() => { if (only && dbStatus.isOnline) connect(only); }, [dbStatus.isOnline]);
+
+  const btn = { height: 48, justifyContent: "center" };
+  const [title, text] = error ? ["Não conectou", error]
+    : units.length === 0 ? ["Esta conta não imprime requisições", "É preciso ter Requisições e Estoque. Entre com outra conta ou fale com o administrador."]
+    : only ? ["Conectando a impressão…", `${only.name} · ${user.name}`]
+    : ["Qual unidade este computador imprime?", `Você entrou como ${user.name}.`];
+  return (
+    <div style={{ minHeight: "100vh", display: "grid", placeContent: "center", justifyItems: "center", gap: 18, padding: 24, textAlign: "center", background: "var(--bg-0)" }}>
+      <h1 className="h-title" style={{ margin: 0 }}>{title}</h1>
+      <div role="status" style={{ maxWidth: 460, fontSize: 16, lineHeight: 1.45, color: "var(--fg-1)" }}>{text}</div>
+      <div style={{ display: "grid", gap: 10, minWidth: 280 }}>
+        {(error || !only) && units.map((u) => (
+          <CkBusyButton key={u.id} variant="primary" style={btn} disabled={!dbStatus.isOnline} onClick={() => connect(u)}>{only ? "Tentar de novo" : u.name}</CkBusyButton>
+        ))}
+        {(error || !units.length) && <CkBusyButton style={btn} onClick={onLogout}>Entrar com outra conta</CkBusyButton>}
+      </div>
+    </div>
+  );
+}
+window.RequestPrinterConnect = RequestPrinterConnect;
 
 // ===== Cupom térmico para impressão (visível apenas em @media print) =====
 // Renderizado via portal direto no <body> para escapar de containers posicionados

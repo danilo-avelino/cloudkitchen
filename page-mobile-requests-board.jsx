@@ -91,7 +91,7 @@ function MobileRequestsBoard({ scope = "all", onNew }) {
         items: (o.inputs || []).map((l) => [l.name, `${l.qty.toLocaleString("pt-BR")} ${l.unit}`, l.itemId]),
         itemsCount: (o.inputs || []).length,
         total: "R$ " + (totalNum || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-        notes: o.notes, requestedAt: o.createdAt, separatedAt: o.separatedAt, deliveredAt: o.issuedAt,
+        notes: o.notes, requestedAt: o.createdAt, separatedAt: o.separatedAt, deliveredAt: o.issuedAt, printedAt: o.printedAt,
       };
     }).filter(Boolean);
   }, [prodOrders, stockItems, ownOnly]);
@@ -247,7 +247,7 @@ function MobileRequestsBoard({ scope = "all", onNew }) {
                   <span className="tnum" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 600 }}>{c.total}</span>
                 </div>
                 <div style={{ fontSize: 12.5, color: "var(--fg-2)", marginTop: 6 }}>
-                  {c.itemsCount} {c.itemsCount === 1 ? "insumo" : "insumos"}
+                  {c.itemsCount} {c.itemsCount === 1 ? "insumo" : "insumos"}{c.status === "pending" && c.printedAt ? " · impressa ✅" : ""}
                   {c.notes ? ` · ${c.notes}` : ""}
                 </div>
               </MobileCard>
@@ -336,7 +336,7 @@ function RequestCard({ r, onTap }) {
         {r.total && <span className="tnum" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 600 }}>{r.total}</span>}
       </div>
       <div className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)", marginTop: 6, paddingLeft: 17 }}>
-        {r.code || r.id} · {(r.items?.length || 0)} {(r.items?.length || 0) === 1 ? "item" : "itens"} · {r.by || "—"} · {_reqTime(r)}
+        {r.code || r.id} · {(r.items?.length || 0)} {(r.items?.length || 0) === 1 ? "item" : "itens"} · {r.by || "—"} · {_reqTime(r)}{r.status === "pending" && r.printedAt ? " · impressa ✅" : ""}
       </div>
     </MobileCard>
   );

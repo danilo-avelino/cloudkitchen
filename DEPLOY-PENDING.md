@@ -5,6 +5,21 @@
 > tests** (seção 3) e os **commits** do front (seção 4) — este último só com
 > pedido explícito.
 
+## ⏳ Backend no ar em 2026-12-31, falta commit do front — Impressão automática das requisições (programa do Windows)
+
+| # | Arquivo | O que faz |
+|---|---------|-----------|
+| 0 | `supabase/migrations/20261231033736_request_printer.sql` | ✅ aplicada. `printed_at` em `kitchen_requests` e `production_orders` (o "impresso" saiu do localStorage), tabela `request_printers` (um computador ativo por unidade, só service_role) e `production_orders` no Realtime. |
+| 1 | `supabase/functions/request-printer/` | ✅ deployada (`verify_jwt = false`). `authorize` (JWT do navegador), `poll` (marca as impressas e devolve os cupons prontos), `disconnect`. Não mexe em status. |
+| 2 | `windows/impressao-requisicoes/`, `public/impressao-requisicoes.exe` | Programa de bandeja. Como gerar o `.exe`: README da pasta. |
+| 3 | `page-requests.jsx`, `page-mobile-requests-board.jsx`, `src/App.jsx`, `lib-supabase.jsx` | Botão "Baixar impressão automática", tela que conecta o programa (`?impressora=&desafio=&pc=`), ✅ lido do banco. |
+
+**Verificações:**
+- [x] Programa real contra servidor simulado (entrar, imprimir, marcar, queda, desconexão) e contra a função em produção numa unidade de teste (desfeito).
+- [x] Instalar, abrir de novo e atualizar por cima; Microsoft Defender sem alerta.
+- [x] Telas com dados simulados; `npm test` e build.
+- [ ] Depois do push: baixar pelo botão, entrar com login real e imprimir uma requisição na térmica.
+
 ## ⏳ Aplicado e publicado em 2026-12-29, faltam testes com login — Agentes de IA: cada login conecta o próprio agente (Muse)
 
 | # | Arquivo | O que faz |

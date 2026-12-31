@@ -48,3 +48,7 @@ testsprite_tests/
 
 # Supabase CLI · cache local (não deve ser commitado)
 supabase/.temp/
+
+# Programa do Windows (compilação)
+windows/**/bin/
+windows/**/obj/

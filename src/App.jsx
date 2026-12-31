@@ -48,6 +48,12 @@ const KITCHEN_SLUG = "cozinha";
 const bonusTvKey = () => (_hashSlug() === BONUS_SLUG && new URLSearchParams(window.location.hash.split("?")[1] || "").get("k")) || null;
 // Programa do Windows: só o PDV, em tela cheia. Os outros módulos não abrem nele, nem pelo endereço.
 const PDV_APP = new URLSearchParams(window.location.search).get("pdv") === "1";
+// Aberto pelo programa do Windows que imprime as requisições: devolve o login daqui para ele (RequestPrinterConnect).
+const PRINTER_LINK = (() => {
+  const p = new URLSearchParams(window.location.search);
+  const port = Number(p.get("impressora")), challenge = p.get("desafio") || "";
+  return Number.isInteger(port) && port >= 1024 && port <= 65535 && /^[0-9a-f]{64}$/.test(challenge) ? { port, challenge, device: p.get("pc") || "" } : null;
+})();
 const _hashSlug = () => window.location.hash.replace(/^#\/?/, "").split(/[/?#]/)[0].trim();
 const pageFromHash = () => { try { return SLUG_TO_PAGE[_hashSlug()] || null; } catch { return null; } };
 
@@ -217,6 +223,8 @@ export function App() {
       </>
     );
   }
+
+  if (PRINTER_LINK) return <window.RequestPrinterConnect link={PRINTER_LINK} user={user} onLogout={handleLogout} />;
 
   if ((PDV_APP || rawHash === KITCHEN_SLUG) && !modules.includes("pdv")) {
     return (

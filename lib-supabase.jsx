@@ -1041,6 +1041,7 @@ function mapKitchenRequestFromDb(row) {
     requestedAt: row.requested_at,
     separatedAt: row.separated_at || null,
     deliveredAt: row.delivered_at || null,
+    printedAt: row.printed_at || null,
     items:     (row.items || []).map((it) => [
       it.display_name,
       `${Number(it.qty)} ${it.unit}`,
@@ -1057,7 +1058,7 @@ async function dbListKitchenRequests(tenantId, options = {}) {
   if (!isDbOnline() || !_client) return { data: null, source: "mock", error: null };
   let q = _client.from("kitchen_requests")
     .select(`
-      id, code, status, priority, requested_by, requested_by_name, requested_at, separated_at, delivered_at, notes,
+      id, code, status, priority, requested_by, requested_by_name, requested_at, separated_at, delivered_at, printed_at, notes,
       operation_id, is_shared, splits,
       operation:operations(id, slug, name, short_label),
       items:kitchen_request_items(id, display_name, qty, unit, unit_cost, line_cost, stock_item_id, sort_order)
@@ -1212,6 +1213,33 @@ async function dbUpdateKitchenRequestStatus(id, status, userId) {
   if (status === "pending") { update.separated_at = null; update.separated_by = null; }
   const { error } = await _client.from("kitchen_requests").update(update).eq("id", id);
   return { error };
+}
+
+// Marca como impressa (requisição ou solicitação da Produção). Não muda o status.
+async function dbMarkRequestPrinted(id, isProduction) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const { error } = await _client.from(isProduction ? "production_orders" : "kitchen_requests")
+    .update({ printed_at: new Date().toISOString() }).eq("id", id);
+  return { error };
+}
+
+// Autoriza o programa do Windows que imprime sozinho. Devolve { code }, que só serve ao computador que pediu.
+async function dbAuthorizeRequestPrinter(tenantId, challenge, device) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("Sem conexão") };
+  try {
+    const { data: { session } } = await _client.auth.getSession();
+    if (!session) return { data: null, error: new Error("Entre de novo no sistema") };
+    const res = await fetch(window.SK_CONFIG?.supabaseUrl + "/functions/v1/request-printer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + session.access_token },
+      body: JSON.stringify({ action: "authorize", tenantId, challenge, device }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { data: null, error: new Error(json?.error || `[${res.status}] ${res.statusText}`) };
+    return { data: json, error: null };
+  } catch (e) {
+    return { data: null, error: e };
+  }
 }
 
 async function dbDeleteKitchenRequest(id) {
@@ -4158,7 +4186,7 @@ async function dbStaffDeleteSector(id) {
 // =====================================================================
 const _PROD_ORDER_FIELDS = `
   id, code, status, total_input_cost, input_weight, output_weight, yield_pct, waste_qty,
-  notes, created_by, separated_at, separated_by, issued_at, issued_by, completed_at, completed_by, created_at,
+  notes, created_by, printed_at, separated_at, separated_by, issued_at, issued_by, completed_at, completed_by, created_at,
   recipe_id, batches, planned_for, responsible_name, team_id, team:production_teams(name),
   inputs:production_order_inputs(id, stock_item_id, display_name, qty, unit, unit_cost, line_cost, returned_qty, sort_order),
   outputs:production_order_outputs(id, stock_item_id, display_name, expected_qty, returned_qty, weight_qty, cost_share, unit_cost, ref_value, expires_at, storage, sort_order)
@@ -4202,6 +4230,7 @@ function mapProductionOrderFromDb(row) {
     createdAt:   row.created_at,
     // 'draft' + separatedAt = separada (aguardando entrega no módulo Requisições)
     separatedAt: row.separated_at || null,
+    printedAt:   row.printed_at || null,
     issuedAt:    row.issued_at,
     completedAt: row.completed_at,
     inputs, outputs,
@@ -5501,6 +5530,7 @@ Object.assign(window, {
   dbListPaymentMethods,
   dbListRevenueEntries, dbInsertRevenueEntry, dbUpdateRevenueEntry, dbDeleteRevenueEntry,
   dbListKitchenRequests, dbCountKitchenRequestsPending, dbInsertKitchenRequest, dbUpdateKitchenRequestStatus, dbDeleteKitchenRequest,
+  dbMarkRequestPrinted, dbAuthorizeRequestPrinter,
   dbReplaceKitchenRequestItems,
   dbListFavoriteItems, dbAddFavoriteItem, dbRemoveFavoriteItem,
   dbListStockAlerts, dbMarkStockAlertsRead, dbMarkAllStockAlertsRead,
