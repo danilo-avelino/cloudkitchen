@@ -3,6 +3,7 @@
 // usa a tela standalone que já existe (#/mobile · MobileRequests), acionada pelo
 // botão do rodapé. Reaproveita as funções db* e a mesma regra de baixa na entrega
 // do desktop (page-requests.jsx): a baixa acontece na entrega (trigger no DB).
+import { useSupplyBoard, openDistribution } from "./supply-board.jsx";
 
 // `onNew`: usado quando o quadro abre por cima da tela de lançamento (#/mobile).
 function MobileRequestsBoard({ scope = "all", onNew }) {
@@ -24,6 +25,8 @@ function MobileRequestsBoard({ scope = "all", onNew }) {
   // Dividem o quadro com o mesmo ritual pendente → separada → entregue.
   const [prodOrders, setProdOrders] = useState([]);
   const [editingProd, setEditingProd] = useState(null);  // ajuste da separação
+  // Pedidos das unidades, na central. Mesmo quadro, com o aviso "Distribuição".
+  const supply = useSupplyBoard({ tenantId, online: dbStatus.isOnline, hidden: ownOnly, stockItems, onStock: setStockItems });
 
   useEffect(() => {
     if (dbStatus.state === "checking") return;
@@ -96,16 +99,16 @@ function MobileRequestsBoard({ scope = "all", onNew }) {
     }).filter(Boolean);
   }, [prodOrders, stockItems, ownOnly]);
 
-  const counts = useMemo(() => ({
-    pending: filtered.filter((r) => r.status === "pending").length + prodCards.filter((c) => c.status === "pending").length,
-    separated: filtered.filter((r) => r.status === "separated").length + prodCards.filter((c) => c.status === "separated").length,
-    delivered: filtered.filter((r) => r.status === "delivered").length + prodCards.filter((c) => c.status === "delivered").length,
-  }), [filtered, prodCards]);
+  const counts = useMemo(() => {
+    const all = [...filtered, ...prodCards, ...supply.cards];
+    const count = (status) => all.filter((r) => r.status === status).length;
+    return { pending: count("pending"), separated: count("separated"), delivered: count("delivered") };
+  }, [filtered, prodCards, supply.cards]);
 
   const list = filtered
     .filter((r) => r.status === tab)
     .sort((a, b) => String(b.requestedAt || b.requested_at || b.created_at || "").localeCompare(String(a.requestedAt || a.requested_at || a.created_at || "")));
-  const prodList = prodCards.filter((c) => c.status === tab);
+  const prodList = [...prodCards, ...supply.cards].filter((c) => c.status === tab);
 
   // Separar é só carimbo; entregar chama o issue da ordem e é o trigger do
   // banco que baixa os insumos (fora do CMV das marcas).
@@ -241,15 +244,17 @@ function MobileRequestsBoard({ scope = "all", onNew }) {
             {prodList.map((c) => (
               <MobileCard key={c.id} onClick={() => setDetail(c)}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: "var(--accent-soft)", color: "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>{c.team ? `Produção ${c.team}` : "Produção"}</span>
+                  <span style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: c.isSupply ? "var(--info-soft)" : "var(--accent-soft)", color: c.isSupply ? "var(--info)" : "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>{c.isSupply ? "Distribuição" : c.team ? `Produção ${c.team}` : "Produção"}</span>
                   <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)" }}>{c.code}</span>
                   <span style={{ flex: 1 }} />
                   <span className="tnum" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 600 }}>{c.total}</span>
                 </div>
+                {c.isSupply && <div style={{ fontSize: 14, fontWeight: 600, color: "var(--fg-0)", marginTop: 6 }}>{c.unit}</div>}
                 <div style={{ fontSize: 12.5, color: "var(--fg-2)", marginTop: 6 }}>
-                  {c.itemsCount} {c.itemsCount === 1 ? "insumo" : "insumos"}{c.status === "pending" && c.printedAt ? " · impressa ✅" : ""}
+                  {c.isSupply && c.day ? `Entrega ${c.day} · ` : ""}{c.itemsCount} {c.isSupply ? (c.itemsCount === 1 ? "item" : "itens") : c.itemsCount === 1 ? "insumo" : "insumos"}{c.status === "pending" && c.printedAt ? " · impressa ✅" : ""}
                   {c.notes ? ` · ${c.notes}` : ""}
                 </div>
+                {c.short?.length > 0 && <div style={{ fontSize: 12.5, color: "var(--warn)", marginTop: 4 }}>{c.short.length === 1 ? "1 item" : `${c.short.length} itens`} com falta</div>}
               </MobileCard>
             ))}
             {list.map((r) => <RequestCard key={r.id} r={r} onTap={() => setDetail(r)} />)}
@@ -289,7 +294,20 @@ function MobileRequestsBoard({ scope = "all", onNew }) {
         />
       )}
 
-      {detail && !editingProd && (detail.isProduction ? (
+      {detail && !editingProd && (detail.isSupply ? (() => {
+        const c = supply.cards.find((x) => x.id === detail.id) || detail;
+        const act = (fn) => (supply.canSend ? async () => { await fn(c); setDetail(null); } : undefined);
+        return (
+          <RequestDetailSheet
+            r={c}
+            busy={supply.busy.has(c.id)}
+            onClose={() => setDetail(null)}
+            onAdvance={act(supply.advance)}
+            onRevert={act(supply.revert)}
+            onEdit={act(openDistribution)}
+          />
+        );
+      })() : detail.isProduction ? (
         <RequestDetailSheet
           r={prodCards.find((x) => x.id === detail.id) || detail}
           busy={advancing.has(detail.id)}
@@ -503,11 +521,13 @@ function RequestEditSheet({ r, stockItems, onClose, onSaved }) {
 
 function RequestDetailSheet({ r, busy, ownOnly, onClose, onAdvance, onRevert, onEdit }) {
   const m = _reqStatusMeta[r.status] || _reqStatusMeta.pending;
-  const advanceLabel = ownOnly ? null : r.status === "pending" ? "Marcar como separada" : r.status === "separated" ? "Confirmar entrega" : null;
+  const advanceLabel = ownOnly || !onAdvance ? null : r.status === "pending" ? "Marcar como separada" : r.status === "separated" ? "Confirmar entrega" : null;
   return (
     <BottomSheet
       title={`${r.code || r.id}`}
-      subtitle={r.isProduction
+      subtitle={r.isSupply
+        ? `Distribuição · ${r.unit} · ${r.itemsCount === 1 ? "1 item" : `${r.itemsCount} itens`} · ${r.total}`
+        : r.isProduction
         ? `🏭 Produção${r.team ? ` ${r.team}` : ""} · ${r.itemsCount} insumo(s) · ${r.total}`
         : `${_reqOpName(r)} · ${r.by || "—"} · ${_reqTime(r)}`}
       onClose={onClose}
@@ -524,8 +544,8 @@ function RequestDetailSheet({ r, busy, ownOnly, onClose, onAdvance, onRevert, on
               {ownOnly ? "Editar requisição" : "Ajustar quantidades"}
             </button>
           )}
-          {!ownOnly && r.status === "separated" && (
-            <button onClick={onRevert} style={{ width: "100%", height: 46, borderRadius: 10, background: "transparent", border: "1px solid var(--line)", color: "var(--fg-2)", fontSize: 14, fontWeight: 600 }}>
+          {!ownOnly && onRevert && r.status === "separated" && (
+            <button onClick={onRevert} disabled={busy} style={{ width: "100%", height: 46, borderRadius: 10, background: "transparent", border: "1px solid var(--line)", color: "var(--fg-2)", fontSize: 14, fontWeight: 600 }}>
               Voltar para pendente
             </button>
           )}
@@ -536,13 +556,18 @@ function RequestDetailSheet({ r, busy, ownOnly, onClose, onAdvance, onRevert, on
         <MBadge tone={m.t}>{m.l}</MBadge>
         {r.status === "delivered" && (
           <span style={{ fontSize: 11.5, color: "var(--fg-3)" }}>
-            {r.isProduction ? "Baixado · aguardando devolução na Produção" : "Estoque já baixado"}
+            {r.isSupply ? "Baixado · a unidade confere a chegada" : r.isProduction ? "Baixado · aguardando devolução na Produção" : "Estoque já baixado"}
           </span>
         )}
         {ownOnly && r.status === "separated" && (
           <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Já foi separada: não pode mais ser editada</span>
         )}
+        {r.isSupply && r.status !== "delivered" && (
+          <span style={{ fontSize: 12.5, color: "var(--fg-3)" }}>{[r.day && `Entrega ${r.day}`, r.isAuto && "Pedido automático", r.started && "Separação já começou"].filter(Boolean).join(" · ")}</span>
+        )}
       </div>
+      {r.isSupply && !onAdvance && r.status !== "delivered" && <div style={{ fontSize: 12.5, color: "var(--fg-3)", marginBottom: 12 }}>Para separar, o login precisa do módulo Distribuição.</div>}
+      {r.short?.length > 0 && <div style={{ fontSize: 13, lineHeight: 1.45, color: "var(--warn)", marginBottom: 12 }}>{r.status === "pending" && !r.started ? "Falta saldo, vai só" : "Vai com falta"}: {r.short.join(", ")}</div>}
       {r.notes && <div style={{ fontSize: 12.5, color: "var(--fg-2)", marginBottom: 12, padding: "8px 10px", background: "var(--bg-2)", borderRadius: 8 }}>{r.notes}</div>}
       <MSectionLabel>Itens</MSectionLabel>
       <div style={{ marginTop: 8, display: "flex", flexDirection: "column" }}>

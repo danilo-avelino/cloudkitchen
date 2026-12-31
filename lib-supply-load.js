@@ -106,3 +106,50 @@ export function suggestOrder(row, { loadDays, loadDate, now = new Date() }) {
   if (max > 0) return Math.max(Math.min(need, Math.round((max - have - inTransit) * 1000) / 1000), 0);
   return need;
 }
+
+// Pedidos das unidades como cartões do quadro de Requisições da central.
+//   pendente  = sem carga, ou com a separação começada em Distribuição e não terminada
+//   separada  = carga com todos os itens separados
+//   entregue  = carga que saiu hoje (a unidade ainda confere a chegada em Distribuição)
+// request: mapSupplyRequestFromDb + transfers (as cargas do pedido).
+// Vai só o que tem: o banco não envia item sem saldo, então o que falta fica em `short`.
+export function supplyCards(requests, stockItems, now = new Date()) {
+  const byId = new Map((stockItems || []).map((i) => [i.id, i]));
+  // Sem separador de milhar: "1.000 g" passaria por 1 g.
+  const num = (n) => n.toLocaleString("pt-BR", { useGrouping: false, maximumFractionDigits: 3 });
+  const cards = [];
+  for (const r of requests || []) {
+    if (!r.items.length) continue; // o cabeçalho é gravado antes dos itens
+    const live = (r.transfers || []).filter((t) => t.status !== "cancelled");
+    const transfer = live.find((t) => t.status === "draft") || live[0] || null;
+    const status = !transfer ? "pending"
+      : transfer.status === "draft" ? (transfer.items.length && transfer.items.every((i) => i.pickedAt) ? "separated" : "pending")
+      : "delivered";
+    if (status === "delivered" && new Date(transfer.sentAt).toDateString() !== now.toDateString()) continue;
+    const lines = transfer
+      ? transfer.items.map((i) => ({ itemId: i.fromItemId, name: i.name, unit: i.unit, ordered: i.orderedQty ?? i.qty, qty: i.qty }))
+      : r.items.map((i) => {
+        const it = byId.get(i.supplierItemId);
+        return { itemId: i.supplierItemId, name: it?.name || i.name, unit: i.unit, ordered: i.qty, qty: it ? Math.min(i.qty, Math.max(it.qty || 0, 0)) : i.qty };
+      });
+    const text = (l) => `${num(l.qty)} de ${num(l.ordered)} ${l.unit}`;
+    const short = lines.filter((l) => l.qty < l.ordered - 0.0001);
+    const cost = (q) => lines.reduce((s, l) => s + q(l) * (byId.get(l.itemId)?.cost || 0), 0);
+    const totalNum = status === "pending" ? cost((l) => l.ordered) : transfer.totalValue ?? cost((l) => l.qty);
+    cards.push({
+      id: r.id, code: r.code, isSupply: true, status, unit: r.requesterName || "Unidade", isAuto: r.isAuto,
+      day: r.deliveryDate ? r.deliveryDate.split("-").reverse().slice(0, 2).join("/") : null,
+      started: status === "pending" && !!transfer,
+      items: lines.map((l) => [l.name, status !== "pending" && short.includes(l) ? text(l) : `${num(l.ordered)} ${l.unit}`, l.itemId]),
+      itemsCount: lines.length, lines, short: short.map((l) => `${l.name} (${text(l)})`),
+      // Muda quando a unidade corrige o pedido ou alguém corrige a carga em Distribuição.
+      sig: JSON.stringify(lines.map((l) => [l.itemId, l.ordered, transfer ? l.qty : null])),
+      totalNum, total: "R$ " + totalNum.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+      notes: r.notes, requestedAt: r.requestedAt,
+      separatedAt: status === "pending" ? null : transfer.items.map((i) => i.pickedAt).filter(Boolean).sort().pop() || null,
+      deliveredAt: status === "delivered" ? transfer.sentAt : null,
+      printedAt: r.printedAt, request: r, transfer,
+    });
+  }
+  return cards.sort((a, b) => new Date(a.requestedAt) - new Date(b.requestedAt));
+}

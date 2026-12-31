@@ -1215,11 +1215,14 @@ async function dbUpdateKitchenRequestStatus(id, status, userId) {
   return { error };
 }
 
-// Marca como impressa (requisição ou solicitação da Produção). Não muda o status.
-async function dbMarkRequestPrinted(id, isProduction) {
+// Marca como impressa (requisição, solicitação da Produção ou pedido da Distribuição). Não muda o status.
+async function dbMarkRequestPrinted(id, { isProduction, isSupply } = {}) {
   if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
-  const { error } = await _client.from(isProduction ? "production_orders" : "kitchen_requests")
+  let q = _client.from(isSupply ? "supply_requests" : isProduction ? "production_orders" : "kitchen_requests")
     .update({ printed_at: new Date().toISOString() }).eq("id", id);
+  // O banco recusa mexer no pedido da unidade depois que a separação começou.
+  if (isSupply) q = q.eq("status", "pending");
+  const { error } = await q;
   return { error };
 }
 
@@ -3699,13 +3702,13 @@ async function dbBillFileUrl(path, expiresInSeconds = 600) {
 // Contador no nome do canal: duas assinaturas no mesmo milissegundo com nome igual
 // recebem o mesmo canal, já assinado, e o .on() lança erro e derruba a tela.
 let _rtSeq = 0;
-function dbSubscribeTable(table, tenantId, callback, event = "*") {
+function dbSubscribeTable(table, tenantId, callback, event = "*", column = "tenant_id") {
   if (!_client) return () => {};
   const channel = _client
     .channel(`rt-${table}-${tenantId}-${++_rtSeq}`)
     .on(
       "postgres_changes",
-      { event, schema: "public", table, filter: `tenant_id=eq.${tenantId}` },
+      { event, schema: "public", table, filter: `${column}=eq.${tenantId}` },
       (payload) => {
         try { callback(payload); } catch (e) { console.warn("[realtime]", e); }
       },
@@ -5034,7 +5037,7 @@ async function dbSupplyTransferDestinations(ids) {
   return { data: map, error: null };
 }
 
-// Cria transferência em rascunho. items: [{fromItemId, name, qty, unit, orderedQty}]
+// Cria transferência em rascunho. items: [{fromItemId, name, qty, unit, orderedQty, pickedAt}]
 async function dbSupplyCreateTransfer(t) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   const { data: { session } = {} } = await _client.auth.getSession();
@@ -5054,6 +5057,7 @@ async function dbSupplyCreateTransfer(t) {
     display_name: it.name,
     qty:          Number(it.qty) || 0,
     ordered_qty:  it.orderedQty != null ? Number(it.orderedQty) : null,
+    picked_at:    it.pickedAt || null,
     unit:         it.unit || "un",
     sort_order:   i,
   }));
@@ -5210,7 +5214,7 @@ async function dbSupplyDeleteTransfer(id) {
 
 const _SUPPLY_REQUEST_FIELDS = `
   id, central_tenant_id, requester_tenant_id, supplier_tenant_id, requester_name, supplier_name,
-  code, status, notes, rejection_reason, requested_at, responded_at, created_at, delivery_date, is_auto,
+  code, status, notes, rejection_reason, requested_at, responded_at, created_at, delivery_date, is_auto, printed_at,
   items:supply_request_items(id, supplier_item_id, display_name, qty, unit, sort_order)
 `;
 
@@ -5230,6 +5234,7 @@ function mapSupplyRequestFromDb(row) {
     requestedAt: row.requested_at,
     respondedAt: row.responded_at,
     isAuto: !!row.is_auto,
+    printedAt: row.printed_at || null,
     items: (row.items || []).slice()
       .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
       .map((it) => ({
@@ -5248,6 +5253,21 @@ async function dbSupplyListRequests(tenantId, { limit = 300 } = {}) {
     .limit(limit);
   if (error) return { data: null, error };
   return { data: (data || []).map(mapSupplyRequestFromDb), error: null };
+}
+
+// Pedidos que esta central tem para atender, com as cargas de cada um: os abertos e os
+// concluídos hoje. Alimenta o quadro de Requisições (supplyCards em lib-supply-load.js).
+async function dbSupplyListIncoming(tenantId) {
+  if (!isDbOnline() || !_client) return { data: null, error: new Error("Sem conexão") };
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const { data, error } = await _client.from("supply_requests")
+    .select(`${_SUPPLY_REQUEST_FIELDS}, transfers:supply_transfers(${_SUPPLY_TRANSFER_FIELDS})`)
+    .eq("supplier_tenant_id", tenantId)
+    .or(`status.in.(pending,approved),and(status.eq.fulfilled,updated_at.gte."${today.toISOString()}")`)
+    .order("requested_at", { ascending: true })
+    .limit(200);
+  if (error) return { data: null, error };
+  return { data: (data || []).map((r) => ({ ...mapSupplyRequestFromDb(r), transfers: (r.transfers || []).map(mapSupplyTransferFromDb) })), error: null };
 }
 
 // Cria solicitação. items: [{supplierItemId, name, qty, unit}]
@@ -5588,7 +5608,7 @@ Object.assign(window, {
   dbSupplyCatalog, dbSupplyListTransfers, dbSupplyTransferDestinations, dbSupplyCreateTransfer, dbSupplySendTransfer,
   dbSupplyReceiveTransfer, dbSupplyCancelTransfer, dbSupplyDeleteTransfer, dbSupplyItemLinks,
   dbSupplyDivergences,
-  dbSupplyListRequests, dbSupplyCreateRequest, dbSupplyUpdateRequestStatus,
+  dbSupplyListRequests, dbSupplyListIncoming, dbSupplyCreateRequest, dbSupplyUpdateRequestStatus,
   dbSupplyListLedger, dbSupplyLedgerAdjust,
   dbSupplyUnitsSummary, dbSupplyUnitAssortment, dbSupplyAssortmentAdd,
   dbSupplyAssortmentSet, dbSupplyAssortmentRemove, dbSupplyReplenishment,

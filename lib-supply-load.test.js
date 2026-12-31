@@ -1,7 +1,7 @@
 // Testes do cálculo de carregamento. Rodar: `node --test lib-supply-load.test.js`
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { upcomingLoadDates, cycleDaysAfter, daysUntil, loadQty, orderWindows, suggestOrder } from "./lib-supply-load.js";
+import { upcomingLoadDates, cycleDaysAfter, daysUntil, loadQty, orderWindows, suggestOrder, supplyCards } from "./lib-supply-load.js";
 
 // 2026-11-02 é uma segunda-feira
 const MON = new Date(2026, 10, 2, 15, 30);
@@ -79,4 +79,51 @@ test("sem dia de entrega: do mínimo até o máximo, negativo conta como zero", 
   assert.equal(suggestOrder({ ...row, qty: 17 }, {}), 0);
   assert.equal(suggestOrder({ ...row, ordered: 21 }, {}), 0);
   assert.equal(suggestOrder({ ...row, qty: 0, reorder: 0, max: 0 }, {}), 0);
+});
+
+// ---- Pedido da unidade no quadro de Requisições ----
+const NOW = new Date(2026, 11, 31, 15, 0);
+const STOCK = [{ id: "a", name: "Coca", qty: 19, cost: 40 }, { id: "b", name: "Guaraná", qty: 1, cost: 20 }, { id: "c", name: "Lemon", qty: -2, cost: 50 }];
+const REQ = {
+  id: "r1", code: "SOL-1", status: "pending", requesterName: "Dom Severino", requestedAt: "2026-12-31T09:00:00Z", deliveryDate: "2027-01-02", transfers: [],
+  items: [{ supplierItemId: "a", name: "Coca velha", qty: 6, unit: "un" }, { supplierItemId: "b", name: "Guaraná", qty: 2, unit: "un" }, { supplierItemId: "c", name: "Lemon", qty: 2, unit: "un" }],
+};
+const load = (patch, items = {}) => ({
+  id: "t1", status: "draft", totalValue: null, sentAt: null, ...patch,
+  items: [{ fromItemId: "a", name: "Coca", unit: "un", orderedQty: 6, qty: 6, pickedAt: "2026-12-31T10:00:00Z", ...items }, { fromItemId: "b", name: "Guaraná", unit: "un", orderedQty: 2, qty: 1, pickedAt: "2026-12-31T10:05:00Z" }],
+});
+const card = (patch) => supplyCards([{ ...REQ, ...patch }], STOCK, NOW)[0];
+
+test("pedido novo: pendente, mostra o pedido e avisa o que falta (negativo conta como zero)", () => {
+  const c = card({});
+  assert.equal(c.status, "pending");
+  assert.equal(c.day, "02/01");
+  assert.deepEqual(c.items[0], ["Coca", "6 un", "a"]);
+  assert.deepEqual(c.lines.map((l) => l.qty), [6, 1, 0]);
+  assert.deepEqual(c.short, ["Guaraná (1 de 2 un)", "Lemon (0 de 2 un)"]);
+  assert.equal(c.totalNum, 6 * 40 + 2 * 20 + 2 * 50);
+});
+
+test("carga separada pela metade continua pendente; completa vira separada", () => {
+  const half = card({ status: "approved", transfers: [load({}, { pickedAt: null })] });
+  assert.equal(half.status, "pending");
+  assert.equal(half.started, true);
+  const done = card({ status: "approved", transfers: [load({})] });
+  assert.equal(done.status, "separated");
+  assert.equal(done.separatedAt, "2026-12-31T10:05:00Z");
+  assert.deepEqual(done.items[1], ["Guaraná", "1 de 2 un", "b"]);
+  assert.equal(done.totalNum, 6 * 40 + 20);
+});
+
+test("entregue só no dia em que saiu; carga cancelada devolve o pedido para a fila", () => {
+  const sent = { status: "sent", totalValue: 260, sentAt: NOW.toISOString() };
+  assert.equal(card({ status: "approved", transfers: [load(sent)] }).status, "delivered");
+  assert.equal(card({ status: "fulfilled", transfers: [load({ ...sent, status: "received" })] }).totalNum, 260);
+  assert.equal(card({ status: "approved", transfers: [load({ ...sent, sentAt: new Date(2026, 11, 30).toISOString() })] }), undefined);
+  assert.equal(card({ status: "approved", transfers: [load({ ...sent, status: "cancelled" })] }).status, "pending");
+});
+
+test("pedido sem itens ainda está sendo gravado; correção da unidade muda a assinatura", () => {
+  assert.equal(card({ items: [] }), undefined);
+  assert.notEqual(card({}).sig, card({ items: [{ ...REQ.items[0], qty: 7 }, ...REQ.items.slice(1)] }).sig);
 });

@@ -1,5 +1,6 @@
 // Shell: sidebar + topbar + content area + toast wiring
 // (React + hooks vêm como globais via plugin injectLegacyGlobals do Vite)
+import { supplyCards } from "./lib-supply-load.js";
 
 // Catálogo único de módulos do app — espelha src/App.jsx e page-settings.jsx
 // "saas" é exclusivo do superadmin (gestão multi-tenant da plataforma).
@@ -138,12 +139,19 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
         const pend = prodRes?.data || [];
         setProdPending(pend.length);
         // Solicitação de insumo aguardando separação também é fila de Requisições.
-        setPendingReq(kitchenPending + (prodReqRes?.count || 0));
+        const queue = kitchenPending + (prodReqRes?.count || 0);
+        setPendingReq(queue);
         const oldestMs = pend.length
           ? Math.max(...pend.map((p) => Date.now() - new Date(p.issuedAt || Date.now()).getTime()))
           : 0;
         setProdPendingTone(oldestMs >= 12 * 3600000 ? "crit" : "warn");
-        setDistVis(ctx?.tenant?.kind === "distribution_center" || memRes?.data?.member === true);
+        const isCentral = ctx?.tenant?.kind === "distribution_center";
+        setDistVis(isCentral || memRes?.data?.member === true);
+        // Na central, os pedidos das unidades entram na mesma fila.
+        if (isCentral && !requestsOwnOnly(user)) {
+          const { data } = await dbSupplyListIncoming(user.tenantId);
+          if (!cancelled) setPendingReq(queue + supplyCards(data, []).filter((c) => c.status === "pending").length);
+        }
       } catch (e) {
         console.warn("[sidebar] falha ao carregar badges:", e);
       }

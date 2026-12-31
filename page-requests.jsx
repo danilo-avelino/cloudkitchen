@@ -1,4 +1,5 @@
 // Requests page — Kanban Pendente → Separada → Entregue
+import { useSupplyBoard, openDistribution } from "./supply-board.jsx";
 
 // Formata timestamps (requested_at / separated_at / delivered_at) para a coluna da Lista.
 // Mesmo dia → "HH:mm". Outro dia → "dd/mm HH:mm". Sem valor → "—".
@@ -82,6 +83,8 @@ function Requests({ scope, pdv }) {
   // dividem o quadro — pendente → separada → entregue, mesmo ritual.
   const [prodOrders, setProdOrders] = useState([]);
   const [editingProd, setEditingProd] = useState(null);  // ajuste da separação
+  // Pedidos das unidades, na central. Mesmo quadro, com o aviso "Distribuição".
+  const supply = useSupplyBoard({ tenantId, online: dbStatus.isOnline, hidden: ownOnly, stockItems, onStock: setStockItems });
 
   // Carrega do DB quando online
   useEffect(() => {
@@ -155,16 +158,16 @@ function Requests({ scope, pdv }) {
   // template, abrimos o diálogo nativo de impressão, e limpamos depois.
   useEffect(() => {
     if (!printingReq) return;
-    const { id, isProduction } = printingReq;
+    const { id, isProduction, isSupply } = printingReq;
     let cancelled = false;
     const t = setTimeout(async () => {
       // Marca ANTES de imprimir: window.print() bloqueia até o diálogo fechar e
       // nada garante que o que vem depois rode (ver o guard de impressão em
       // useIsMobile). No banco, para o programa do Windows não imprimir de novo.
-      const { error } = source === "db" ? await dbMarkRequestPrinted(id, isProduction) : {};
+      const { error } = source === "db" ? await dbMarkRequestPrinted(id, { isProduction, isSupply }) : {};
       if (cancelled) return;
       if (error) window.showToast(`Não foi possível marcar como impressa: ${error.message}`, { tone: "warn", ttl: 5000 });
-      else (isProduction ? setProdOrders : setItems)((prev) => prev.map((r) => r.id === id ? { ...r, printedAt: new Date().toISOString() } : r));
+      else (isSupply ? supply.setRequests : isProduction ? setProdOrders : setItems)((prev) => prev.map((r) => r.id === id ? { ...r, printedAt: new Date().toISOString() } : r));
       window.print();
       setPrintingReq(null);
     }, 60);
@@ -178,15 +181,6 @@ function Requests({ scope, pdv }) {
         r.op === scope ||
         (r.splits && r.splits.some((s) => s.op === scope))
       );
-
-  // Contagem de hoje · só requisições com timestamp do dia civil corrente
-  const todayCount = useMemo(() => {
-    const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
-    return filtered.filter((r) => {
-      const iso = r.requestedAt || r.requested_at || r.created_at;
-      return iso && new Date(iso) >= startOfToday;
-    }).length;
-  }, [filtered]);
 
   const cols = [
     { id: "pending",   label: "Pendente",   tone: "warn", desc: "aguardando separação" },
@@ -517,7 +511,15 @@ function Requests({ scope, pdv }) {
     }
   };
 
-  const pendingCount = filtered.filter((r) => r.status === "pending").length;
+  // Requisições, Produção e Distribuição: o cabeçalho e a aba Lista contam tudo o que o quadro mostra.
+  const listed = [...prodCards, ...supply.cards, ...filtered];
+  const pendingCount = listed.filter((r) => r.status === "pending").length;
+  // Contagem de hoje · só o que tem timestamp do dia civil corrente
+  const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
+  const todayCount = listed.filter((r) => {
+    const iso = r.requestedAt || r.requested_at || r.created_at;
+    return iso && new Date(iso) >= startOfToday;
+  }).length;
   // Contagem por coluna · mesmo critério do quadro (Entregue = só as de hoje)
   const colCounts = (() => {
     const todayStr = new Date().toDateString();
@@ -528,7 +530,7 @@ function Requests({ scope, pdv }) {
         if (col.id !== "delivered") return true;
         const t = r.deliveredAt || r.requestedAt;
         return !!t && new Date(t).toDateString() === todayStr;
-      }).length + prodCards.filter((c) => c.status === col.id).length;
+      }).length + [...prodCards, ...supply.cards].filter((c) => c.status === col.id).length;
     }
     return out;
   })();
@@ -560,7 +562,7 @@ function Requests({ scope, pdv }) {
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
           <Tabs value={view} onChange={setView} options={[
             { id: "kanban", label: "Quadro" },
-            { id: "list",   label: "Lista",  count: filtered.length },
+            { id: "list",   label: "Lista",  count: listed.length },
             { id: "history", label: "Histórico", count: filtered.filter((r) => r.status === "delivered").length },
           ]} />
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14, fontSize: 12.5, color: "var(--fg-2)" }}>
@@ -595,18 +597,19 @@ function Requests({ scope, pdv }) {
                 return true;
               });
               const colProd = prodCards.filter((c) => c.status === col.id);
+              const colSupply = supply.cards.filter((c) => c.status === col.id);
               return (
                 <section key={col.id} aria-label={col.label} style={{ display: "flex", flexDirection: "column", background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: "var(--r-card)", overflow: "hidden", minHeight: 200 }}>
                   <div style={{ padding: "14px 16px 12px", display: "flex", flexDirection: "column", gap: 2 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <span style={{ width: 8, height: 8, borderRadius: "50%", background: `var(--${col.tone})` }} />
                       <h2 style={{ margin: 0, fontSize: 14.5, fontWeight: 600, letterSpacing: "-0.01em" }}>{col.label}</h2>
-                      <span className="tnum" style={{ fontSize: 12, fontWeight: 600, color: "var(--fg-2)", background: "var(--bg-3)", borderRadius: 999, padding: "1px 8px" }}>{colItems.length + colProd.length}</span>
+                      <span className="tnum" style={{ fontSize: 12, fontWeight: 600, color: "var(--fg-2)", background: "var(--bg-3)", borderRadius: 999, padding: "1px 8px" }}>{colItems.length + colProd.length + colSupply.length}</span>
                     </div>
                     <div style={{ fontSize: 12.5, color: "var(--fg-3)", paddingLeft: 16 }}>{col.desc}</div>
                   </div>
                   <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, padding: "0 10px 12px", overflow: "auto" }} className="stagger">
-                    {colItems.length === 0 && colProd.length === 0 && <div style={{ fontSize: 12.5, color: "var(--fg-3)", textAlign: "center", padding: "28px 12px", border: "1px dashed var(--line-strong)", borderRadius: 12 }}>Nada aqui</div>}
+                    {colItems.length === 0 && colProd.length === 0 && colSupply.length === 0 && <div style={{ fontSize: 12.5, color: "var(--fg-3)", textAlign: "center", padding: "28px 12px", border: "1px dashed var(--line-strong)", borderRadius: 12 }}>Nada aqui</div>}
                     {colProd.map((c) => (
                       <ProductionRequestCard
                         key={c.id}
@@ -620,6 +623,23 @@ function Requests({ scope, pdv }) {
                         onEdit={col.id === "pending" ? () => setEditingProd(c) : null}
                       />
                     ))}
+                    {colSupply.map((c) => {
+                      const can = supply.canSend && col.id !== "delivered";
+                      return (
+                        <ProductionRequestCard
+                          key={c.id}
+                          c={c}
+                          locked={!supply.canSend}
+                          onAdvance={can ? () => supply.advance(c) : null}
+                          advancing={supply.busy.has(c.id)}
+                          onRevert={can && col.id === "separated" ? () => supply.revert(c) : null}
+                          reverting={supply.busy.has(c.id)}
+                          onPrint={can && col.id === "pending" ? () => setPrintingReq(c) : null}
+                          printed={!!c.printedAt}
+                          onEdit={can && !pdv ? openDistribution : null}
+                        />
+                      );
+                    })}
                     {colItems.map((r) => (
                       <RequestCard
                         key={r.id}
@@ -660,20 +680,22 @@ function Requests({ scope, pdv }) {
               </tr>
             </thead>
             <tbody>
-              {/* Solicitações da Produção primeiro — são a fila da casa, não de
-                  uma marca, e por isso ignoram o filtro de operação. */}
-              {prodCards.map((c) => {
+              {/* Solicitações da Produção e pedidos da Distribuição primeiro — são a
+                  fila da casa, não de uma marca, e por isso ignoram o filtro de operação. */}
+              {[...prodCards, ...supply.cards].map((c) => {
+                const can = !c.isSupply || supply.canSend;
+                const busy = c.isSupply ? supply.busy.has(c.id) : advancingIds.has(c.id);
                 const tone = c.status === "pending" ? "warn" : c.status === "delivered" ? "ok" : "info";
                 const lbl = { pending: "Pendente", separated: "Separada", delivered: "Entregue" }[c.status];
                 return (
                   <tr key={c.id}>
                     <td>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--accent-bright)" }} />
-                        Produção
+                        <span style={{ width: 8, height: 8, borderRadius: "50%", background: c.isSupply ? "var(--info)" : "var(--accent-bright)" }} />
+                        {c.isSupply ? "Distribuição" : "Produção"}
                       </span>
                     </td>
-                    <td className="dim tnum" style={{ fontSize: 12 }}>{c.code}</td>
+                    <td className="dim tnum" style={{ fontSize: 12 }}>{c.isSupply ? `${c.unit} · ${c.code}` : c.code}</td>
                     <td className="num">{c.itemsCount}</td>
                     <td className="num">{c.total}</td>
                     <td className="dim" />
@@ -683,15 +705,15 @@ function Requests({ scope, pdv }) {
                     <td><span className="badge" data-tone={tone}>{lbl}</span></td>
                     <td>
                       <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-                        {c.status === "pending" && (
-                          <button className="btn" data-variant="ghost" data-size="sm" onClick={() => setEditingProd(c)}>
+                        {can && c.status === "pending" && !(c.isSupply && pdv) && (
+                          <button className="btn" data-variant="ghost" data-size="sm" onClick={() => (c.isSupply ? openDistribution() : setEditingProd(c))}>
                             <I.Edit size={11} />Ajustar
                           </button>
                         )}
-                        {c.status !== "delivered" && (
-                          <button className="btn" data-variant="ghost" data-size="sm" disabled={advancingIds.has(c.id)}
-                                  onClick={() => advanceProd(c)}>
-                            {c.status === "pending" ? "Separar" : "Entregar"} <I.ChevronR size={11} />
+                        {can && c.status !== "delivered" && (
+                          <button className="btn" data-variant="ghost" data-size="sm" disabled={busy}
+                                  onClick={() => (c.isSupply ? supply.advance(c) : advanceProd(c))}>
+                            {busy ? "Carregando…" : c.status === "pending" ? "Separar" : "Entregar"} <I.ChevronR size={11} />
                           </button>
                         )}
                       </div>
@@ -1216,14 +1238,27 @@ function ProductionRequestEditModal({ card, stockItems, onClose, onSaved }) {
 // Card da solicitação de insumos da Produção. Mesma linguagem visual do card de
 // requisição, sem operação/rateio (a produção não é de uma marca) e sem edição
 // — quem monta a lista é a tela de Produção, aqui só se separa e entrega.
-function ProductionRequestCard({ c, onAdvance, advancing, onRevert, reverting, onPrint, printed, onEdit }) {
+// O pedido de uma unidade (c.isSupply) usa o mesmo card, com o aviso "Distribuição".
+function ProductionRequestCard({ c, onAdvance, advancing, onRevert, reverting, onPrint, printed, onEdit, locked }) {
+  const hint = !c.isSupply
+    ? (c.status === "separated" ? "A entrega baixa os insumos e manda o lote para a fila de devolução da Produção." : null)
+    : c.status === "delivered" ? "A unidade confere a chegada na Distribuição."
+    : locked ? "Para separar, o login precisa do módulo Distribuição."
+    : c.status === "separated" ? "A entrega baixa o estoque e manda a carga para a unidade conferir."
+    : c.started ? "A separação já começou na tela de Distribuição." : null;
   return (
-    <div style={{ background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 12, padding: 14, display: "flex", flexDirection: "column", gap: 12, borderColor: "var(--accent-line)" }}>
+    <div style={{ background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 12, padding: 14, display: "flex", flexDirection: "column", gap: 12, borderColor: c.isSupply ? "var(--info-line)" : "var(--accent-line)" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: "var(--accent-soft)", color: "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>{c.team ? `Produção ${c.team}` : "Produção"}</span>
+        <span style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: c.isSupply ? "var(--info-soft)" : "var(--accent-soft)", color: c.isSupply ? "var(--info)" : "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>{c.isSupply ? "Distribuição" : c.team ? `Produção ${c.team}` : "Produção"}</span>
         <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{c.code}</span>
         <span style={{ flex: 1 }} />
       </div>
+      {c.isSupply && (
+        <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--fg-0)" }}>
+          {c.unit}
+          {(c.day || c.isAuto) && <div style={{ fontSize: 12, fontWeight: 400, color: "var(--fg-3)", marginTop: 2 }}>{[c.day && `Entrega ${c.day}`, c.isAuto && "Pedido automático"].filter(Boolean).join(" · ")}</div>}
+        </div>
+      )}
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
         {c.items.slice(0, 3).map((it, i) => (
           <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13 }}>
@@ -1233,6 +1268,11 @@ function ProductionRequestCard({ c, onAdvance, advancing, onRevert, reverting, o
         ))}
         {c.items.length > 3 && <div style={{ fontSize: 12, color: "var(--fg-3)" }}>+{c.items.length - 3} itens</div>}
       </div>
+      {c.short?.length > 0 && (
+        <div style={{ fontSize: 12.5, lineHeight: 1.45, color: "var(--warn)" }}>
+          {c.status === "pending" && !c.started ? "Falta saldo, vai só" : "Vai com falta"}: {c.short.join(", ")}
+        </div>
+      )}
       {c.notes && (
         <div style={{
           padding: "8px 10px", borderRadius: 8,
@@ -1269,7 +1309,7 @@ function ProductionRequestCard({ c, onAdvance, advancing, onRevert, reverting, o
           )}
           {onEdit && (
             <button className="btn" data-size="sm" onClick={onEdit}
-                    title="Faltou insumo? Ajuste para o que realmente saiu"
+                    title={c.isSupply ? "Mudar quantidades na tela de Distribuição" : "Faltou insumo? Ajuste para o que realmente saiu"}
                     style={{ justifyContent: "center", display: "inline-flex", alignItems: "center", gap: 4 }}>
               <I.Edit size={11} />Ajustar
             </button>
@@ -1284,11 +1324,7 @@ function ProductionRequestCard({ c, onAdvance, advancing, onRevert, reverting, o
           )}
         </div>
       )}
-      {c.status === "separated" && (
-        <div style={{ fontSize: 12, color: "var(--fg-3)", lineHeight: 1.45 }}>
-          A entrega baixa os insumos e manda o lote para a fila de devolução da Produção.
-        </div>
-      )}
+      {hint && <div style={{ fontSize: 12, color: "var(--fg-3)", lineHeight: 1.45 }}>{hint}</div>}
     </div>
   );
 }
@@ -1445,14 +1481,20 @@ function PrintTicket({ request, userName, tenantName }) {
     <div className="print-area">
       <div className="rule-double" />
       <div className="center bold">{headerName}</div>
-      <div className="center">{request.isProduction ? "Separação para produção" : "Requisição interna"}</div>
+      <div className="center">{request.isSupply ? "Pedido de distribuição" : request.isProduction ? "Separação para produção" : "Requisição interna"}</div>
       <div className="rule-double" />
 
       <div className="row">
-        <span>{request.isProduction ? fmtReqStamp(request.requestedAt) : request.at}</span>
-        {request.isProduction && <span className="bold">{request.code}</span>}
+        <span>{request.isProduction || request.isSupply ? fmtReqStamp(request.requestedAt) : request.at}</span>
+        {(request.isProduction || request.isSupply) && <span className="bold">{request.code}</span>}
       </div>
-      {request.isProduction ? (
+      {request.isSupply ? (
+        <>
+          <div className="bold">Para: {request.unit}</div>
+          {request.day && <div className="row"><span>Entrega:</span><span className="bold">{request.day}</span></div>}
+          {request.isAuto && <div>Pedido automático</div>}
+        </>
+      ) : request.isProduction ? (
         <div className="row">
           <span>Destino:</span>
           <span className="bold">PRODUÇÃO{request.team ? ` ${request.team.toUpperCase()}` : ""}</span>

@@ -5,6 +5,17 @@
 > tests** (seção 3) e os **commits** do front (seção 4) — este último só com
 > pedido explícito.
 
+## ⏳ Publicado em 2026-12-31, falta teste com login — Pedidos da Distribuição dentro de Requisições
+
+O pedido da unidade aparece no quadro de Requisições da central com o selo "Distribuição". É o mesmo registro da tela Distribuição, não uma cópia: a baixa acontece uma vez, na entrega, e fica fora do CMV.
+
+- [x] Aplicada em 2026-12-31: `20261231173117_supply_requests_realtime.sql`, `supply_requests` e `supply_transfers` no Realtime.
+- [x] Aplicada em 2026-12-31: `20261231173204_fix_supply_transfer_cascade_delete.sql`, apagar uma carga em rascunho com itens dava erro ("transferência não encontrada") e travava o "Desfazer separação" da Distribuição.
+- [x] Ciclo separar, voltar e entregar no banco real com rollback; telas (computador e celular) com dados simulados; `npm test` e build.
+- [x] Commit e publicação: `supply-board.jsx` (novo), `page-requests.jsx`, `page-mobile-requests-board.jsx`, `lib-supabase.jsx`, `lib-supply-load.js`, `lib-supply-load.test.js`, `shell.jsx` e as duas migrations.
+- [ ] Teste com login real na MobyDick com o pedido `SOL-508486`.
+- [ ] Liberar o módulo Distribuição para quem separa: sem ele, o login vê o card e não tem botões.
+
 ## ⏳ Impressão automática dos pedidos de distribuição
 
 O `.exe` não muda: o cupom vem pronto da função. Aplicar nesta ordem (a função lê a coluna nova).
