@@ -53,6 +53,28 @@ export function requestTicket(row, { unit, ops = [], userName = null, now = new 
   };
 }
 
+// Pedido de uma unidade para a central. O nome é o do item na central, igual à tela de separar.
+export function supplyTicket(row, { unit, now = new Date() }) {
+  const items = [...row.items].sort(bySort).map((it) => ({ ...it, display_name: it.item?.name || it.display_name }));
+  const changed = Date.parse(row.updated_at) - Date.parse(row.requested_at) > 60000; // corrigido depois de feito
+  const day = row.delivery_date ? row.delivery_date.split("-").reverse().slice(0, 2).join("/") : "";
+  return {
+    id: row.id,
+    title: `Distribuição · ${row.requester_name || "Unidade"}`,
+    lines: layout({
+      unit, subtitle: "Pedido de distribuição", notes: row.notes, items,
+      total: items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.item?.unit_cost) || 0), 0),
+      head: [
+        { l: stamp(row.requested_at, now), r: row.code || "" },
+        { l: `Para: ${row.requester_name || "Unidade"}` },
+        ...(day ? [{ l: "Entrega:", r: day }] : []),
+        ...(row.is_auto ? [{ l: "Pedido automático" }] : []),
+        ...(changed ? [{ l: `ALTERADO ${stamp(row.updated_at, now)}. Se já saiu outro papel deste pedido, vale este.` }] : []),
+      ],
+    }),
+  };
+}
+
 // Insumos que a Produção pediu ao estoque. O custo só é gravado na entrega: até lá, estima pelo custo atual.
 export function productionTicket(row, { unit, now = new Date() }) {
   const items = [...row.inputs].sort(bySort), team = row.team?.name || "";

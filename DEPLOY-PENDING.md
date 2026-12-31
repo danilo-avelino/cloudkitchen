@@ -5,7 +5,15 @@
 > tests** (seção 3) e os **commits** do front (seção 4) — este último só com
 > pedido explícito.
 
-## ⏳ Backend no ar em 2026-12-31, falta commit do front — Impressão automática das requisições (programa do Windows)
+## ⏳ Impressão automática dos pedidos de distribuição
+
+O `.exe` não muda: o cupom vem pronto da função. Aplicar nesta ordem (a função lê a coluna nova).
+
+- [x] Aplicada em 2026-12-31 (gatilho testado com rollback): `20261231150000_supply_request_print.sql`, `supply_requests.printed_at` e gatilho que faz o pedido corrigido sair de novo.
+- [x] Deploy de `request-printer` com `--no-verify-jwt` (2026-12-31).
+- [ ] Imprimir o pedido `SOL-508486` na térmica da MobyDick.
+
+## ⏳ Publicado em 2026-12-31, falta teste com login e na térmica — Impressão automática das requisições (programa do Windows)
 
 | # | Arquivo | O que faz |
 |---|---------|-----------|
@@ -83,7 +91,9 @@
 - [x] `npm test` e build.
 - [x] Telas conferidas com dados fictícios em computador, tablet e celular.
 - [x] Aplicada em produção pelo CLI isolado; ciclo de produção testado com rollback; `get_advisors` só com os 2 avisos novos esperados de função DEFINER (`supply_set_delivery`, `supply_order_lines`).
-- [ ] Superadmin: marcar a MobyDick como central de distribuição.
+- [x] MobyDick marcada como central de distribuição (2026-12-31).
+- [x] Pedido automático da unidade: `20261231140000_supply_auto_requests.sql` aplicada (job `supply-auto-requests`, de hora em hora, a partir das 6h). Ligado na Terra Querida - Dom Severino, com 11 refrigerantes no catálogo; primeiro pedido criado em 2026-12-31.
+- [x] Telas do pedido automático publicadas em 2026-12-31 (botão Ligado/Desligado em Distribuição › Unidades).
 - [ ] Passar os itens que já são produzidos para Produção, um a um, com contagem.
 - [ ] Testar com login: etiqueta e romaneio na impressora, e um pedido real entre central e unidade.
 

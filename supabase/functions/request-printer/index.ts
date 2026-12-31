@@ -1,4 +1,4 @@
-// request-printer · programa do Windows que imprime as requisições sozinho (windows/impressao-requisicoes).
+// request-printer · programa do Windows que imprime as requisições e os pedidos de distribuição sozinho (windows/impressao-requisicoes).
 //
 // Navegador, com o login do sistema:
 // POST { action: "authorize", tenantId, challenge, device }  → { code }
@@ -14,7 +14,7 @@
 // Deploy com verify_jwt = false (o programa não tem JWT; o "authorize" confere o JWT aqui dentro).
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { productionTicket, requestTicket } from "./cupom.js";
+import { productionTicket, requestTicket, supplyTicket } from "./cupom.js";
 
 const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 
@@ -71,19 +71,27 @@ async function poll(dev: any, unit: string, printed: unknown) {
   const ids = (Array.isArray(printed) ? printed : []).filter((x) => typeof x === "string" && UUID.test(x)).slice(0, 200);
   if (ids.length) {
     const stamp = { printed_at: new Date().toISOString() };
-    await Promise.all(["kitchen_requests", "production_orders"].map((t) =>
-      q(admin.from(t).update(stamp).eq("tenant_id", tenant).in("id", ids).is("printed_at", null))));
+    await Promise.all([
+      ...["kitchen_requests", "production_orders"].map((t) =>
+        q(admin.from(t).update(stamp).eq("tenant_id", tenant).in("id", ids).is("printed_at", null))),
+      // Só pendente: depois que a central começa a separar, o banco recusa qualquer alteração no pedido.
+      q(admin.from("supply_requests").update(stamp).eq("supplier_tenant_id", tenant).eq("status", "pending").in("id", ids).is("printed_at", null)),
+    ]);
   }
-  const [reqRows, prodRows] = await Promise.all([
+  const [reqRows, prodRows, supplyRows] = await Promise.all([
     q(admin.from("kitchen_requests")
       .select("id, requested_by, requested_by_name, requested_at, notes, operation_id, is_shared, splits, items:kitchen_request_items(display_name, qty, unit, line_cost, sort_order)")
       .eq("tenant_id", tenant).eq("status", "pending").is("printed_at", null).order("requested_at").limit(20)),
     q(admin.from("production_orders")
       .select("id, code, notes, created_at, team:production_teams(name), inputs:production_order_inputs(display_name, qty, unit, sort_order, item:stock_items(unit_cost))")
       .eq("tenant_id", tenant).eq("status", "draft").is("separated_at", null).is("printed_at", null).order("created_at").limit(20)),
+    // Pedidos das unidades, na central.
+    q(admin.from("supply_requests")
+      .select("id, code, requester_name, requested_at, updated_at, delivery_date, notes, is_auto, items:supply_request_items(display_name, qty, unit, sort_order, item:stock_items(name, unit_cost))")
+      .eq("supplier_tenant_id", tenant).eq("status", "pending").is("printed_at", null).order("requested_at").limit(20)),
   ]);
   // O cabeçalho é gravado antes dos itens: sem itens, ainda está sendo criada (ou editada). Sai na próxima.
-  const reqs = reqRows.filter((r: any) => r.items.length), prods = prodRows.filter((r: any) => r.inputs.length);
+  const reqs = reqRows.filter((r: any) => r.items.length), prods = prodRows.filter((r: any) => r.inputs.length), supplies = supplyRows.filter((r: any) => r.items.length);
 
   let ops: any[] = [], names: Record<string, string> = {};
   if (reqs.length) {
@@ -100,6 +108,7 @@ async function poll(dev: any, unit: string, printed: unknown) {
     tickets: [
       ...reqs.map((r: any) => requestTicket(r, { unit, ops, userName: names[r.requested_by] })),
       ...prods.map((r: any) => productionTicket(r, { unit })),
+      ...supplies.map((r: any) => supplyTicket(r, { unit })),
     ],
   });
 }

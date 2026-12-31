@@ -1,6 +1,6 @@
 # Impressão de Requisições (Windows)
 
-Programa de bandeja que imprime cada requisição pendente e marca como impressa. Não separa nem entrega.
+Programa de bandeja que imprime cada requisição pendente (e, na central, cada pedido de distribuição) e marca como impressa. Não separa nem entrega.
 
 - `Program.cs`: o programa inteiro.
 - O texto do cupom vem pronto de `supabase/functions/request-printer/cupom.js`: mudar o cupom não exige baixar o programa de novo.

@@ -1,7 +1,7 @@
 // Testes do cupom da impressão automática. Rodar: `node --test request-cupom.test.js`
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { productionTicket, requestTicket } from "./supabase/functions/request-printer/cupom.js";
+import { productionTicket, requestTicket, supplyTicket } from "./supabase/functions/request-printer/cupom.js";
 
 const now = new Date("2026-12-31T15:00:00Z");
 const ops = [{ id: "o1", slug: "nippon", name: "Nippon Sushi", short_label: "NIP" }, { id: "o2", slug: "aglio", name: "Aglio Nero", short_label: "AGL" }];
@@ -32,4 +32,16 @@ test("separação para a produção estima pelo custo atual", () => {
   assert.equal(t.title, "Produção Molhos");
   assert.match(text(t), /10:05\|PRD-0007\nDestino:\|PRODUÇÃO MOLHOS/);
   assert.match(text(t), /TOTAL ESTIMADO\|R\$ 13,00/);
+});
+
+test("pedido de distribuição: nome do item na central, entrega e aviso de alterado", () => {
+  const row = { id: "s1", code: "SOL-508486", requester_name: "Terra Querida - Dom Severino", requested_at: "2026-12-31T13:05:00Z", updated_at: "2026-12-31T13:05:00Z", delivery_date: null, notes: null, is_auto: true,
+    items: [{ display_name: "Lemon Fresh", qty: "2.0000", unit: "un", sort_order: 1, item: { name: "SPRITE FRESH LIMAO", unit_cost: 50 } }, { display_name: "Cajuína", qty: 3, unit: "un", sort_order: 0, item: null }] };
+  const t = supplyTicket(row, { unit: "MobyDick", now });
+  assert.equal(t.title, "Distribuição · Terra Querida - Dom Severino");
+  assert.equal(text(t), ["-", "MOBYDICK", "Pedido de distribuição", "-", "10:05|SOL-508486", "Para: Terra Querida - Dom Severino", "Pedido automático",
+    "-", "ITENS (2)", "-", "Cajuína|3 un - [    ]", "SPRITE FRESH LIMAO|2 un - [    ]", "-", "TOTAL ESTIMADO|R$ 100,00", "-"].join("\n"));
+  const s = text(supplyTicket({ ...row, is_auto: false, delivery_date: "2027-01-05", updated_at: "2026-12-31T14:20:00Z" }, { unit: "MobyDick", now }));
+  assert.match(s, /Entrega:\|05\/01\nALTERADO 11:20\./);
+  assert.doesNotMatch(s, /automático/);
 });

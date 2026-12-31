@@ -71,3 +71,12 @@ test("sugestão respeita o máximo e o que já foi pedido", () => {
   assert.equal(suggestOrder({ ...row, ordered: 20 }, opt), 5);
   assert.equal(suggestOrder({ ...row, max: 0 }, opt), 80);
 });
+
+test("sem dia de entrega: do mínimo até o máximo, negativo conta como zero", () => {
+  const row = { qty: -9, reorder: 16, max: 21, usage30d: 62, unit: "un" };
+  assert.equal(suggestOrder(row, {}), 21);
+  assert.equal(suggestOrder({ ...row, qty: 16 }, {}), 5);
+  assert.equal(suggestOrder({ ...row, qty: 17 }, {}), 0);
+  assert.equal(suggestOrder({ ...row, ordered: 21 }, {}), 0);
+  assert.equal(suggestOrder({ ...row, qty: 0, reorder: 0, max: 0 }, {}), 0);
+});

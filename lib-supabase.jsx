@@ -5210,7 +5210,7 @@ async function dbSupplyDeleteTransfer(id) {
 
 const _SUPPLY_REQUEST_FIELDS = `
   id, central_tenant_id, requester_tenant_id, supplier_tenant_id, requester_name, supplier_name,
-  code, status, notes, rejection_reason, requested_at, responded_at, created_at, delivery_date,
+  code, status, notes, rejection_reason, requested_at, responded_at, created_at, delivery_date, is_auto,
   items:supply_request_items(id, supplier_item_id, display_name, qty, unit, sort_order)
 `;
 
@@ -5229,6 +5229,7 @@ function mapSupplyRequestFromDb(row) {
     deliveryDate: row.delivery_date || null,
     requestedAt: row.requested_at,
     respondedAt: row.responded_at,
+    isAuto: !!row.is_auto,
     items: (row.items || []).slice()
       .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
       .map((it) => ({
@@ -5441,7 +5442,7 @@ async function dbSupplyAssortmentRemove(centralId, unitId, unitItemId) {
 async function dbSupplyDelivery(centralId, unitId = null) {
   if (!isDbOnline() || !_client) return { data: {}, error: new Error("DB offline") };
   let q = _client.from("supply_members")
-    .select("member_tenant_id, load_days, order_cutoff_days, order_cutoff_time")
+    .select("member_tenant_id, load_days, order_cutoff_days, order_cutoff_time, auto_request")
     .eq("central_tenant_id", centralId);
   if (unitId) q = q.eq("member_tenant_id", unitId);
   const { data, error } = await q;
@@ -5451,15 +5452,16 @@ async function dbSupplyDelivery(centralId, unitId = null) {
     loadDays: (r.load_days || []).map(Number),
     cutoffDays: Number(r.order_cutoff_days) || 0,
     cutoffTime: r.order_cutoff_time ? String(r.order_cutoff_time).slice(0, 5) : null,
+    auto: !!r.auto_request,
   };
   return { data: map, error: null };
 }
 
-async function dbSupplySetDelivery(centralId, unitId, { loadDays, cutoffDays, cutoffTime }) {
+async function dbSupplySetDelivery(centralId, unitId, { loadDays, cutoffDays, cutoffTime, auto }) {
   if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
   const { error } = await _client.rpc("supply_set_delivery", {
     p_central: centralId, p_unit: unitId, p_days: loadDays || [],
-    p_cutoff_days: Number(cutoffDays) || 0, p_cutoff_time: cutoffTime || "",
+    p_cutoff_days: Number(cutoffDays) || 0, p_cutoff_time: cutoffTime || "", p_auto: !!auto,
   });
   return { error };
 }

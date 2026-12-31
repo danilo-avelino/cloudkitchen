@@ -85,15 +85,24 @@ export function orderWindows({ loadDays, cutoffDays = 1, cutoffTime = null }, no
 }
 
 // Quanto a unidade deve pedir para chegar bem até a entrega seguinte.
+// O pedido automático (app.supply_auto_requests) faz a mesma conta no banco.
 // row: { qty, reorder, max, usage30d, inTransit, ordered, unit }
 export function suggestOrder(row, { loadDays, loadDate, now = new Date() }) {
   const inTransit = (Number(row.inTransit) || 0) + (Number(row.ordered) || 0);
+  // Saldo negativo é entrada que faltou lançar, não falta a repor: conta como zero.
+  const have = Math.max(Number(row.qty) || 0, 0);
+  const max = Number(row.max) || 0;
+  // Sem dia combinado: quem está no mínimo ou abaixo vai até o máximo.
+  if (!loadDate) {
+    const reorder = Number(row.reorder) || 0;
+    if ((Number(row.qty) || 0) + inTransit > reorder) return 0;
+    return Math.max(Math.round(((max || reorder) - have - inTransit) * 1000) / 1000, 0);
+  }
   const { need } = loadQty({ ...row, inTransit }, {
-    daysUntilLoad: loadDate ? daysUntil(loadDate, now) : 0,
-    cycleDays: loadDate ? cycleDaysAfter(loadDays, loadDate) : 0,
+    daysUntilLoad: daysUntil(loadDate, now),
+    cycleDays: cycleDaysAfter(loadDays, loadDate),
   });
   // Teto: o máximo cadastrado pela central, quando existe.
-  const max = Number(row.max) || 0;
-  if (max > 0) return Math.max(Math.min(need, Math.round((max - (Number(row.qty) || 0) - inTransit) * 1000) / 1000), 0);
+  if (max > 0) return Math.max(Math.min(need, Math.round((max - have - inTransit) * 1000) / 1000), 0);
   return need;
 }

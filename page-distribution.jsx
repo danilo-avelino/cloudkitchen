@@ -245,7 +245,7 @@ function UnitCard({ c, d, date, onSeparate, onStart, onStock, onItems }) {
     actions = <PdBtn size="g" full icon="Print" onClick={print}>Imprimir romaneio</PdBtn>;
   } else if (request) {
     head = short.length ? `Falta estoque para ${pdItems(short.length)}` : "Pronto para separar";
-    sub = `Pedido enviado ${dayText(isoDay(request.requestedAt))} às ${pdTime(request.requestedAt)}`;
+    sub = `Pedido ${request.isAuto ? "automático feito" : "enviado"} ${dayText(isoDay(request.requestedAt))} às ${pdTime(request.requestedAt)}`;
     body = short.map((s) => ({ name: s.name, note: `Faltam ${pdQty(s.qty, s.unit)}` }));
     if (request.notes) body.push({ name: `“${request.notes}”`, note: "" });
     actions = <>
@@ -483,7 +483,7 @@ export function DistUnidades({ d, m }) {
               <div className="pd-days" role="img" aria-label={`Entregas: ${LOAD_WEEK.filter((w) => cfg?.loadDays?.includes(w.d)).map((w) => w.long).join(", ") || "nenhum dia"}`}>
                 {LOAD_WEEK.map((w) => <span key={w.d} data-on={cfg?.loadDays?.includes(w.d) ? "1" : undefined}>{w.short}</span>)}
               </div>
-              <p style={{ marginTop: 10 }}>{cutoffText(cfg)}</p>
+              <p style={{ marginTop: 10 }}>{cutoffText(cfg)}{cfg?.auto ? ". Pedido automático ligado" : ""}</p>
             </article>
           );
         })}
@@ -522,8 +522,9 @@ function DaysSheet({ d, m, unit, onClose }) {
   const [days, setDays] = useState(cfg.loadDays || []);
   const [cut, setCut] = useState(cfg.loadDays?.length ? cfg.cutoffDays : 1);
   const [time, setTime] = useState(cfg.cutoffTime || "18:00");
+  const [auto, setAuto] = useState(!!cfg.auto);
   const go = async () => {
-    const { error } = await dbSupplySetDelivery(d.tid, unit.tenantId, { loadDays: days, cutoffDays: cut, cutoffTime: time });
+    const { error } = await dbSupplySetDelivery(d.tid, unit.tenantId, { loadDays: days, cutoffDays: cut, cutoffTime: time, auto });
     if (pdFail(error, "Os dias não foram salvos")) return;
     pdToast("Dias de entrega salvos.");
     onClose();
@@ -536,6 +537,9 @@ function DaysSheet({ d, m, unit, onClose }) {
       <p className="b" style={{ margin: "20px 0 8px" }}>O pedido fecha</p>
       <PdSeg label="O pedido fecha" value={cut} onChange={setCut} options={[{ id: 0, label: "No dia" }, { id: 1, label: "Na véspera" }, { id: 2, label: "2 dias antes" }]} />
       <label className="pd-lab" style={{ marginTop: 16, width: 160 }}>Até que horas<input type="time" className="pd-fld" value={time} onChange={(e) => setTime(e.target.value)} /></label>
+      <p className="b" style={{ margin: "20px 0 8px" }}>Pedido automático</p>
+      <PdSeg label="Pedido automático" value={auto} onChange={setAuto} options={[{ id: false, label: "Desligado" }, { id: true, label: "Ligado" }]} />
+      <p className="sm" style={{ marginTop: 8 }}>{!auto ? "A unidade faz o pedido." : days.length ? "Às 6h do dia em que o pedido fecha, o sistema pede o que falta. A unidade pode mudar até a hora limite." : "Todo dia às 6h, o sistema pede até o máximo os itens que chegaram ao mínimo."}</p>
     </PdSheet>
   );
 }
@@ -829,9 +833,9 @@ export function DistPedir({ d, m, goTo }) {
           onChange={(id) => { const c = catalog.find((x) => x.id === id); setExtra([...extra, { centralItemId: id, name: c.name, unit: c.unit }]); setQ((cur) => ({ ...cur, [id]: 1 })); }} /></div>}
       </section>
       <aside className="pd-box pd-side" style={{ padding: 20 }}>
-        <h2 className="t1">{locked ? "Pedido em separação" : existing ? "Pedido enviado" : "Seu pedido"}</h2>
+        <h2 className="t1">{locked ? "Pedido em separação" : existing ? (existing.isAuto ? "Pedido automático" : "Pedido enviado") : "Seu pedido"}</h2>
         <p className="k" style={{ fontSize: 16, marginTop: 4 }}>
-          {locked ? "A central já está separando. Para mudar, fale com ela." : win ? `${existing ? "Dá para mudar" : "Envie"} até ${dayText(isoDay(win.closesAt))}, ${pdTime(win.closesAt)}` : "Sem dia de entrega combinado"}
+          {locked ? "A central já está separando. Para mudar, fale com ela." : win ? `${existing ? "Dá para mudar" : "Envie"} até ${dayText(isoDay(win.closesAt))}, ${pdTime(win.closesAt)}` : existing ? "Dá para mudar até a central começar a separar" : "Sem dia de entrega combinado"}
         </p>
         <div style={{ marginTop: 16 }}><PdFio step={locked ? 2 : existing ? 1 : 0} /></div>
         <ul className="pd-div" style={{ listStyle: "none", margin: "18px 0 0", padding: 0, borderTop: "1px solid var(--line)" }}>
