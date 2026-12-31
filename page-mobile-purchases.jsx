@@ -113,12 +113,14 @@ function MobilePurchases() {
       const bySup = {};
       items.forEach((it) => { const sup = it.supplier || "Sem fornecedor cadastrado"; (bySup[sup] = bySup[sup] || []).push(it); });
       const code = `LCO-${Date.now().toString(36).slice(-6).toUpperCase()}`;
-      for (const [sup, sItems] of Object.entries(bySup)) {
-        await dbInsertPurchaseOrder(tenantId, {
-          code: `${code}-${sup.slice(0, 6).toUpperCase().replace(/[^A-Z]/g, "")}`,
+      // O número no código evita colisão entre fornecedores com o mesmo começo de nome.
+      for (const [i, [sup, sItems]] of Object.entries(bySup).entries()) {
+        const { error } = await dbInsertPurchaseOrder(tenantId, {
+          code: `${code}-${i + 1}-${sup.slice(0, 6).toUpperCase().replace(/[^A-Z]/g, "")}`,
           supplier: sup, status: "draft",
           title: `Lista de compras · ${_dateBR(new Date().toISOString())}`, items: sItems,
         });
+        if (error) window.showToast?.(`Erro ao salvar pra "${sup}": ${error.message}`, { tone: "crit", ttl: 4500 });
       }
       await refetchAll();
       return true;

@@ -162,9 +162,10 @@ function Purchases() {
       const code = `LCO-${Date.now().toString(36).slice(-6).toUpperCase()}`;
       const defaultTitle = `Lista de compras · ${_isoDateBR(new Date().toISOString())}`;
       let firstCreated = null;
-      for (const [supplierName, supplierItems] of Object.entries(bySupplier)) {
+      // O número no código evita colisão entre fornecedores com o mesmo começo de nome.
+      for (const [i, [supplierName, supplierItems]] of Object.entries(bySupplier).entries()) {
         const { data, error } = await dbInsertPurchaseOrder(tenantId, {
-          code: `${code}-${supplierName.slice(0, 6).toUpperCase().replace(/[^A-Z]/g, "")}`,
+          code: `${code}-${i + 1}-${supplierName.slice(0, 6).toUpperCase().replace(/[^A-Z]/g, "")}`,
           supplier: supplierName,
           status: "draft",
           title: title || notes || defaultTitle,
