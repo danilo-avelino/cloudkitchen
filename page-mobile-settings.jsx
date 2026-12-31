@@ -1,6 +1,6 @@
 // page-mobile-settings.jsx — Configurações no celular (≤480px). Cobre as duas
 // gestões mais úteis no celular: Operações (marcas) e Usuários (membros). As
-// integrações (Agilizone/Foody/WhatsApp/iFood) e faturas seguem no desktop.
+// integrações (Agilizone/Foody/iFood) e faturas seguem no desktop.
 // Reaproveita as funções db* do desktop (page-settings.jsx). Só online.
 
 const _stRoles = ["Super Admin", "Gestor de marca", "Operador cozinha", "Estoquista", "Contador", "Visualização"];
@@ -8,7 +8,7 @@ const _stRoleToDb = { "Super Admin": "owner", "Gestor de marca": "manager", "Ope
 const _ST_MODULES = [
   { id: "dashboard", label: "Dashboard" }, { id: "stock", label: "Estoque" }, { id: "production", label: "Produção" },
   { id: "supply", label: "Cadeia de suprimentos" }, { id: "distribution", label: "Central" }, { id: "recipes", label: "Fichas técnicas" },
-  { id: "pdv", label: "PDV" }, { id: "revenue", label: "Faturamento" }, { id: "crm", label: "CRM" }, { id: "loyalty", label: "Cartão Fidelidade" }, { id: "requests", label: "Requisições" },
+  { id: "pdv", label: "PDV" }, { id: "revenue", label: "Faturamento" }, { id: "loyalty", label: "Cartão Fidelidade" }, { id: "requests", label: "Requisições" },
   { id: "purchases", label: "Compras" }, { id: "cmv", label: "CMV & margem" }, { id: "finance", label: "Financeiro" },
   { id: "boletos", label: "Boletos" }, { id: "dre", label: "DRE & Fechamento" }, { id: "settings", label: "Configurações" },
 ];

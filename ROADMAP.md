@@ -16,7 +16,7 @@ A confirmação vale para o aparelho: é feita uma vez e fica salva no navegador
 
 **Depende de:**
 
-- Um número da loja ligado à API oficial do WhatsApp (Meta). É a mesma base do módulo de CRM, em [PRD-CRM-WHATSAPP.md](PRD-CRM-WHATSAPP.md).
+- Um número da loja ligado à API oficial do WhatsApp (Meta). O módulo de CRM foi removido em 2026-12-30, mas o estudo dessa ligação continua em [PRD-CRM-WHATSAPP.md](PRD-CRM-WHATSAPP.md).
 - Conferir com a Meta se receber mensagem do cliente continua sem cobrança.
 
 **Quando retomar:** se aparecerem pedidos falsos de retirada, ou antes de liberar a entrega.

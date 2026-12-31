@@ -4,7 +4,7 @@
 // Catálogo único de módulos do app — espelha src/App.jsx e page-settings.jsx
 // "saas" é exclusivo do superadmin (gestão multi-tenant da plataforma).
 // "transformed" deixou de ser módulo próprio em 2026-07-12 — virou abas do módulo Produção.
-const APP_MODULES = ["dashboard","requests","stock","production","supply","distribution","recipes","pdv","revenue","delivery","cardapio","crm","loyalty","staff","purchases","cmv","finance","boletos","dre","settings"];
+const APP_MODULES = ["dashboard","requests","stock","production","supply","distribution","recipes","pdv","revenue","delivery","cardapio","loyalty","staff","purchases","cmv","finance","boletos","dre","settings"];
 const SUPERADMIN_MODULES = ["saas"];
 // Cartão Fidelidade: por enquanto só na unidade Terra Querida - Dom Severino.
 const LOYALTY_TENANT_IDS = ["2898f7ca-4df4-4bae-87aa-1b20893ba07d"];
@@ -176,7 +176,6 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     { id: "revenue",    label: "Faturamento",     icon: I.Revenue },
     { id: "delivery",   label: "Logística",       icon: I.Clock },
     { id: "cardapio",   label: "Análise de Cardápio", icon: I.Recipe },
-    { id: "crm",        label: "CRM",             icon: I.WhatsApp },
     { id: "loyalty",    label: "Cartão Fidelidade", icon: I.Star },
     { id: "staff",      label: "Escala",          icon: I.User },
     { id: "purchases",  label: "Compras",         icon: I.ShoppingList },
@@ -210,7 +209,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
   const NAV_GROUPS = [
     { title: null,         ids: ["dashboard"] },
     { title: "Operação",   ids: ["requests", "stock", "production", "supply", "distribution", "recipes", "purchases", "delivery", "staff"] },
-    { title: "Vendas",     ids: ["pdv", "revenue", "cardapio", "crm", "loyalty"] },
+    { title: "Vendas",     ids: ["pdv", "revenue", "cardapio", "loyalty"] },
     { title: "Financeiro", ids: ["cmv", "bonus-nippon", "finance", "boletos", "dre"] },
   ];
   const navById = Object.fromEntries(allNav.map((n) => [n.id, n]));
@@ -372,7 +371,6 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
     revenue: "Faturamento",
     delivery: "Logística",
     cardapio: "Análise de Cardápio",
-    crm: "CRM",
     loyalty: "Cartão Fidelidade",
     pdv: "PDV",
     staff: "Escala",
