@@ -1732,7 +1732,7 @@ function EditTenantModal({ tenant, existingSlugs, onCancel, onSave, busy = false
 
       <div style={{ marginBottom: 4 }}>
         <FormRow label="Tipo de tenant"
-                 hint="Central de distribuição habilita o módulo Central (rede de suprimentos, transferências e gastos por tenant).">
+                 hint="Central de distribuição atende as outras unidades no módulo Distribuição (entregas, catálogo e contas).">
           <select className="select" value={kind} onChange={(e) => setKind(e.target.value)}>
             <option value="standard">Cozinha (padrão)</option>
             <option value="distribution_center">Central de distribuição</option>

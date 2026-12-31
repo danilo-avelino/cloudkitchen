@@ -54,13 +54,23 @@
 
 **Depois da credencial:** conectar a conta em Boletos › A pagar → agendar 1 boleto no sandbox → conferir `CREATED` → aprovar/recusar no app → "Atualizar status". Opcional: cron (pg_net) chamando `stone-payments` `{action:"sync_all"}` com a service key. Produção: `STONE_ENV=production`.
 
-## ⏳ Pendente (2026-11-01) — Dias de carregamento por unidade (Central de Distribuição)
+## ✅ Aplicado e publicado em 2026-12-31 — Produção e Distribuição refeitas, com equipes (falta colocar em uso)
 
 | # | Arquivo | O que faz |
 |---|---------|-----------|
-| 0 | `supabase/migrations/20261101120000_supply_load_days.sql` | `supply_members.load_days smallint[]` (0=dom … 6=sáb) + RPC `supply_set_load_days(p_central, p_unit, p_days int[])` (valida gestor da central + unidade ativa via `app.supply_assert_central`). Alimenta a aba **Carregamento** (desktop) / **Carregar** (mobile). O cálculo do envio é no front (`lib-supply-load.js`). |
+| 0 | `supabase/migrations/20261231120000_production_distribution_rebuild.sql` | Lotes com validade (`stock_lots`, `stock_lot_moves`, baixa pelo que vence primeiro), receita com validade e lotes, agenda semanal (`production_schedules`), equipes (`production_teams`, `production_recipes.team_ids`, `production_orders.team_id`, já com as 5 equipes da MobyDick), dias de entrega e hora limite por unidade, separação item a item, `supply_set_delivery` e `supply_order_lines`. Substitui a `20261101120000_supply_load_days`, que nunca foi aplicada e foi apagada. |
+| 1 | Front | `page-production.jsx`, `page-distribution.jsx`, versões de celular, `pd-kit.jsx`, `pd.css`, `lib-production.js`, `lib-supply-load.js`, `lib-supabase.jsx`, menu e Requisições. |
 
-Pós-migration: `get_advisors` e conferir `prosecdef`/`proconfig` de `supply_set_load_days`.
+**Ordem:** migration antes do front. O front lê colunas novas, inclusive no quadro de Requisições.
+
+**Verificações:**
+- [x] Migration ensaiada em PGlite: aplica, repete sem erro e passa nos cenários (lotes, custo, envio, conferência, permissões, equipes).
+- [x] `npm test` e build.
+- [x] Telas conferidas com dados fictícios em computador, tablet e celular.
+- [x] Aplicada em produção pelo CLI isolado; ciclo de produção testado com rollback; `get_advisors` só com os 2 avisos novos esperados de função DEFINER (`supply_set_delivery`, `supply_order_lines`).
+- [ ] Superadmin: marcar a MobyDick como central de distribuição.
+- [ ] Passar os itens que já são produzidos para Produção, um a um, com contagem.
+- [ ] Testar com login: etiqueta e romaneio na impressora, e um pedido real entre central e unidade.
 
 ## 0-octies. ✅ Aplicado em 2026-12-01 (migration via Supabase CLI isolado; functions via CLI) — Agentes de IA (chave de API + servidor MCP)
 

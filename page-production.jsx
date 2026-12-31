@@ -1,1507 +1,1138 @@
-// Produção & Porcionamento · módulo 'production'
-// Ordens de produção: draft → issued (baixa insumos) → completed (retorno porções).
-// Movimentos usam reference_type='production_order' e NÃO compõem CMV — a ordem
-// só converte valor (custo dos insumos ÷ porções devolvidas, rateado por peso).
-// Spec: PRD-PRODUCAO-E-DISTRIBUICAO.md §4.
+// Produção · do que falta fazer até a etiqueta no pote.
+// Hoje (o que produzir e o que está no fogo) · Agenda · Lotes · Receitas · Resultado.
+//
+// Ciclo de uma ordem: criada (draft) → insumos saem do estoque (issued) →
+// porções contadas (completed). O banco faz custo, baixa, entrada e lote.
+// O celular usa as mesmas seções: page-mobile-production.jsx só muda a moldura.
+import {
+  isoDay, addDays, STORAGE, MAX_CHILLED_DAYS, expiryDate, shelfDaysOf, lotStatus, useFirst,
+  scaleRecipe, missingInputs, maxBatches, recipeCost, planProduction, reasonText, yieldByItem,
+  toStockUnit, recipeTeams, forTeam,
+} from "./lib-production.js";
+import {
+  pdParse, pdNum, pdMoney, pdLots, pdQty, pdMakes, pdPortion, pdElapsed, pdDate,
+  pdToast, pdFail, pdLastResponsible, pdSaveResponsible,
+  PdBtn, PdChip, PdStatus, PdMeter, PdStepper, PdKeypad, PdSeg, PdEmpty, PdMonthNav, PdSheet, PdLabel,
+  pdPrintLabels, pdPrintTrace,
+} from "./pd-kit.jsx";
 
-const _prodFmtBRL = (v) =>
-  "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-// Parse pt-BR: aceita vírgula como decimal ("8,50"). Number("8,50") é NaN.
-const _prodParseNum = (raw) => {
-  if (raw == null) return 0;
-  const s = String(raw).trim().replace(/\./g, "").replace(",", ".");
-  const n = parseFloat(s);
-  return Number.isFinite(n) ? n : 0;
-};
-
-// Badges do design system (.badge com data-tone — dot + pílula padrão do app)
-const _PROD_STATUS_META = {
-  draft:     { label: "Rascunho",             tone: "neutral" },
-  issued:    { label: "Aguardando devolução", tone: "warn" },
-  completed: { label: "Devolvida",            tone: "ok" },
-  cancelled: { label: "Cancelada",            tone: "crit" },
-};
-
-function ProdStatusBadge({ status }) {
-  const m = _PROD_STATUS_META[status] || _PROD_STATUS_META.draft;
-  return <span className="badge" data-tone={m.tone} style={{ whiteSpace: "nowrap" }}>{m.label}</span>;
-}
-
-// Tempo aguardando retorno da produção — etapa crítica de desvio, então o
-// alerta escala com a idade: ok < 4h · warn 4–12h · crit ≥ 12h.
-function _prodElapsed(fromIso) {
-  if (!fromIso) return { label: "—", tone: "ok", ms: 0 };
-  const ms = Date.now() - new Date(fromIso).getTime();
-  const min = Math.max(0, Math.floor(ms / 60000));
-  const h = Math.floor(min / 60);
-  const d = Math.floor(h / 24);
-  const label = d >= 1 ? `${d}d ${h % 24}h` : h >= 1 ? `${h}h ${min % 60}min` : `${min}min`;
-  const tone = h >= 12 ? "crit" : h >= 4 ? "warn" : "ok";
-  return { label, tone, ms };
-}
-
-// Pílula "há X" das ordens aguardando devolução (tom escala com a idade)
-function ProdWaitingBadge({ issuedAt }) {
-  const e = _prodElapsed(issuedAt);
-  const tone = e.tone === "crit" ? "crit" : e.tone === "warn" ? "warn" : "neutral";
-  return (
-    <span className="badge" data-tone={tone} data-flat
-      title={`Enviada à produção em ${issuedAt ? new Date(issuedAt).toLocaleString("pt-BR") : "—"}`}
-      style={{ whiteSpace: "nowrap" }}>
-      há {e.label}
-    </span>
-  );
-}
-
-// "PRD-0007" → próximo código a partir das ordens existentes
-function _nextProdCode(orders) {
-  let max = 0;
-  for (const o of orders || []) {
-    const m = /^PRD-(\d+)$/.exec(o.code || "");
-    if (m) max = Math.max(max, parseInt(m[1], 10));
-  }
-  return `PRD-${String(max + 1).padStart(4, "0")}`;
-}
-
-// Rótulo da porção de um transformado ("100 g", "1,2 kg")
-function _portionLabel(item) {
-  if (!item || item.portionQty == null) return null;
-  const q = Number(item.portionQty);
-  const unit = item.portionUnit || "kg";
-  const disp = unit === "kg" && q < 1 ? `${(q * 1000).toLocaleString("pt-BR")} g` :
-    `${q.toLocaleString("pt-BR")} ${unit}`;
-  return disp;
-}
+export const PROD_TABS = [
+  { id: "hoje", label: "Hoje" }, { id: "agenda", label: "Agenda" }, { id: "lotes", label: "Lotes" },
+  { id: "receitas", label: "Receitas" }, { id: "resultado", label: "Resultado" },
+];
 
 // ---------------------------------------------------------------------
-// Devolução da produção (issued → completed)
-// Quem devolve informa QUANTAS porções voltaram — não O QUE voltou: o item e a
-// gramatura da porção são ditados pela receita, gravada na ordem como saída
-// esperada. O custo total dos insumos é convertido nessas porções (rateado por
-// peso quando volta mais de um transformado).
+// Dados da tela, iguais no computador e no celular
 // ---------------------------------------------------------------------
-function ProductionReturnModal({ order, stockItems, onClose, onSaved }) {
-  const StockItemPicker = window.StockItemPicker;   // lazy · ver nota no batch modal
-  const transformedItems = (stockItems || []).filter((i) => i.itemKind === "transformed");
-  const byId = {};
-  transformedItems.forEach((i) => { byId[i.id] = i; });
+export function useProducao() {
+  const db = window.useDbStatus();
+  const [s, setS] = useState({ loading: true });
 
-  // Ordem nascida de receita já carrega as saídas: as linhas ficam travadas e só
-  // a quantidade é digitável. Ordem avulsa (criada sem receita) não tem o que
-  // travar — só nela o transformado ainda é escolhido aqui.
-  const fromRecipe = (order.outputs || []).length > 0;
-
-  // A QUANTIDADE nasce em branco de propósito. Preencher com o esperado
-  // transforma a devolução em confirmação: bastaria clicar para registrar o
-  // rendimento teórico como se fosse contagem real, e a diferença viraria custo
-  // nas porções sem ninguém perceber. Quem devolve conta.
-  const [lines, setLines] = useState(() =>
-    fromRecipe
-      ? order.outputs.map((o) => ({ itemId: o.itemId, name: o.name, expectedQty: o.expectedQty, qty: "" }))
-      : [{ itemId: "", qty: "" }]
-  );
-  const [saving, setSaving] = useState(false);
-
-  const valid = lines
-    .map((l) => ({ item: byId[l.itemId], qtyN: _prodParseNum(l.qty) }))
-    .filter((l) => l.item && l.qtyN > 0);
-  const multiMissingPortion = valid.length > 1 && valid.some((l) => !(l.item.portionQty > 0));
-  const canSave = valid.length > 0 && !multiMissingPortion;
-  const elapsed = _prodElapsed(order.issuedAt);
-  // Peso de entrada indefinido = desperdício não fecha nesta ordem. Checagem
-  // pelo cadastro ATUAL do insumo: é dele que o aproveitamento é derivado, então
-  // cadastrar o peso agora ainda resolve esta ordem.
-  const inputsNoWeight = (order.inputs || []).filter((l) => {
-    const u = String(l.unit || "").toLowerCase();
-    if (u === "kg" || u === "g") return false;
-    const it = (stockItems || []).find((s) => s.id === l.itemId);
-    return !(it && it.portionQty > 0);
-  });
-
-  // Prévia do custo por porção (espelha o rateio por peso do banco)
-  const previews = (() => {
-    const total = Number(order.totalInputCost) || 0;
-    if (valid.length === 0) return {};
-    if (valid.length === 1) {
-      return { [valid[0].item.id]: total / valid[0].qtyN };
-    }
-    const weights = valid.map((l) => ({ id: l.item.id, qtyN: l.qtyN, w: l.qtyN * (l.item.portionQty || 0) }));
-    const sumW = weights.reduce((s, x) => s + x.w, 0);
-    if (sumW <= 0) return {};
-    const out = {};
-    for (const x of weights) out[x.id] = (total * x.w / sumW) / x.qtyN;
-    return out;
-  })();
-
-  const save = async () => {
-    if (saving || !canSave) return;
-    setSaving(true);
-    try {
-      const sess = await dbGetSession();
-      // Linha travada sem retorno vai como 0, com o esperado preservado: sumir
-      // com ela apagaria da ordem o que a receita mandava produzir e não voltou.
-      const payload = fromRecipe
-        ? lines.filter((l) => l.itemId).map((l) => ({
-            itemId: l.itemId,
-            name: byId[l.itemId]?.name || l.name,
-            returnedQty: _prodParseNum(l.qty),
-            expectedQty: l.expectedQty,
-          }))
-        : valid.map((l) => ({ itemId: l.item.id, name: l.item.name, returnedQty: l.qtyN }));
-      const { error } = await dbCompleteProductionOrder(order.id, payload, sess?.user?.id);
-      if (error) throw error;
-      window.showToast?.("Devolução lançada — transformados no estoque com custo convertido", { tone: "ok" });
-      onSaved();
-    } catch (e) {
-      window.showToast?.(`Erro ao lançar devolução: ${e.message || e}`, { tone: "crit", ttl: 6000 });
-      setSaving(false);
-    }
+  const reload = async () => {
+    const ctx = await dbGetCurrentContext();
+    const tid = ctx?.tenant?.id;
+    if (!tid) return setS({ loading: false });
+    const [oRes, iRes, cRes, rRes, sRes, lRes, tRes] = await Promise.all([
+      dbListProductionOrders(tid), dbListStockItems(tid), dbListStockCategories(tid),
+      dbListProductionRecipes(tid), dbListProductionSchedules(tid), dbListStockLots(tid), dbListProductionTeams(tid),
+    ]);
+    const failed = [oRes, iRes, rRes, sRes, lRes, tRes].find((r) => r?.error);
+    if (failed) pdFail(failed.error, "A Produção não carregou por completo");
+    const items = iRes?.data || [];
+    const demand = await dbProductionDemand(tid, items.filter((i) => i.itemKind === "transformed").map((i) => i.id));
+    pdFail(demand.error, "Os pedidos das unidades não carregaram");
+    setS({
+      loading: false, tid, uid: ctx.user?.id, unitName: ctx.tenant.name,
+      items, byId: new Map(items.map((i) => [i.id, i])),
+      orders: (oRes?.data || []).map((o) => prodOrderWithLiveWeights(o, items)),
+      categories: cRes?.data || [], recipes: rRes?.data || [],
+      teams: tRes?.data || [], schedules: sRes?.data || [], lots: lRes?.data || [], demand: demand.data || [],
+      userName: (ctx.profile?.full_name || ctx.profile?.name || "").split(" ").slice(0, 2).join(" "),
+    });
   };
 
-  return (
-    <Modal
-      title={`Devolução da produção · ${order.code}`}
-      subtitle={`Custo total dos insumos: ${_prodFmtBRL(order.totalInputCost)} — vira o custo das porções devolvidas (rateado por peso quando volta mais de um transformado).`}
-      width={560}
-      onClose={saving ? undefined : onClose}
-      footer={(
-        <>
-          <button type="button" className="btn" data-size="sm" onClick={onClose} disabled={saving}>Cancelar</button>
-          <button type="button" className="btn" data-variant="primary" data-size="sm" onClick={save} disabled={saving || !canSave}>
-            {saving ? "Carregando…" : "Confirmar devolução"}
-          </button>
-        </>
-      )}
-    >
-      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <ProdWaitingBadge issuedAt={order.issuedAt} />
-          <span style={{ fontSize: 11.5, color: "var(--fg-3)" }}>
-            insumos retirados: {order.inputs.map((l) => `${l.name} (${l.qty.toLocaleString("pt-BR")} ${l.unit})`).join(", ")}
-          </span>
-        </div>
+  useEffect(() => {
+    if (db.state === "checking") return;
+    if (!db.isOnline) { setS({ loading: false, offline: true }); return; }
+    reload();
+  }, [db.state, db.isOnline]);
 
-        {transformedItems.length === 0 ? (
-          <div style={{ fontSize: 12, color: "var(--warn)", padding: "8px 12px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 4 }}>
-            Nenhum transformado cadastrado — crie primeiro na aba <strong>Transformados</strong>.
+  const plan = useMemo(() => (s.tid ? planProduction(s) : { rows: [], orphans: [] }), [s]);
+  return { ...s, plan, reload };
+}
+
+// Equipe escolhida neste aparelho: o tablet da estação abre sempre na dela.
+const TEAM_KEY = "pd.equipe";
+const readTeam = () => { try { return localStorage.getItem(TEAM_KEY) || null; } catch { return null; } };
+const saveTeam = (id) => { try { if (id) localStorage.setItem(TEAM_KEY, id); else localStorage.removeItem(TEAM_KEY); } catch { /* aparelho sem armazenamento */ } };
+
+function TeamBar({ d, m, team, onPick }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="pd-teams" role="group" aria-label="Equipe">
+      {d.teams.length > 0 && [{ id: null, name: "Todas" }, ...d.teams].map((t) => (
+        <button key={t.id || "all"} type="button" aria-pressed={team === t.id} onClick={() => onPick(t.id)}>{t.name}</button>
+      ))}
+      <PdBtn variant="ghost" icon={d.teams.length ? "Edit" : "Plus"} onClick={() => setOpen(true)}>{d.teams.length ? "Editar equipes" : "Criar equipes"}</PdBtn>
+      {open && <TeamsSheet d={d} m={m} onClose={() => setOpen(false)} />}
+    </div>
+  );
+}
+
+function TeamsSheet({ d, m, onClose }) {
+  const [names, setNames] = useState({}); // id → nome digitado
+  const [fresh, setFresh] = useState("");
+  const [drop, setDrop] = useState(null);
+  const Confirm = window.ConfirmDialog;
+  const changed = d.teams.filter((t) => names[t.id] != null && names[t.id].trim() !== t.name);
+  const create = async () => {
+    const { error } = await dbSaveProductionTeam(d.tid, { name: fresh, sort: Math.max(0, ...d.teams.map((t) => t.sort)) + 1 });
+    if (pdFail(error, "A equipe não foi criada")) return;
+    setFresh("");
+    await d.reload();
+  };
+  const save = async () => {
+    for (const t of changed) if (pdFail((await dbSaveProductionTeam(d.tid, { id: t.id, name: names[t.id] })).error, `${t.name} não mudou de nome`)) return;
+    pdToast("Equipes salvas.");
+    onClose();
+    await d.reload();
+  };
+  const remove = async () => {
+    const { error } = await dbSaveProductionTeam(d.tid, { id: drop.id, active: false });
+    setDrop(null);
+    if (!pdFail(error, "A equipe não foi tirada")) await d.reload();
+  };
+  return (
+    <PdSheet m={m} width={520} title="Equipes da cozinha" subtitle="Cada receita diz quais equipes fazem. O aparelho lembra a equipe escolhida." onClose={onClose}
+      footer={<><PdBtn size="g" onClick={onClose}>Fechar</PdBtn><PdBtn size="g" variant="primary" disabled={!changed.length || changed.some((t) => !names[t.id].trim())} onClick={save}>Salvar nomes</PdBtn></>}>
+      <div style={{ display: "grid", gap: 10 }}>
+        {d.teams.map((t) => (
+          <div key={t.id} className="pd-row">
+            <input className="pd-fld" maxLength={40} value={names[t.id] ?? t.name} onChange={(e) => setNames({ ...names, [t.id]: e.target.value })} aria-label={`Nome da equipe ${t.name}`} />
+            <PdBtn size="i" title={`Tirar ${t.name}`} onClick={() => setDrop(t)}><I.X size={16} /></PdBtn>
           </div>
+        ))}
+        <div className="pd-row" style={{ marginTop: d.teams.length ? 8 : 0 }}>
+          <input className="pd-fld" maxLength={40} value={fresh} onChange={(e) => setFresh(e.target.value)} placeholder="Nova equipe, ex.: Nippon Dia" aria-label="Nome da nova equipe" />
+          <PdBtn icon="Plus" disabled={!fresh.trim()} onClick={create}>Criar</PdBtn>
+        </div>
+      </div>
+      <Confirm open={!!drop} title={`Tirar a equipe ${drop?.name}?`} confirmLabel="Tirar equipe" cancelLabel="Voltar"
+        message="As produções antigas continuam com o nome dela. Receita que só ela fazia passa a aparecer para todas." onConfirm={remove} onCancel={() => setDrop(null)} />
+    </PdSheet>
+  );
+}
+
+export const ProdOffline = () => (
+  <div className="pd"><div className="pd-body"><PdEmpty title="Sem conexão com o banco">A Produção volta assim que a conexão voltar.</PdEmpty></div></div>
+);
+
+// Nome que aparece para a cozinha: item quando a receita faz uma coisa só.
+const recipeTitle = (recipe, byId) => (recipe.outputs.length === 1 && byId.get(recipe.outputs[0].itemId)?.name) || recipe.name;
+const orderTitle = (o) => (o.outputs.length ? o.outputs.map((l) => l.name).join(" + ") : "Produção sem receita");
+const orderMakes = (o, byId) => o.outputs.filter((l) => l.expectedQty).map((l) => pdMakes(l.expectedQty, byId.get(l.itemId))).join(" + ");
+const Picker = ({ m, items, value, onChange, disabledIds, placeholder }) => {
+  const C = m ? window.MStockPicker : window.StockItemPicker; // carregam depois deste arquivo
+  return <C items={items} value={value} onChange={onChange} disabledIds={disabledIds} placeholder={placeholder} />;
+};
+
+// ---------------------------------------------------------------------
+// Hoje
+// ---------------------------------------------------------------------
+export function ProdHoje({ d, m, goTo }) {
+  const [start, setStart] = useState(null);   // { recipe, batches } | {} (escolher)
+  const [closing, setClosing] = useState(null);
+  const open = d.orders.filter((o) => o.status === "draft" || o.status === "issued")
+    .sort((a, b) => (a.status === "issued" ? 0 : 1) - (b.status === "issued" ? 0 : 1) || new Date(a.createdAt) - new Date(b.createdAt));
+  const first = useFirst(d.lots.filter((l) => d.byId.get(l.itemId)?.itemKind === "transformed")).slice(0, 8);
+  const { rows, orphans } = d.plan;
+
+  const doing = open.length > 0 && (
+    <section>
+      <h2 className="t1" style={{ marginBottom: 12 }}>Em andamento</h2>
+      <div style={{ display: "grid", gap: 12 }}>{open.map((o) => <OrderCard key={o.id} o={o} d={d} onClose={() => setClosing(o)} />)}</div>
+    </section>
+  );
+
+  return (
+    <div className="pd-cols" style={{ gridTemplateColumns: "minmax(0, 1fr) 336px" }}>
+      {m && doing}
+      <section>
+        <div className="pd-row" style={{ marginBottom: 12 }}>
+          <h2 className="t1 grow">Falta produzir</h2>
+          {d.recipes.length > 0 && <PdBtn icon="Plus" onClick={() => setStart({})}>Outro item</PdBtn>}
+        </div>
+        {d.recipes.length === 0 ? (
+          <PdEmpty title={d.allRecipes.length ? "Esta equipe ainda não tem receita" : "Comece pela primeira receita"}
+            action={<PdBtn size="g" variant="primary" icon="Plus" onClick={() => goTo("receitas")}>Criar receita</PdBtn>}>
+            A receita diz o que entra e quantas porções saem. Com ela o sistema calcula o que falta produzir, baixa os insumos e soma o que ficou pronto.
+          </PdEmpty>
+        ) : rows.length + orphans.length === 0 ? (
+          <PdEmpty title="Nada faltando agora">Os pedidos estão cobertos e nenhum item está abaixo do mínimo.</PdEmpty>
         ) : (
-          <div>
-            <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", marginBottom: 8 }}>
-              Quantas porções voltaram
-            </div>
-            {fromRecipe && (
-              <div style={{ fontSize: 11.5, color: "var(--fg-3)", lineHeight: 1.5, marginBottom: 8 }}>
-                Os transformados e a gramatura da porção vêm da receita da ordem — informe só a contagem.
-                O que não voltou fica registrado como zero.
-              </div>
-            )}
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {lines.map((l, i) => {
-                const item = byId[l.itemId];
-                const qtyN = _prodParseNum(l.qty);
-                const prev = item && qtyN > 0 ? previews[item.id] : null;
-                const qtyInput = (
-                  <input className="input" placeholder="Porções" value={l.qty} inputMode="decimal"
-                    onChange={(e) => setLines((cur) => cur.map((x, k) => k === i ? { ...x, qty: e.target.value } : x))} />
-                );
-                const prevCell = (
-                  <span style={{ fontSize: 11, color: "var(--fg-2)", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
-                    {prev != null && isFinite(prev) ? `≈ ${_prodFmtBRL(prev)}/porção` : ""}
-                  </span>
-                );
-                if (fromRecipe) {
-                  const portion = _portionLabel(item);
-                  return (
-                    <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 110px 130px", gap: 8, alignItems: "center" }}>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 12.5, color: "var(--fg-1)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {item?.name || l.name}
-                        </div>
-                        <div style={{ fontSize: 10.5, fontVariantNumeric: "tabular-nums", color: portion ? "var(--fg-3)" : "var(--warn)" }}>
-                          {portion ? `porção ${portion}` : "porção não cadastrada"}
-                        </div>
-                      </div>
-                      {qtyInput}
-                      {prevCell}
-                    </div>
-                  );
-                }
+          <div className="pd-box pd-div">
+            {rows.map((r, i) => <PlanRow key={r.recipe.id} row={r} d={d} primary={i === 0} onStart={(batches) => setStart({ recipe: r.recipe, batches })} />)}
+            {orphans.map((x) => (
+              <article key={x.item.id} className="pd-plan">
+                <div><h3 className="t1">{x.item.name}</h3><p>{pdPortion(x.item)}</p></div>
+                <Level item={x.item} have={x.have} asked={x.asked?.qty} />
+                <PdStatus tone="warn">Falta a receita deste item</PdStatus>
+                <PdBtn size="g" onClick={() => goTo("receitas")}>Criar receita</PdBtn>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+      <aside style={{ display: "grid", gap: 26 }}>
+        {!m && doing}
+        {first.length > 0 && (
+          <section>
+            <h2 className="t1" style={{ marginBottom: 12 }}>Usar primeiro</h2>
+            <div className="pd-box pd-div">
+              {first.map((l) => {
+                const st = lotStatus(l.expiresAt);
+                const it = d.byId.get(l.itemId);
                 return (
-                  <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 110px 110px 28px", gap: 8, alignItems: "center" }}>
-                    <StockItemPicker
-                      items={transformedItems} value={l.itemId}
-                      placeholder="Selecione um transformado…"
-                      emptyLabel="Nenhum transformado encontrado"
-                      disabledIds={lines.map((x) => x.itemId).filter(Boolean)}
-                      onChange={(id) => setLines((cur) => cur.map((x, k) => k === i ? { ...x, itemId: id } : x))} />
-                    {qtyInput}
-                    {prevCell}
-                    <button type="button" className="btn" data-variant="ghost" data-size="sm" title="Remover linha"
-                      onClick={() => setLines((cur) => cur.length > 1 ? cur.filter((_, k) => k !== i) : cur)}>
-                      <I.X size={11} />
-                    </button>
+                  <div key={l.id} className="pd-row" style={{ padding: "13px 16px" }}>
+                    <div className="grow"><p className="t3">{it?.name}</p><p className="sm">Restam {pdMakes(l.qtyLeft, it)}</p></div>
+                    <PdChip tone={st.level === "expired" || st.level === "today" ? "crit" : "warn"}>{st.label}</PdChip>
                   </div>
                 );
               })}
             </div>
-            {!fromRecipe && (
-              <button type="button" className="btn" data-size="sm" style={{ marginTop: 8 }}
-                onClick={() => setLines((cur) => [...cur, { itemId: "", qty: "" }])}>
-                <I.Plus size={12} /> Adicionar transformado
-              </button>
-            )}
-          </div>
+          </section>
         )}
-
-        {multiMissingPortion && (
-          <div style={{ fontSize: 12, color: "var(--warn)", padding: "8px 12px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 4 }}>
-            Devolução com vários transformados: todos precisam ter <strong>porção definida</strong> (o custo é rateado por peso). Ajuste na aba Transformados.
-          </div>
-        )}
-
-        {inputsNoWeight.length > 0 && (
-          <div style={{ fontSize: 12, color: "var(--fg-1)", padding: "8px 12px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 4, lineHeight: 1.5 }}>
-            <strong>Sem desperdício calculado nesta ordem.</strong>{" "}
-            {inputsNoWeight.map((l) => l.name).join(", ")} {inputsNoWeight.length === 1 ? "está cadastrado" : "estão cadastrados"} em
-            unidade, sem <strong>peso por unidade</strong> — preencha em <strong>Estoque</strong> e o aproveitamento
-            desta ordem (e das anteriores) passa a ser calculado.
-          </div>
-        )}
-
-        <div style={{ fontSize: 11.5, color: "var(--fg-3)", lineHeight: 1.5 }}>
-          Voltou menos que o enviado? O desperdício fica <strong>absorvido no custo</strong> da porção (nada vira perda no CMV) e aparece na aba Análises — o aproveitamento % denuncia desvios.
-        </div>
-      </div>
-    </Modal>
+      </aside>
+      {start && <StartSheet d={d} m={m} initial={start} onClose={() => setStart(null)} />}
+      {closing && <CloseSheet d={d} m={m} order={closing} onClose={() => setClosing(null)} />}
+    </div>
   );
 }
 
-// ---------------------------------------------------------------------
-// Detalhe da ordem
-// ---------------------------------------------------------------------
-function ProductionOrderDetail({ order, onClose, onReturn, onCancelOrder, onDelete, busy }) {
-  const m = _PROD_STATUS_META[order.status] || _PROD_STATUS_META.draft;
-  const th = { fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textAlign: "left", padding: "6px 8px", borderBottom: "1px solid var(--line)" };
-  const td = { fontSize: 12.5, color: "var(--fg-1)", padding: "7px 8px", borderBottom: "1px solid var(--line-soft)" };
-
+function Level({ item, have, asked }) {
+  const target = Math.max(Number(item.max) || 0, Number(item.reorder) || 0, asked || 0);
+  const pct = target > 0 ? (have / target) * 100 : 0;
   return (
-    <Modal
-      title={`Ordem ${order.code}`}
-      subtitle={order.notes || null}
-      width={640}
-      onClose={busy ? undefined : onClose}
-      footer={(
-        <>
-          {order.status === "draft" && (
-            <>
-              <button type="button" className="btn" data-variant="danger" data-size="sm" onClick={onDelete} disabled={busy} style={{ marginRight: "auto" }}>
-                Excluir solicitação
-              </button>
-              {/* A entrega (que baixa os insumos) mora no módulo Requisições —
-                  um caminho só, para a fila de separação não ser furada aqui. */}
-              <span style={{ fontSize: 11.5, color: "var(--fg-3)" }}>
-                separação e entrega em <strong style={{ color: "var(--fg-2)" }}>Requisições</strong>
-              </span>
-              <button type="button" className="btn" data-size="sm" onClick={onClose}>Fechar</button>
-            </>
-          )}
-          {order.status === "issued" && (
-            <>
-              <button type="button" className="btn" data-variant="danger" data-size="sm" onClick={onCancelOrder} disabled={busy} style={{ marginRight: "auto" }}>
-                Cancelar ordem
-              </button>
-              <button type="button" className="btn" data-variant="primary" data-size="sm" onClick={onReturn} disabled={busy}>
-                {busy ? "Carregando…" : "Lançar devolução"}
-              </button>
-            </>
-          )}
-          {(order.status === "completed" || order.status === "cancelled") && (
-            <button type="button" className="btn" data-size="sm" onClick={onClose}>Fechar</button>
-          )}
-        </>
-      )}
-    >
-      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <ProdStatusBadge status={order.status} />
-          {order.status === "issued" && <ProdWaitingBadge issuedAt={order.issuedAt} />}
-          <span style={{ fontSize: 11.5, color: "var(--fg-3)" }}>
-            criada em {order.createdAt ? new Date(order.createdAt).toLocaleDateString("pt-BR") : "—"}
-            {order.issuedAt ? ` · saída ${new Date(order.issuedAt).toLocaleString("pt-BR")}` : ""}
-            {order.completedAt ? ` · devolvida ${new Date(order.completedAt).toLocaleString("pt-BR")}` : ""}
-          </span>
-        </div>
-
-        <div>
-          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", marginBottom: 6 }}>Insumos</div>
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead><tr><th style={th}>Insumo</th><th style={{ ...th, textAlign: "right" }}>Qtd</th><th style={{ ...th, textAlign: "right" }}>Custo un.</th><th style={{ ...th, textAlign: "right" }}>Total</th></tr></thead>
-            <tbody>
-              {order.inputs.map((l) => (
-                <tr key={l.id}>
-                  <td style={td}>{l.name}</td>
-                  <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{l.qty.toLocaleString("pt-BR")} {l.unit}</td>
-                  <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{order.status === "draft" ? "—" : _prodFmtBRL(l.unitCost)}</td>
-                  <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{order.status === "draft" ? "—" : _prodFmtBRL(l.lineCost)}</td>
-                </tr>
-              ))}
-              <tr>
-                <td style={{ ...td, fontWeight: 600, color: "var(--fg-0)" }} colSpan={3}>Custo total dos insumos</td>
-                <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 600, color: "var(--fg-0)" }}>
-                  {_prodFmtBRL(order.totalInputCost != null ? order.totalInputCost : order.estCost)}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        {order.status === "issued" && order.outputs.length === 0 ? (
-          <div style={{ fontSize: 12.5, color: "var(--fg-2)", padding: "10px 14px", background: "var(--bg-2)", border: "1px dashed var(--line)", borderRadius: 4 }}>
-            Aguardando a produção devolver os transformados — use <strong>Lançar devolução</strong> quando os itens voltarem.
-          </div>
-        ) : order.outputs.length > 0 && (
-          <div>
-            <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", marginBottom: 6 }}>Transformados devolvidos</div>
-            <table style={{ width: "100%", borderCollapse: "collapse" }}>
-              <thead><tr><th style={th}>Transformado</th><th style={{ ...th, textAlign: "right" }}>Devolvido</th><th style={{ ...th, textAlign: "right" }}>Custo/porção</th><th style={{ ...th, textAlign: "right" }}>Custo total</th></tr></thead>
-              <tbody>
-                {order.outputs.map((l) => (
-                  <tr key={l.id}>
-                    <td style={td}>{l.name}</td>
-                    <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{l.returnedQty != null ? l.returnedQty.toLocaleString("pt-BR") : "—"}</td>
-                    <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{l.unitCost != null ? _prodFmtBRL(l.unitCost) : "—"}</td>
-                    <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{l.costShare != null ? _prodFmtBRL(l.costShare) : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {order.status === "completed" && (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
-            <SummaryStat label="Aproveitamento" value={order.yieldPct != null ? `${order.yieldPct.toLocaleString("pt-BR")}%` : "—"} tone={order.yieldPct != null && order.yieldPct < 90 ? "warn" : "ok"} />
-            <SummaryStat label="Desperdício" value={order.wasteQty != null ? `${order.wasteQty.toLocaleString("pt-BR", { maximumFractionDigits: 3 })} kg` : "—"} />
-            <SummaryStat label="Peso devolvido" value={order.outputWeight != null ? `${order.outputWeight.toLocaleString("pt-BR", { maximumFractionDigits: 3 })} kg` : "—"} />
-          </div>
-        )}
-      </div>
-    </Modal>
+    <div>
+      <p><span className="big">{pdQty(have, item.unit)}</span>{target > 0 && ` de\u00a0${pdNum(target)}`}</p>
+      {target > 0 && <div style={{ marginTop: 6 }}><PdMeter pct={pct} tone={have < item.reorder * 0.5 || have <= 0 ? "crit" : "warn"} /></div>}
+    </div>
   );
 }
 
-// ---------------------------------------------------------------------
-// SOLICITAÇÃO DE INSUMOS · primeira das duas fases
-// ---------------------------------------------------------------------
-// Este modal só CRIA a ordem em 'draft'. Nada sai do estoque aqui: a ordem cai
-// na fila do módulo Requisições (pendente → separada → entregue) e é a entrega
-// que dispara draft → issued, baixando os insumos e congelando o custo.
-//
-// O motivo de não fechar tudo num clique: no instante do pedido ninguém sabe
-// quantas porções vão voltar — só o teórico da receita. Fechar aqui gravaria o
-// rendimento esperado como se fosse real e o custo por porção sairia errado.
-// As porções reais entram na devolução (ProductionReturnModal), que é quando o
-// banco rateia o custo por peso e grava o unit_cost de verdade.
-//
-// A receita entra como PADRÃO: traz o insumo teórico E o rendimento esperado
-// (production_recipe_outputs.expected_qty), que fica gravado na ordem só para a
-// variância ser medida contra ele depois.
-function ProductionRequestModal({ tid, stockItems, recipes, nextCode, initialRecipeId, initialBatches, onClose, onSaved }) {
-  // Combobox com busca — mesmo componente do modal de Requisições. Lido do
-  // window aqui dentro (lazy): page-requests.jsx carrega DEPOIS deste arquivo.
-  const StockItemPicker = window.StockItemPicker;
-  const rawItems = (stockItems || []).filter((i) => i.itemKind !== "transformed");
-  const byId = {};
-  (stockItems || []).forEach((i) => { byId[i.id] = i; });
-
-  // Vindo de "Produzir hoje" a receita já chega escolhida, junto com o nº de
-  // lotes que repõe o estoque até o máximo — o padrão dela é carregado já
-  // escalado no primeiro render, em vez de exigir novo clique.
-  const seed = (recipes || []).find((r) => r.id === initialRecipeId) || null;
-  const seedN = initialBatches > 0 ? initialBatches : 1;
-  const seedLines = (arr, key) => (arr || []).map((l) => ({
-    itemId: l.itemId,
-    qty: l[key] != null ? String(Number((l[key] * seedN).toFixed(4))).replace(".", ",") : "",
-  }));
-  const [recipeId, setRecipeId] = useState(seed ? seed.id : "");
-  const [batches, setBatches] = useState(seed ? String(seedN) : "1");
-  const [inputs, setInputs] = useState(seed ? seedLines(seed.inputs, "qty") : [{ itemId: "", qty: "" }]);
-  const [notes, setNotes] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [step, setStep] = useState("");   // rótulo do progresso durante o save
-
-  const recipe = (recipes || []).find((r) => r.id === recipeId) || null;
-  const batchN = _prodParseNum(batches) || 0;
-  // Com receita escolhida os insumos são receita × lotes: linhas travadas, o
-  // ajuste é pelo nº de lotes. Só a solicitação avulsa (sem receita) é montada
-  // à mão — mesmo princípio da devolução, onde a saída da receita não é trocável.
-  const fromRecipe = !!recipe;
-
-  // Só a receita define o rendimento esperado — não é digitável. Sem receita não
-  // há expectativa nenhuma, e a ordem vai sem saída pré-declarada (os
-  // transformados aparecem na devolução, que é onde o número real existe).
-  const expectedOutputs = (recipe?.outputs || [])
-    .map((l) => ({ item: byId[l.itemId], expected: l.expectedQty != null ? l.expectedQty * batchN : null }))
-    .filter((l) => l.item && l.expected > 0);
-
-  // Aplica a receita × nº de lotes nos insumos. O rendimento esperado sai de
-  // expectedOutputs, derivado da mesma receita.
-  const applyRecipe = (rid, n) => {
-    const r = (recipes || []).find((x) => x.id === rid);
-    if (!r) { setInputs([{ itemId: "", qty: "" }]); return; }
-    const mult = _prodParseNum(n) || 1;
-    const fmt = (v) => String(Number((v * mult).toFixed(4))).replace(".", ",");
-    setInputs(r.inputs.map((l) => ({ itemId: l.itemId, qty: fmt(l.qty) })));
-  };
-  const pickRecipe = (rid) => { setRecipeId(rid); applyRecipe(rid, batches); };
-  const setBatchCount = (v) => { setBatches(v); if (recipeId) applyRecipe(recipeId, v); };
-
-  const setLine = (i, patch) =>
-    setInputs((cur) => cur.map((l, k) => (k === i ? { ...l, ...patch } : l)));
-  const addLine = () => setInputs((cur) => [...cur, { itemId: "", qty: "" }]);
-  const dropLine = (i) => setInputs((cur) => cur.length > 1 ? cur.filter((_, k) => k !== i) : cur);
-
-  const validIn = inputs
-    .map((l) => ({ ...l, item: byId[l.itemId], qtyN: _prodParseNum(l.qty) }))
-    .filter((l) => l.item && l.qtyN > 0);
-
-  const estCost = validIn.reduce((s, l) => s + l.qtyN * (l.item.cost || 0), 0);
-  const overStock = validIn.filter((l) => l.qtyN > (l.item.qty || 0));
-  const expectedPortions = expectedOutputs.reduce((s, l) => s + l.expected, 0);
-  // Insumo em unidade sem peso cadastrado: o lote inteiro fica sem peso de
-  // entrada e o desperdício não fecha. Melhor avisar agora, com tempo de
-  // cadastrar, do que descobrir no KPI vazio depois.
-  const noWeight = validIn.filter((l) => {
-    const u = String(l.item.unit || "").toLowerCase();
-    return u !== "kg" && u !== "g" && !(l.item.portionQty > 0);
-  });
-
-  // Variância de insumo: o que foi pedido vs. o teórico da receita. O lado do
-  // rendimento não tem variância aqui — a expectativa É a receita.
-  const variance = (() => {
-    if (!recipe || batchN <= 0) return null;
-    const theoIn = recipe.inputs.reduce((s, l) => s + (byId[l.itemId]?.cost || 0) * l.qty * batchN, 0);
-    return {
-      inPct: theoIn > 0 ? (estCost - theoIn) / theoIn * 100 : null,
-      inBRL: estCost - theoIn,
-      theoIn,
-    };
-  })();
-
-  // O trigger do banco impõe rateio por peso quando há 2+ saídas: exige
-  // portion_qty conversível em kg/g em TODAS elas, senão levanta exceção na
-  // devolução. Avisamos já na solicitação para dar tempo de cadastrar.
-  const multiNoPortion = expectedOutputs.length > 1
-    ? expectedOutputs.filter((l) => !(l.item.portionQty > 0)) : [];
-  const blockedMulti = multiNoPortion.length > 0;
-
-  // A solicitação só exige os insumos. O rendimento esperado vem da receita e é
-  // gravado só para a variância — o que voltou de verdade é informado na
-  // devolução, e é de lá que sai o custo real da porção.
-  const canSave = validIn.length > 0;
-
-  const save = async () => {
-    if (saving || !canSave) return;
-    setSaving(true);
-    let orderId = null;
-    try {
-      setStep("Criando solicitação…");
-      const { data, error } = await dbInsertProductionOrder(tid, {
-        code: nextCode,
-        notes: notes || (recipe ? `${recipe.name}${batchN !== 1 ? ` · ${batchN} lotes` : ""}` : null),
-        inputs:  validIn.map((l) => ({ itemId: l.item.id, name: l.item.name, qty: l.qtyN, unit: l.item.unit })),
-        // expected_qty: o padrão da receita fica gravado na ordem — é contra ele
-        // que a variância é medida depois, na aba Análises.
-        outputs: expectedOutputs.map((l) => ({
-          itemId: l.item.id, name: l.item.name, expectedQty: l.expected,
-        })),
-      });
-      if (error) throw error;
-      orderId = data.id;
-
-      // Nada de baixa aqui: a ordem nasce 'draft' e vai para a fila do módulo
-      // Requisições. O estoque só sai quando a cozinha entrega (draft → issued).
-      window.showToast?.(
-        `Solicitação ${data.code || ""} enviada para Requisições · ${_prodFmtBRL(estCost)} em insumos`,
-        { tone: "ok", ttl: 5000 },
-      );
-      onSaved();
-    } catch (e) {
-      window.showToast?.(`Erro ao solicitar: ${e.message || e}`, { tone: "crit", ttl: 7000 });
-      setSaving(false);
-      setStep("");
-      if (orderId) onSaved();
-    }
-  };
-
-  const lineStyle = { display: "grid", gridTemplateColumns: "1fr 110px 90px 28px", gap: 8, alignItems: "center" };
-  const secLabel = { fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)", letterSpacing: "0.08em", marginBottom: 8 };
-
+function PlanRow({ row, d, primary, onStart }) {
+  const { recipe, batches, reasons, outputs, missing } = row;
+  const can = missing.length ? maxBatches(recipe, d.byId) : batches;
+  const worst = missing[0];
+  const texts = [...new Set(reasons.map((r) => reasonText(r, pdNum)))];
   return (
-    <Modal
-      title="Solicitar insumos para produção"
-      subtitle="A solicitação vai para o módulo Requisições. Os insumos só saem do estoque quando a cozinha entregar — e as porções reais são informadas depois, na devolução."
-      width={680}
-      onClose={saving ? undefined : onClose}
-      footer={(
-        <>
-          <button type="button" className="btn" data-size="sm" onClick={onClose} disabled={saving}>Cancelar</button>
-          <button type="button" className="btn" data-variant="primary" data-size="sm" onClick={save} disabled={saving || !canSave}>
-            {saving ? (step || "Carregando…") : "Enviar para Requisições"}
-          </button>
-        </>
-      )}
-    >
-      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-        {(recipes || []).length > 0 && (
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 12 }}>
-            <FormRow label="Receita de produção" hint="Traz insumo teórico e rendimento esperado.">
-              <select className="select" value={recipeId} onChange={(e) => pickRecipe(e.target.value)}>
-                <option value="">— sem receita (lançamento avulso) —</option>
-                {recipes.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-              </select>
-            </FormRow>
-            <FormRow label="Lotes">
-              <input className="input tnum" value={batches} inputMode="decimal"
-                onChange={(e) => setBatchCount(e.target.value)} style={{ textAlign: "right" }}
-                disabled={!recipeId} />
-            </FormRow>
-          </div>
-        )}
-
-        <div>
-          <div style={secLabel}>Insumos a separar</div>
-          {fromRecipe && (
-            <div style={{ fontSize: 11, color: "var(--fg-3)", marginBottom: 8, lineHeight: 1.5 }}>
-              Travados pela receita × {batchN.toLocaleString("pt-BR")} {batchN === 1 ? "lote" : "lotes"} — mude os
-              lotes para ajustar, ou escolha "sem receita" para montar a solicitação à mão.
-            </div>
-          )}
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {inputs.map((l, i) => {
-              const item = byId[l.itemId];
-              const qtyN = _prodParseNum(l.qty);
-              // Linha vinda de receita é leitura pura: quantidade é receita × lotes.
-              // Editar aqui desfaria a conta que a própria receita define.
-              if (fromRecipe) {
-                return (
-                  <div key={i} style={{ ...lineStyle, padding: "7px 10px", background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 4 }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 12.5, color: "var(--fg-0)" }}>{item?.name || "—"}</div>
-                      <div style={{ fontSize: 10.5, color: "var(--fg-3)", fontVariantNumeric: "tabular-nums" }}>
-                        saldo {(item?.qty ?? 0).toLocaleString("pt-BR")} {item?.unit}
-                      </div>
-                    </div>
-                    <span className="tnum" style={{ fontSize: 12.5, color: qtyN > (item?.qty || 0) ? "var(--crit)" : "var(--fg-0)", textAlign: "right" }}>
-                      {qtyN.toLocaleString("pt-BR", { maximumFractionDigits: 3 })} {item?.unit}
-                    </span>
-                    <span style={{ fontSize: 11.5, color: "var(--fg-2)", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
-                      {item && qtyN > 0 ? _prodFmtBRL(qtyN * (item.cost || 0)) : "—"}
-                    </span>
-                    <I.Lock size={11} style={{ color: "var(--fg-4)", justifySelf: "center" }} />
-                  </div>
-                );
-              }
-              return (
-                <div key={i} style={lineStyle}>
-                  <StockItemPicker
-                    items={rawItems} value={l.itemId}
-                    placeholder="Selecione um insumo…"
-                    disabledIds={inputs.map((x) => x.itemId).filter(Boolean)}
-                    onChange={(id) => setLine(i, { itemId: id })} />
-                  <input className="input tnum" placeholder={`Qtd${item ? ` (${item.unit})` : ""}`} value={l.qty}
-                    onChange={(e) => setLine(i, { qty: e.target.value })} inputMode="decimal" style={{ textAlign: "right" }} />
-                  <span style={{ fontSize: 11.5, color: "var(--fg-2)", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
-                    {item && qtyN > 0 ? _prodFmtBRL(qtyN * (item.cost || 0)) : "—"}
-                  </span>
-                  <button type="button" className="btn" data-variant="ghost" data-size="sm" title="Remover linha"
-                    onClick={() => dropLine(i)}><I.X size={11} /></button>
-                </div>
-              );
-            })}
-          </div>
-          {!fromRecipe && (
-            <button type="button" className="btn" data-size="sm" style={{ marginTop: 8 }} onClick={addLine}>
-              <I.Plus size={12} /> Adicionar insumo
-            </button>
-          )}
-        </div>
-
-        {/* Leitura pura: a expectativa é a receita × lotes. Sem receita não há o
-            que exibir — os transformados entram na devolução. */}
-        {expectedOutputs.length > 0 && (
-          <div>
-            <div style={secLabel}>Rendimento esperado</div>
-            <div style={{ fontSize: 11, color: "var(--fg-3)", marginBottom: 8, lineHeight: 1.5 }}>
-              Pela receita, {batchN.toLocaleString("pt-BR")} {batchN === 1 ? "lote" : "lotes"}. Serve só para
-              medir variância — quantas porções voltaram de verdade você informa na devolução.
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {expectedOutputs.map((l) => (
-                <div key={l.item.id} style={{
-                  display: "flex", alignItems: "center", gap: 10,
-                  padding: "7px 10px", borderRadius: 4,
-                  background: "var(--bg-2)", border: "1px solid var(--line-soft)",
-                }}>
-                  <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: "var(--fg-1)" }}>{l.item.name}</span>
-                  {_portionLabel(l.item) && (
-                    <span style={{ fontSize: 10.5, color: "var(--fg-3)" }}>porção {_portionLabel(l.item)}</span>
-                  )}
-                  <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 12.5, color: "var(--fg-0)", fontWeight: 600 }}>
-                    {l.expected.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Aviso, não bloqueio: a porção só é obrigatória na devolução (é lá que
-            o rateio por peso roda), e até lá dá tempo de cadastrar. */}
-        {blockedMulti && (
-          <div style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "9px 12px", borderRadius: 4,
-                        background: "var(--warn-soft)", border: "1px solid var(--warn-line)" }}>
-            <I.AlertTriangle size={14} style={{ color: "var(--warn)", flexShrink: 0, marginTop: 1 }} />
-            <div style={{ fontSize: 11.5, color: "var(--fg-1)", lineHeight: 1.5 }}>
-              Voltando mais de um transformado, o custo é rateado por peso — então{" "}
-              <strong>{multiNoPortion.map((l) => l.item.name).join(", ")}</strong>{" "}
-              {multiNoPortion.length === 1 ? "vai precisar" : "vão precisar"} de porção definida (em kg ou g)
-              na aba <strong>Transformados</strong> antes da devolução ser aceita.
-            </div>
-          </div>
-        )}
-
-        {noWeight.length > 0 && (
-          <div style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "9px 12px", borderRadius: 4,
-                        background: "var(--warn-soft)", border: "1px solid var(--warn-line)" }}>
-            <I.AlertTriangle size={14} style={{ color: "var(--warn)", flexShrink: 0, marginTop: 1 }} />
-            <div style={{ fontSize: 11.5, color: "var(--fg-1)", lineHeight: 1.5 }}>
-              Sem <strong>peso por unidade</strong> em {noWeight.map((l) => l.item.name).join(", ")} — cadastre
-              em <strong>Estoque</strong> para esta produção calcular desperdício e aproveitamento.
-              Um insumo sem peso zera a conta do lote inteiro.
-            </div>
-          </div>
-        )}
-
-        {overStock.length > 0 && (
-          <div style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "9px 12px", borderRadius: 4,
-                        background: "var(--warn-soft)", border: "1px solid var(--warn-line)" }}>
-            <I.AlertTriangle size={14} style={{ color: "var(--warn)", flexShrink: 0, marginTop: 1 }} />
-            <div style={{ fontSize: 11.5, color: "var(--fg-1)", lineHeight: 1.5 }}>
-              Saldo atual não cobre a solicitação — na <strong>entrega</strong> o estoque vai ficar negativo:{" "}
-              {overStock.map((l) => `${l.item.name} (${(l.item.qty - l.qtyN).toLocaleString("pt-BR")} ${l.item.unit})`).join(", ")}.
-              {" "}Regularize com a entrada da compra — os negativos aparecem em <strong>Estoque → Pendências de lançamento</strong>.
-            </div>
-          </div>
-        )}
-
-        <FormRow label="Observações">
-          <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)}
-            placeholder={recipe ? recipe.name : "Opcional"} />
-        </FormRow>
-
-        <div style={{ display: "grid", gridTemplateColumns: variance ? "repeat(3, 1fr)" : "1fr", gap: 8 }}>
-          <SummaryStat label="Custo dos insumos" value={_prodFmtBRL(estCost)} />
-          {variance && (
-            <div>
-              <SummaryStat
-                label="Variância de insumo"
-                value={variance.inPct == null ? "—" : `${variance.inPct > 0 ? "+" : ""}${variance.inPct.toFixed(1)}%`}
-                tone={variance.inPct == null || Math.abs(variance.inPct) < 2 ? undefined : "warn"} />
-              {variance.inPct != null && (
-                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)" }}>
-                  {variance.inBRL >= 0 ? "+" : "−"}{_prodFmtBRL(Math.abs(variance.inBRL))} vs. receita
-                </span>
-              )}
-            </div>
-          )}
-          {variance && (
-            <div>
-              {/* Custo/porção teórico. O real sai na devolução, quando o custo
-                  dos insumos é dividido pelas porções que voltaram de fato. */}
-              <SummaryStat
-                label="Custo/porção teórico"
-                value={expectedPortions > 0 ? _prodFmtBRL(estCost / expectedPortions) : "—"} />
-              {expectedPortions > 0 && (
-                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: "var(--fg-3)" }}>
-                  se voltarem {expectedPortions.toLocaleString("pt-BR")} porções
-                </span>
-              )}
-            </div>
+    <article className="pd-plan">
+      <div>
+        <h3 className="t1">{recipeTitle(recipe, d.byId)}</h3>
+        <p>{!d.team && recipe.teamIds.length > 0 && recipeTeams(recipe, d.teams).length < d.teams.length ? `${recipeTeams(recipe, d.teams).map((t) => t.name).join(" e ")}. ` : ""}{outputs.length === 1 ? pdPortion(outputs[0].item) : `Rende ${outputs.map((o) => o.item.name).join(" e ")}`}</p>
+        <p className="k" style={{ fontSize: 16, marginTop: 8 }}>{texts.slice(0, 3).join(". ")}{texts.length > 3 ? ` e mais ${texts.length - 3}` : ""}</p>
+      </div>
+      <Level item={outputs[0].item} have={outputs[0].have} asked={d.demand.filter((x) => x.itemId === outputs[0].item.id).reduce((s, x) => s + x.qty, 0)} />
+      <div>
+        <p className="t2">{pdLots(batches)}{outputs.some((o) => o.makes) ? ` = ${outputs.filter((o) => o.makes).map((o) => pdMakes(o.makes, o.item)).join(" + ")}` : ""}</p>
+        <div style={{ marginTop: 8 }}>
+          {missing.length === 0 ? <PdStatus>Tem tudo</PdStatus> : (
+            <PdStatus tone="warn">
+              {missing.length === 1 ? `Faltam ${pdQty(worst.missing, worst.unit)} de ${worst.name}` : `Faltam ${missing.length} insumos: ${missing.map((x) => x.name).slice(0, 2).join(", ")}${missing.length > 2 ? "…" : ""}`}.
+              {can > 0 ? ` Dá para ${pdLots(can)}` : ""}
+            </PdStatus>
           )}
         </div>
       </div>
-    </Modal>
+      <PdBtn size="g" variant={primary ? "primary" : undefined} onClick={() => onStart(can > 0 ? can : batches)}>
+        {can > 0 && can < batches ? `Produzir ${pdNum(can)}` : "Produzir"}
+      </PdBtn>
+    </article>
   );
 }
 
-// ---------------------------------------------------------------------
-// PRODUZIR HOJE · política mín/máx dos transformados
-// ---------------------------------------------------------------------
-// Os dois níveis já existiam em stock_items: reorder_point (mín, exposto pelo
-// mapper como `reorder`) e max_qty (máx). O gatilho é o mínimo — saldo ≤ mín
-// entra na lista — e a reposição vai até o máximo.
-//
-// A receita produz em LOTES inteiros (rendimento do lote = expectedQty da
-// saída correspondente), então a quantidade bruta (máx − saldo) é arredondada
-// para um número inteiro de lotes. Passar do máximo é permitido desde que a
-// sobra não ultrapasse 50% de um lote — Math.round() faz exatamente esse
-// corte (fração ≥ 0,5 sobe; sobra = lote × (1 − fração) ≤ 0,5 lote).
-//
-// Exposto no window porque page-mobile-production.jsx repete a lista e não
-// pode importar daqui (esbuild trata cada .jsx como módulo strict).
-function planProduction(item, recipe) {
-  const qty = Number(item.qty) || 0;
-  const min = Number(item.reorder) || 0;
-  const max = item.max != null && Number(item.max) > 0 ? Number(item.max) : null;
-  // Sem máximo definido a reposição vai até o próprio mínimo; sem nenhum dos
-  // dois não há o que planejar.
-  const target = max != null ? max : (min > 0 ? min : null);
-  if (target == null) return { min, max, target: null, rawNeed: null, produce: null, batches: null, lote: null, recipe, inputs: [] };
-
-  const below   = qty <= min;
-  const rawNeed = target - qty;
-  const lote    = recipe
-    ? (recipe.outputs.find((o) => o.itemId === item.id)?.expectedQty || 0)
-    : 0;
-
-  if (!below || rawNeed <= 0) {
-    return { min, max, target, rawNeed, produce: 0, batches: null, lote, recipe, inputs: [] };
-  }
-
-  // Sem receita (ou receita sem rendimento) não há lote: produz o déficit cru.
-  const batches = lote > 0 ? Math.max(1, Math.round(rawNeed / lote)) : null;
-  const produce = batches != null ? batches * lote : rawNeed;
-
-  // Insumos do plano = linha da receita × nº de lotes.
-  const inputs = batches != null && recipe
-    ? recipe.inputs.map((l) => ({ itemId: l.itemId, unit: l.unit, qty: l.qty * batches }))
-    : [];
-
-  return { min, max, target, rawNeed, produce, batches, lote, recipe, inputs };
-}
-window.planProduction = planProduction;
-
-// Lista do "Produzir hoje": cada transformado com a receita que o produz e o
-// plano de reposição, já ordenada por urgência (maior déficit relativo primeiro,
-// sem parâmetro no fim) e separada nos três grupos que a tela mostra.
-// Exposto no window — a tela do tablet monta a mesma lista.
-function prodPlanRows(stockItems, recipes) {
-  const rows = (stockItems || [])
-    .filter((i) => i.itemKind === "transformed")
-    .map((i) => {
-      const recipe = (recipes || []).find((r) => r.outputs.some((o) => o.itemId === i.id)) || null;
-      return { item: i, recipe, plan: planProduction(i, recipe) };
-    })
-    .sort((a, b) => {
-      // Sem parâmetro vai pro fim; entre os demais, maior déficit relativo primeiro.
-      if (a.plan.target == null && b.plan.target == null) return a.item.name.localeCompare(b.item.name);
-      if (a.plan.target == null) return 1;
-      if (b.plan.target == null) return -1;
-      const ra = a.plan.target > 0 ? (a.plan.rawNeed || 0) / a.plan.target : 0;
-      const rb = b.plan.target > 0 ? (b.plan.rawNeed || 0) / b.plan.target : 0;
-      return rb - ra;
-    });
-
-  return {
-    rows,
-    toProduce: rows.filter((r) => r.plan.produce > 0),
-    ok:        rows.filter((r) => r.plan.target != null && !(r.plan.produce > 0)),
-    noPar:     rows.filter((r) => r.plan.target == null),
+function OrderCard({ o, d, onClose }) {
+  const [asking, setAsking] = useState(false);
+  const Confirm = window.ConfirmDialog;
+  const issued = o.status === "issued";
+  const begin = async () => {
+    const { error } = await dbIssueProductionOrder(o.id, d.uid);
+    if (!pdFail(error, "Não deu para começar")) pdToast("Insumos baixados do estoque. Bom trabalho!");
+    await d.reload();
   };
+  const cancel = async () => {
+    const { error } = issued ? await dbCancelProductionOrder(o.id) : await dbDeleteProductionOrder(o.id);
+    setAsking(false);
+    if (!pdFail(error, "Não deu para cancelar")) pdToast(issued ? "Produção cancelada. Os insumos voltaram ao estoque." : "Produção cancelada.");
+    await d.reload();
+  };
+  return (
+    <article className="pd-box pd-pad">
+      <h3 className="t2">{orderTitle(o)}</h3>
+      <p className="k" style={{ marginTop: 4, fontSize: 15 }}>
+        {issued ? `Na produção há ${pdElapsed(o.issuedAt)}` : o.separatedAt ? "Insumos separados, pode começar" : "Esperando o estoque separar"}
+      </p>
+      <p>{[o.batches && pdLots(o.batches), orderMakes(o, d.byId)].filter(Boolean).join(", ")}{o.responsible ? `. ${o.responsible}` : ""}{o.teamName ? ` (${o.teamName})` : ""}</p>
+      <div style={{ marginTop: 14, display: "grid", gap: 8 }}>
+        {issued
+          ? <PdBtn size="g" variant="primary" full onClick={onClose}>Contar e fechar</PdBtn>
+          : <PdBtn size="g" variant={o.separatedAt ? "primary" : undefined} full onClick={begin}>Começar</PdBtn>}
+        <PdBtn variant="ghost" full onClick={() => setAsking(true)}>Cancelar produção</PdBtn>
+      </div>
+      <Confirm open={asking} title="Cancelar esta produção?" confirmLabel="Cancelar produção" cancelLabel="Voltar"
+        message={issued ? "Os insumos que saíram voltam para o estoque." : "O pedido de insumos sai da fila do estoque."}
+        onConfirm={cancel} onCancel={() => setAsking(false)} />
+    </article>
+  );
 }
-window.prodPlanRows = prodPlanRows;
 
-function ProduceTodayPanel({ stockItems, recipes, orders, onProduce, onReturn, onOpenOrder }) {
-  const byId = {};
-  (stockItems || []).forEach((i) => { byId[i.id] = i; });
+// ---------- Começar uma produção ----------
+function StartSheet({ d, m, initial, onClose }) {
+  const [recipe, setRecipe] = useState(initial.recipe || null);
+  const [batches, setBatches] = useState(initial.batches || 1);
+  const [edited, setEdited] = useState({}); // itemId → texto digitado na balança
+  const [who, setWho] = useState(pdLastResponsible() || d.userName || "");
+  const [q, setQ] = useState("");
+  const [teamPick, setTeamPick] = useState(d.team);
+  const teams = recipe ? recipeTeams(recipe, d.teams) : [];
+  const team = teams.find((t) => t.id === teamPick) || (teams.length === 1 ? teams[0] : null);
 
-  // Ordens abertas: 'draft' ainda está na fila de Requisições (a separar ou
-  // separada, aguardando entrega); 'issued' já retirou os insumos e deve a
-  // devolução. As duas ocupam a tela inicial porque são trabalho em aberto.
-  const open = (orders || []).filter((o) => o.status === "draft" || o.status === "issued");
-  const waiting  = open.filter((o) => o.status === "issued");
-  const queued   = open.filter((o) => o.status === "draft");
-  // Transformado que já tem lote a caminho não deve ser pedido de novo sem o
-  // operador saber — a linha ganha um aviso em vez de sumir da lista.
-  const inFlight = new Set();
-  open.forEach((o) => (o.outputs || []).forEach((l) => l.itemId && inFlight.add(l.itemId)));
-
-  const { rows, toProduce, ok, noPar } = prodPlanRows(stockItems, recipes);
-
-  const th = { fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textAlign: "left", padding: "6px 8px", borderBottom: "1px solid var(--line)" };
-  const td = { fontSize: 12.5, color: "var(--fg-1)", padding: "8px 8px", borderBottom: "1px solid var(--line-soft)" };
-
-  if (rows.length === 0 && open.length === 0) {
+  if (!recipe) {
+    const list = d.recipes.filter((r) => recipeTitle(r, d.byId).toLowerCase().includes(q.trim().toLowerCase()));
     return (
-      <div className="card">
-        <div className="card-body" style={{ padding: "40px 20px", textAlign: "center" }}>
-          <div style={{ fontSize: 13, color: "var(--fg-2)", marginBottom: 6 }}>Nenhum transformado cadastrado.</div>
-          <div style={{ fontSize: 12, color: "var(--fg-3)", maxWidth: 520, margin: "0 auto", lineHeight: 1.6 }}>
-            Cadastre os itens que você produz na aba <strong>Transformados</strong>. Depois, defina o
-            estoque mínimo e o máximo de cada um em <strong>Estoque</strong> — são eles que alimentam esta lista.
-          </div>
+      <PdSheet m={m} title="O que vai produzir?" onClose={onClose} width={640}>
+        <input className="pd-fld" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar receita" aria-label="Buscar receita" />
+        <div className="pd-box pd-div pd-list" style={{ marginTop: 12, overflow: "hidden" }}>
+          {list.map((r) => (
+            <button key={r.id} type="button" onClick={() => { setRecipe(r); setBatches(1); }}>
+              <span className="t3">{recipeTitle(r, d.byId)}</span><br />
+              <span className="sm">1 lote = {r.outputs.map((o) => pdMakes(o.expectedQty, d.byId.get(o.itemId))).join(" + ")}</span>
+            </button>
+          ))}
+          {list.length === 0 && <p style={{ padding: 16 }}>Nenhuma receita com esse nome.</p>}
         </div>
-      </div>
+      </PdSheet>
     );
   }
 
+  const scaled = scaleRecipe(recipe, batches);
+  const inputs = scaled.inputs.map((l) => ({ ...l, name: d.byId.get(l.itemId)?.name || "Insumo removido", qty: edited[l.itemId] != null ? pdParse(edited[l.itemId]) : l.qty }));
+  const short = missingInputs({ inputs }, 1, d.byId);
+  const shortOf = new Map(short.map((x) => [x.itemId, x]));
+  const valid = batches > 0 && inputs.length > 0 && inputs.every((l) => l.qty > 0 && d.byId.has(l.itemId)) && who.trim() && (!teams.length || team);
+
+  const go = async (now) => {
+    const { data, error } = await dbInsertProductionOrder(d.tid, {
+      recipeId: recipe.id, batches, plannedFor: isoDay(), responsible: who.trim(), teamId: team?.id, inputs,
+      outputs: scaled.outputs.map((o) => ({ ...o, name: d.byId.get(o.itemId)?.name || recipe.name })),
+    });
+    if (error) {
+      if (data?.id) await dbDeleteProductionOrder(data.id); // cabeçalho sem linhas não serve
+      pdFail(error, "Não deu para criar a produção");
+      return;
+    }
+    pdSaveResponsible(who.trim());
+    if (now) {
+      const r = await dbIssueProductionOrder(data.id, d.uid);
+      if (pdFail(r.error, "A produção foi criada, mas os insumos não saíram do estoque")) { await d.reload(); onClose(); return; }
+      pdToast("Produção começou. Os insumos já saíram do estoque.");
+    } else pdToast("Pedido de insumos enviado para o estoque (Requisições).");
+    await d.reload();
+    onClose();
+  };
+
   return (
-    <div className="stagger" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {open.length > 0 && (
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h3 className="card-title">Em andamento</h3>
-              <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-                {waiting.length} {waiting.length === 1 ? "lote aguardando devolução" : "lotes aguardando devolução"}
-                {queued.length > 0 && ` · ${queued.length} na fila de Requisições`}
-              </span>
-            </div>
-          </div>
-          <table className="table" data-density="compact">
-            <tbody>
-              {[...waiting, ...queued].map((o) => {
-                const isWaiting = o.status === "issued";
-                const separated = !isWaiting && !!o.separatedAt;
-                return (
-                  <tr key={o.id}>
-                    <td style={td}>
-                      <div className="row-strong" style={{ fontVariantNumeric: "tabular-nums" }}>{o.code}</div>
-                      <div style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 2 }}>
-                        {o.inputs.length} {o.inputs.length === 1 ? "insumo" : "insumos"}
-                        {o.notes ? ` · ${o.notes}` : ""}
-                      </div>
-                    </td>
-                    <td style={{ ...td, width: 200 }}>
-                      {isWaiting
-                        ? <ProdWaitingBadge issuedAt={o.issuedAt} />
-                        : <span className="badge" data-tone={separated ? "info" : "warn"}>
-                            {separated ? "separada · aguarda entrega" : "aguardando separação"}
-                          </span>}
-                    </td>
-                    <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", width: 120, color: "var(--fg-2)" }}>
-                      {isWaiting ? _prodFmtBRL(o.totalInputCost) : ""}
-                    </td>
-                    <td style={{ ...td, textAlign: "right", width: 200 }}>
-                      {isWaiting ? (
-                        <button className="btn" data-variant="primary" data-size="sm" onClick={() => onReturn(o)}>
-                          Registrar devolução
-                        </button>
-                      ) : (
-                        <span style={{ fontSize: 11, color: "var(--fg-3)" }}>
-                          entrega em <strong style={{ color: "var(--fg-2)" }}>Requisições</strong>
-                        </span>
-                      )}
-                      <button className="btn" data-variant="ghost" data-size="sm" style={{ marginLeft: 6 }}
-                              onClick={() => onOpenOrder(o)} title="Ver detalhes da ordem">
-                        <I.ChevronR size={11} />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h3 className="card-title">Produzir hoje</h3>
-            <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-              saldo ≤ mínimo · repõe até o máximo · {toProduce.length}{" "}
-              {toProduce.length === 1 ? "item abaixo do mínimo" : "itens abaixo do mínimo"}
-            </span>
-          </div>
-        </div>
-
-        {toProduce.length === 0 ? (
-          <div className="card-body" style={{ padding: "28px 20px", textAlign: "center", fontSize: 12.5, color: "var(--fg-2)" }}>
-            Nenhum transformado no estoque mínimo. Nada a produzir.
-          </div>
-        ) : (
-          <table className="table" data-density="compact">
-            <thead>
-              <tr>
-                <th style={th}>Transformado</th>
-                <th style={{ ...th, textAlign: "right" }}>Saldo</th>
-                <th style={{ ...th, textAlign: "right" }}>Mínimo</th>
-                <th style={{ ...th, textAlign: "right" }}>Máximo</th>
-                <th style={{ ...th, textAlign: "right" }}>Produzir</th>
-                <th style={th}>Receita</th>
-                <th style={{ ...th, width: 120 }} />
-              </tr>
-            </thead>
-            <tbody>
-              {toProduce.map(({ item, recipe, plan }) => (
-                <ProduceTodayRow key={item.id} item={item} recipe={recipe} plan={plan}
-                                 byId={byId} td={td} onProduce={onProduce}
-                                 inFlight={inFlight.has(item.id)} />
-              ))}
-            </tbody>
-          </table>
-        )}
+    <PdSheet m={m} title={`Produzir ${recipeTitle(recipe, d.byId)}`} onClose={onClose} width={720}
+      footer={<>
+        <PdBtn size="g" disabled={!valid} onClick={() => go(false)} full={m}>Pedir ao estoque</PdBtn>
+        <PdBtn size="g" variant="primary" disabled={!valid} onClick={() => go(true)} full={m}>Já peguei tudo, começar</PdBtn>
+      </>}>
+      <div className="pd-row pd-wrap" style={{ gap: 20 }}>
+        <PdStepper value={batches} min={0} onChange={(v) => { setBatches(v); setEdited({}); }} label="Lotes" />
+        <p className="t2 grow">{pdLots(batches)}{scaled.outputs.some((o) => o.expectedQty) && ` = ${scaled.outputs.filter((o) => o.expectedQty).map((o) => pdMakes(o.expectedQty, d.byId.get(o.itemId))).join(" + ")}`}</p>
       </div>
-
-      {(ok.length > 0 || noPar.length > 0) && (
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h3 className="card-title">Demais transformados</h3>
-              <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-                {ok.length} acima do mínimo · {noPar.length} sem mínimo/máximo definido
+      <h3 className="t2" style={{ margin: "22px 0 8px" }}>Insumos</h3>
+      <div className="pd-box pd-div">
+        {inputs.map((l) => {
+          const lack = shortOf.get(l.itemId);
+          return (
+            <label key={l.itemId} className="pd-row" style={{ padding: "8px 16px" }}>
+              <span className="grow"><b className="b" style={{ fontSize: 15 }}>{l.name}</b><br />
+                {lack ? <PdStatus tone="warn">Tem {pdQty(lack.have, l.unit)}, faltam {pdQty(lack.missing, l.unit)}</PdStatus>
+                  : <span className="sm">Tem {pdQty(d.byId.get(l.itemId)?.qty, l.unit)}</span>}
               </span>
-            </div>
+              <input className="pd-fld r" inputMode="decimal" style={{ width: 104 }} value={edited[l.itemId] ?? pdNum(l.qty)}
+                onChange={(e) => setEdited({ ...edited, [l.itemId]: e.target.value })} aria-label={`Quantidade de ${l.name}`} />
+              <span style={{ width: 24 }}>{l.unit}</span>
+            </label>
+          );
+        })}
+      </div>
+      <p className="sm" style={{ marginTop: 8 }}>Pesou diferente? Corrija aqui antes de começar. O que sobrar volta ao estoque quando fechar.</p>
+      {teams.length > 0 && <div className="pd-lab" style={{ marginTop: 16 }}>{team ? "Equipe" : "Escolha a equipe para começar"}
+        <div className="pd-row pd-wrap" style={{ gap: 8 }}>{teams.map((t) => <PdBtn key={t.id} pressed={team?.id === t.id} variant={team?.id === t.id ? "primary" : undefined} onClick={() => setTeamPick(t.id)}>{t.name}</PdBtn>)}</div>
+      </div>}
+      <label className="pd-lab" style={{ marginTop: 16 }}>Quem vai fazer
+        <input className="pd-fld" value={who} onChange={(e) => setWho(e.target.value)} placeholder="Nome do responsável" />
+      </label>
+    </PdSheet>
+  );
+}
+
+// ---------- Contar e fechar ----------
+function CloseSheet({ d, m, order, onClose }) {
+  const recipe = d.allRecipes.find((r) => r.id === order.recipeId) || null;
+  const [lines, setLines] = useState(() => order.outputs.map((o) => ({
+    itemId: o.itemId, name: o.name, expectedQty: o.expectedQty, refValue: o.refValue, count: "",
+    storage: recipe?.storage || "refrigerado", expiresAt: expiryDate(shelfDaysOf(recipe, recipe?.storage || "refrigerado")) || "", copies: null,
+  })));
+  const [active, setActive] = useState(0);
+  const [left, setLeft] = useState({});
+  const [who, setWho] = useState(order.responsible || pdLastResponsible() || d.userName || "");
+  const cur = lines[active];
+  const item = cur && d.byId.get(cur.itemId);
+  const set = (patch) => setLines(lines.map((l, i) => (i === active ? { ...l, ...patch } : l)));
+  const qtyOf = (l) => pdParse(l.count);
+  // Uma etiqueta por porção; o que é pesado leva uma por lote.
+  const copiesOf = (l) => l.copies ?? (d.byId.get(l.itemId)?.unit === "un" ? Math.round(qtyOf(l)) : qtyOf(l) > 0 ? 1 : 0);
+  const copies = lines.reduce((s, l) => s + copiesOf(l), 0);
+
+  const leftovers = order.inputs.map((i) => ({ id: i.id, qty: pdParse(left[i.id]) }));
+  const tooMuch = order.inputs.find((i) => pdParse(left[i.id]) > i.qty);
+  const cost = (order.totalInputCost || 0) - order.inputs.reduce((s, i) => s + pdParse(left[i.id]) * i.unitCost, 0);
+  const got = cur ? qtyOf(cur) : 0;
+  const single = lines.length === 1;
+  const counted = lines.length > 0 && lines.every((l) => l.count !== "") && lines.some((l) => qtyOf(l) > 0);
+  const ready = counted && !tooMuch && who.trim();
+
+  const finish = async () => {
+    const { error } = await dbCompleteProductionOrder(order.id, {
+      responsible: who.trim(), leftovers,
+      outputs: lines.map((l) => ({ itemId: l.itemId, name: l.name, returnedQty: qtyOf(l), expectedQty: l.expectedQty, refValue: l.refValue, expiresAt: l.expiresAt || null, storage: l.storage })),
+    }, d.uid);
+    if (pdFail(error, "Não deu para fechar")) return;
+    pdSaveResponsible(who.trim());
+    const lots = (await dbListLotsByOrder(order.id)).data;
+    pdToast(`Pronto: ${lines.filter((l) => qtyOf(l) > 0).map((l) => `${pdMakes(qtyOf(l), d.byId.get(l.itemId))} de ${l.name}`).join(", ")} no estoque.`);
+    onClose();
+    d.reload();
+    await pdPrintLabels(lines.map((l) => {
+      const lot = lots.find((x) => x.itemId === l.itemId);
+      return { copies: lot ? copiesOf(l) : 0, label: { name: l.name, code: lot?.code, madeAt: lot?.madeAt, expiresAt: lot?.expiresAt, storage: lot?.storage, responsible: who.trim(), unitName: d.unitName } };
+    }));
+  };
+
+  if (!cur) {
+    return (
+      <PdSheet m={m} title="O que foi produzido?" onClose={onClose}>
+        <Picker m={m} items={d.items.filter((i) => i.itemKind === "transformed")} value="" placeholder="Escolha o item produzido"
+          onChange={(id) => setLines([{ itemId: id, name: d.byId.get(id)?.name, expectedQty: null, count: "", storage: "refrigerado", expiresAt: "", copies: null }])} />
+      </PdSheet>
+    );
+  }
+
+  const storages = Object.keys(STORAGE).filter((k) => k !== "ambiente" || recipe?.storage === "ambiente");
+  return (
+    <PdSheet m={m} width={1120} onClose={onClose} title={`Fechar produção: ${orderTitle(order)}`}
+      subtitle={`${order.batches ? `${pdLots(order.batches)}, na` : "Na"} produção há ${pdElapsed(order.issuedAt)}${order.responsible ? `. ${order.responsible}` : ""}`}
+      footer={<>
+        <PdBtn size="g" onClick={onClose}>Voltar</PdBtn>
+        <PdBtn size="g" variant="primary" icon={ready && copies > 0 ? "Print" : undefined} disabled={!ready} onClick={finish} style={{ minWidth: m ? 0 : 340, flex: m ? 1 : undefined }}>
+          {tooMuch ? "A sobra passou do que saiu" : !counted ? (single ? "Conte as porções para fechar" : "Conte todos os itens para fechar") : !who.trim() ? "Falta o responsável" : copies > 0 ? `Fechar e imprimir ${copies === 1 ? "1 etiqueta" : `${copies} etiquetas`}` : "Fechar sem etiqueta"}
+        </PdBtn>
+      </>}>
+      <div className="pd-cols" style={{ gridTemplateColumns: "320px minmax(0, 1fr) 340px", gap: 30 }}>
+        <section>
+          {!single && <div style={{ marginBottom: 12 }}><PdSeg label="Item contado" value={active} onChange={setActive} options={lines.map((l, i) => ({ id: i, label: `${l.name}${l.count !== "" ? " ✓" : ""}` }))} /></div>}
+          <h3 className="t2" style={{ marginBottom: 10 }}>{item?.unit === "un" ? "Quantas porções saíram?" : `Quantos ${item?.unit} saíram?`}</h3>
+          <div className="pd-count" role="status"><b>{cur.count}</b>{cur.count === "" && <i />}</div>
+          <p className="pd-row k" style={{ justifyContent: "space-between", margin: "8px 0 12px" }}>
+            <span>{cur.count === "" ? "Conte antes de olhar o esperado" : got === 0 ? "Nada aproveitado" : ""}</span>
+            {cur.count !== "" && cur.expectedQty && <span>Esperado: {pdNum(cur.expectedQty)}</span>}
+          </p>
+          <PdKeypad value={cur.count} onChange={(v) => set({ count: v, copies: null })} />
+        </section>
+        <section>
+          <h3 className="t2" style={{ marginBottom: 10 }}>Sobrou insumo?</h3>
+          <div style={{ display: "grid", gap: 10 }}>
+            {order.inputs.map((i) => (
+              <label key={i.id} className="pd-row">
+                <span className="grow"><b className="b">{i.name}</b><br /><span className="sm">Saiu: {pdQty(i.qty, i.unit)}</span></span>
+                <input className="pd-fld r" inputMode="decimal" placeholder="0" value={left[i.id] || ""} onChange={(e) => setLeft({ ...left, [i.id]: e.target.value })}
+                  style={{ width: 96, borderColor: pdParse(left[i.id]) > i.qty ? "var(--crit)" : undefined }} aria-label={`Sobra de ${i.name}`} />
+                <span style={{ width: 22 }}>{i.unit}</span>
+              </label>
+            ))}
           </div>
-          <table className="table" data-density="compact">
-            <tbody>
-              {[...ok, ...noPar].map(({ item, plan }) => (
-                <tr key={item.id}>
-                  <td style={{ ...td, width: "22%" }}>{item.name}</td>
-                  <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--fg-2)", width: 110 }}>
-                    {(item.qty || 0).toLocaleString("pt-BR")} {item.unit}
-                  </td>
-                  <td style={{ ...td, minWidth: 160 }}>
-                    {/* Sem mínimo nem máximo não há régua — a barra não teria escala. */}
-                    {plan.target == null ? null : (
-                      <TransformedLevelBar qty={item.qty} min={plan.min} max={plan.max} />
-                    )}
-                  </td>
-                  <td style={{ ...td, textAlign: "right", width: 240 }}>
-                    {plan.target == null
-                      ? <span style={{ fontSize: 11, color: "var(--fg-3)" }}>defina mínimo e máximo em Estoque</span>
-                      : <span className="badge" data-tone="ok">
-                          acima do mínimo · mín {plan.min.toLocaleString("pt-BR")}
-                          {plan.max != null ? ` · máx ${plan.max.toLocaleString("pt-BR")}` : ""}
-                        </span>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
+          <p className="sm" style={{ marginTop: 8 }}>A sobra volta ao estoque e sai do custo.</p>
+          <dl className="pd-div" style={{ marginTop: 16, borderTop: "1px solid var(--line)" }}>
+            {cur.expectedQty > 0 && <div className="pd-kv"><dt>Rendimento</dt><dd className="b">{got > 0 ? `${Math.round((got / cur.expectedQty) * 100)}%` : "—"}</dd></div>}
+            <div className="pd-kv"><dt>{single ? "Custo por porção" : "Custo do lote inteiro"}</dt>
+              <dd className="r"><b className="b" style={{ fontSize: 17 }}>{single ? (got > 0 ? pdMoney(cost / got) : "—") : pdMoney(cost)}</b>
+                {single && cur.expectedQty > 0 && order.totalInputCost > 0 && <><br /><span className="sm">Esperado: {pdMoney(order.totalInputCost / cur.expectedQty)}</span></>}</dd></div>
+          </dl>
+          <label className="pd-lab" style={{ marginTop: 6 }}>Responsável
+            <input className="pd-fld" value={who} onChange={(e) => setWho(e.target.value)} placeholder="Nome na etiqueta" />
+          </label>
+        </section>
+        <section>
+          <h3 className="t2" style={{ marginBottom: 10 }}>Etiqueta 60 × 40 mm</h3>
+          <PdLabel label={{ name: cur.name, madeAt: isoDay(), expiresAt: cur.expiresAt, storage: cur.storage, responsible: who, unitName: d.unitName }} />
+          <p className="b" style={{ margin: "16px 0 8px" }}>Como vai guardar?</p>
+          <PdSeg label="Como vai guardar" value={cur.storage} options={storages.map((k) => ({ id: k, label: k === "ambiente" ? "Ambiente" : STORAGE[k] }))}
+            onChange={(k) => set({ storage: k, expiresAt: expiryDate(shelfDaysOf(recipe, k)) || "" })} />
+          <div className="pd-row" style={{ marginTop: 12, alignItems: "end" }}>
+            <label className="pd-lab grow">Validade<input type="date" className="pd-fld" value={cur.expiresAt} min={isoDay()} onChange={(e) => set({ expiresAt: e.target.value })} /></label>
+            <div className="pd-lab">Etiquetas<PdStepper compact value={copiesOf(cur)} onChange={(v) => set({ copies: Math.round(v) })} label="Etiquetas" /></div>
+          </div>
+          {!cur.expiresAt && <div style={{ marginTop: 10 }}><PdStatus tone="warn">Sem prazo na receita. Escolha a validade aqui.</PdStatus></div>}
+          {cur.storage === "refrigerado" && cur.expiresAt && cur.expiresAt > isoDay(addDays(new Date(), MAX_CHILLED_DAYS)) &&
+            <div style={{ marginTop: 10 }}><PdStatus tone="warn">Passa de {MAX_CHILLED_DAYS} dias, o limite da Anvisa para refrigerado a 4 °C.</PdStatus></div>}
+        </section>
+      </div>
+    </PdSheet>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Agenda: o que se faz em cada dia da semana
+// ---------------------------------------------------------------------
+const WEEK = [[1, "Segunda"], [2, "Terça"], [3, "Quarta"], [4, "Quinta"], [5, "Sexta"], [6, "Sábado"], [0, "Domingo"]];
+export function ProdAgenda({ d, m, goTo }) {
+  const today = new Date().getDay();
+  const [day, setDay] = useState(today);
+  const [edit, setEdit] = useState(null); // { recipe, weekday, batches }
+  const at = (r, wd) => d.schedules.find((s) => s.recipeId === r.id && s.weekday === wd)?.batches || 0;
+  const makes = (r, n) => scaleRecipe(r, n).outputs.filter((o) => o.expectedQty).map((o) => pdMakes(o.expectedQty, d.byId.get(o.itemId))).join(" + ");
+  const doneToday = (r) => d.orders.some((o) => o.recipeId === r.id && o.status === "completed" && isoDay(o.completedAt) === isoDay());
+
+  if (d.recipes.length === 0) {
+    return <PdEmpty title="A agenda usa as receitas" action={<PdBtn size="g" variant="primary" onClick={() => goTo("receitas")}>Criar receita</PdBtn>}>Cadastre a primeira receita e depois diga em que dias ela é feita.</PdEmpty>;
+  }
+  const cell = (r, wd) => {
+    const n = at(r, wd);
+    return (
+      <button type="button" className="pd-cell" data-on={n > 0 ? "1" : undefined} onClick={() => setEdit({ recipe: r, weekday: wd, batches: n || 1 })}
+        aria-label={`${recipeTitle(r, d.byId)}, ${WEEK.find((w) => w[0] === wd)[1]}: ${n > 0 ? pdLots(n) : "nada marcado"}`}>
+        {n > 0 ? <><b>{pdLots(n)}{wd === today && doneToday(r) ? " ✓" : ""}</b>{makes(r, n)}</> : "+"}
+      </button>
+    );
+  };
+  return (
+    <>
+      <div style={{ marginBottom: 14 }}><h2 className="t1">Semana da cozinha</h2><p>Toque no dia para marcar. No dia marcado, a receita aparece em Hoje mesmo sem ninguém pedir.</p></div>
+      {m ? (
+        <>
+          <div className="pd-days" style={{ marginBottom: 14 }}>
+            {WEEK.map(([wd, name]) => <button key={wd} type="button" data-on={wd === day ? "1" : undefined} aria-pressed={wd === day} onClick={() => setDay(wd)}>{name.slice(0, 3)}</button>)}
+          </div>
+          <div style={{ display: "grid", gap: 10 }}>
+            {d.recipes.map((r) => <div key={r.id} className="pd-box pd-pad"><p className="t3" style={{ marginBottom: 8 }}>{recipeTitle(r, d.byId)}</p>{cell(r, day)}</div>)}
+          </div>
+        </>
+      ) : (
+        <div className="pd-box pd-scroll">
+          <table className="pd-tb pd-week">
+            <thead><tr><th style={{ width: "20%" }}>Receita</th>{WEEK.map(([wd, name]) => <th key={wd} data-today={wd === today ? "1" : undefined}>{name}{wd === today ? ", hoje" : ""}</th>)}</tr></thead>
+            <tbody>{d.recipes.map((r) => (
+              <tr key={r.id}><th style={{ fontSize: 15 }}>{recipeTitle(r, d.byId)}</th>{WEEK.map(([wd]) => <td key={wd} data-today={wd === today ? "1" : undefined}>{cell(r, wd)}</td>)}</tr>
+            ))}</tbody>
           </table>
         </div>
       )}
-    </div>
+      {edit && (
+        <PdSheet m={m} width={460} title={recipeTitle(edit.recipe, d.byId)} subtitle={`Toda ${WEEK.find((w) => w[0] === edit.weekday)[1].toLowerCase()}`} onClose={() => setEdit(null)}
+          footer={<>
+            {at(edit.recipe, edit.weekday) > 0 && <PdBtn size="g" onClick={() => save(0)}>Tirar deste dia</PdBtn>}
+            <PdBtn size="g" variant="primary" disabled={!(edit.batches > 0)} onClick={() => save(edit.batches)}>Salvar</PdBtn>
+          </>}>
+          <div className="pd-row" style={{ gap: 18 }}>
+            <PdStepper value={edit.batches} onChange={(v) => setEdit({ ...edit, batches: v })} label="Lotes" />
+            <p className="t2">{pdLots(edit.batches)} = {makes(edit.recipe, edit.batches)}</p>
+          </div>
+        </PdSheet>
+      )}
+    </>
   );
+  async function save(n) {
+    const { error } = await dbSetProductionSchedule(d.tid, edit.recipe.id, edit.weekday, n);
+    if (pdFail(error, "A agenda não foi salva")) return;
+    setEdit(null);
+    await d.reload();
+  }
 }
 
-// Barra de nível do transformado, com marcação de mínimo e máximo.
-// A cor segue a MESMA regra do módulo Estoque (recomputeStatus em
-// page-stock.jsx): zerado ou abaixo de 25% do mínimo = crítico, abaixo do
-// mínimo = alerta, senão ok. Duplicar a regra aqui é proposital — o Estoque a
-// aplica sobre o item cru; aqui ela vale sobre o transformado.
-function TransformedLevelBar({ qty, min, max }) {
-  const q = Number(qty) || 0;
-  const tone = q <= 0 ? "crit"
-             : (min > 0 && q < min * 0.25) ? "crit"
-             : (min > 0 && q < min) ? "warn"
-             : "ok";
-  const color = tone === "crit" ? "var(--crit)" : tone === "warn" ? "var(--warn)" : "var(--ok)";
-
-  // Escala com 15% de folga acima do máximo para o marcador não colar na borda;
-  // estica quando o saldo passa disso, senão a sobra ficaria invisível.
-  const top   = max > 0 ? max * 1.15 : (min > 0 ? min * 2 : 0);
-  const scale = Math.max(top, q) || 1;
-  const at    = (v) => Math.max(0, Math.min(100, (v / scale) * 100));
-
-  // Marcas em cor de alta luminância: os tokens *-line são rgba ~25% e sumiriam
-  // sobre a barra preenchida. Mínimo e máximo se distinguem pela posição (o
-  // mínimo é sempre o da esquerda) e pelo tooltip.
-  const tick = (v, label) => (
-    <span title={label} style={{
-      position: "absolute", left: `${at(v)}%`, top: -3, bottom: -3,
-      width: 2, marginLeft: -1, background: "var(--fg-0)", borderRadius: 1,
-    }} />
+// ---------------------------------------------------------------------
+// Lotes: o que tem, quando vence, de onde veio e para onde foi
+// ---------------------------------------------------------------------
+export function ProdLotes({ d, m, initialQuery = "" }) {
+  const [q, setQ] = useState(initialQuery);
+  const [old, setOld] = useState(null);      // lista completa, carregada sob pedido
+  const [trace, setTrace] = useState(null);
+  const [drop, setDrop] = useState(null);
+  const [all, setAll] = useState(false);     // inclui insumos recebidos com lote
+  const nq = q.trim().toLowerCase();
+  const rows = (old || d.lots)
+    .filter((l) => all || l.source !== "transfer" || d.byId.get(l.itemId)?.itemKind === "transformed")
+    .filter((l) => !nq || l.code.toLowerCase().includes(nq) || (d.byId.get(l.itemId)?.name || "").toLowerCase().includes(nq))
+    .sort((a, b) => (b.qtyLeft > 0) - (a.qtyLeft > 0) || (a.expiresAt || "9999").localeCompare(b.expiresAt || "9999"));
+  const loadOld = async () => {
+    const { data, error } = await dbListStockLots(d.tid, { open: false, limit: 5000 });
+    if (!pdFail(error, "Os lotes antigos não carregaram")) setOld(data);
+  };
+  const reprint = (l) => pdPrintLabels([{ copies: 1, label: { name: d.byId.get(l.itemId)?.name, code: l.code, madeAt: l.madeAt, expiresAt: l.expiresAt, storage: l.storage, responsible: l.responsible, unitName: d.unitName } }]);
+  const actions = (l) => (
+    <span className="pd-row pd-wrap" style={{ gap: 6, justifyContent: m ? "flex-start" : "flex-end" }}>
+      <PdBtn onClick={() => reprint(l)}>Etiqueta</PdBtn>
+      <PdBtn onClick={() => setTrace(l)}>Rastrear</PdBtn>
+      {l.qtyLeft > 0 && <PdBtn onClick={() => setDrop(l)}>Descartar</PdBtn>}
+    </span>
   );
-
-  return (
-    <div title={`saldo ${q.toLocaleString("pt-BR")}`}
-         style={{ position: "relative", height: 6, borderRadius: 3, background: "var(--bg-3)" }}>
-      <div style={{ width: `${at(q)}%`, height: "100%", borderRadius: 3, background: color, transition: "width 200ms" }} />
-      {min > 0 && tick(min, `mínimo ${min.toLocaleString("pt-BR")}`)}
-      {max > 0 && tick(max, `máximo ${max.toLocaleString("pt-BR")}`)}
-    </div>
-  );
-}
-window.TransformedLevelBar = TransformedLevelBar;
-
-// Linha do "Produzir hoje". Abre os insumos que o plano consome (receita × nº
-// de lotes) para dar de ver, antes de abrir o modal, se o estoque cobre o lote.
-function ProduceTodayRow({ item, recipe, plan, byId, td, onProduce, inFlight }) {
-  const [open, setOpen] = useState(false);
-  const pct = plan.target > 0 ? (item.qty || 0) / plan.target : 0;
-  const over = plan.produce - plan.rawNeed;   // sobra acima do máximo (≤ 50% do lote)
-  const fmt  = (v) => v.toLocaleString("pt-BR", { maximumFractionDigits: 2 });
-
-  const inputs = plan.inputs.map((l) => {
-    const ing = byId[l.itemId];
-    return { ...l, ing, short: ing ? l.qty > (ing.qty || 0) : false };
-  });
-  const missing = inputs.filter((l) => l.short);
+  const chip = (l) => {
+    if (l.qtyLeft <= 0) return <PdChip>Acabou</PdChip>;
+    const st = lotStatus(l.expiresAt);
+    return <PdChip tone={{ expired: "crit", today: "crit", soon: "warn", ok: "" }[st.level] || ""}>{st.label}</PdChip>;
+  };
+  const rest = (l) => {
+    const it = d.byId.get(l.itemId);
+    return <><span className="k">Resta {pdQty(l.qtyLeft, it?.unit)} de {pdMakes(l.qtyInitial, it)}</span><div style={{ marginTop: 6 }}><PdMeter pct={(l.qtyLeft / (l.qtyInitial || 1)) * 100} /></div></>;
+  };
 
   return (
     <>
-      <tr>
-        <td style={td}>
-          <div className="row-strong">{item.name}</div>
-          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)", marginTop: 2 }}>{item.cat}</div>
-        </td>
-        <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", color: pct <= 0.25 ? "var(--crit)" : pct <= 0.6 ? "var(--warn)" : "var(--fg-1)" }}>
-          {(item.qty || 0).toLocaleString("pt-BR")} {item.unit}
-        </td>
-        <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--warn)" }}>
-          {plan.min.toLocaleString("pt-BR")}
-        </td>
-        <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--fg-3)" }}>
-          {plan.max != null ? plan.max.toLocaleString("pt-BR") : "—"}
-        </td>
-        <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-          <div style={{ fontWeight: 600, color: "var(--fg-0)" }}>{fmt(plan.produce)} {item.unit}</div>
-          {plan.batches != null && (
-            <div style={{ fontSize: 9.5, color: "var(--fg-3)", marginTop: 2 }}>
-              {plan.batches} {plan.batches === 1 ? "lote" : "lotes"} de {fmt(plan.lote)}
-              {over > 0 && (
-                // Sobra acima do máximo. O arredondamento a mantém em ≤ 50% do
-                // lote, exceto quando um único lote já estoura o máximo sozinho
-                // — não dá pra produzir menos que um lote, então avisa.
-                <span style={{ color: over > plan.lote / 2 ? "var(--warn)" : "var(--fg-3)" }}>
-                  {" "}· +{fmt(over)} do máx
-                </span>
-              )}
-            </div>
-          )}
-        </td>
-        <td style={{ ...td, fontSize: 11.5 }}>
-          {recipe ? (
-            <button type="button" onClick={() => setOpen((v) => !v)}
-                    style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--fg-2)", fontSize: 11.5, display: "flex", alignItems: "center", gap: 4, textAlign: "left" }}>
-              <I.Chevron size={11} style={{ transform: open ? "rotate(0deg)" : "rotate(-90deg)", transition: "transform 120ms", flexShrink: 0 }} />
-              {recipe.name}
-            </button>
-          ) : (
-            <span style={{ fontStyle: "italic", color: "var(--fg-3)" }}>sem receita</span>
-          )}
-          {missing.length > 0 && (
-            <div style={{ fontSize: 10, color: "var(--crit)", marginTop: 2 }}>
-              {missing.length} {missing.length === 1 ? "insumo insuficiente" : "insumos insuficientes"}
-            </div>
-          )}
-        </td>
-        <td style={{ ...td, textAlign: "right" }}>
-          <button className="btn" data-variant={inFlight ? "ghost" : "primary"} data-size="sm"
-                  onClick={() => onProduce(recipe?.id || "", plan.batches)}
-                  title={inFlight ? "Já existe um lote em andamento para este transformado" : undefined}>
-            Solicitar insumos
-          </button>
-          {inFlight && (
-            <div style={{ fontSize: 10, color: "var(--info)", marginTop: 3 }}>lote já em andamento</div>
-          )}
-        </td>
-      </tr>
-      {open && inputs.length > 0 && (
-        <tr>
-          <td style={{ ...td, padding: "0 8px 10px", background: "var(--bg-2)" }} colSpan={7}>
-            <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", padding: "8px 0 6px" }}>
-              Insumos para {plan.batches} {plan.batches === 1 ? "lote" : "lotes"}
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              {inputs.map((l) => (
-                <div key={l.itemId} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 11.5 }}>
-                  <span style={{ color: "var(--fg-2)" }}>{l.ing ? l.ing.name : l.itemId}</span>
-                  <span style={{ fontVariantNumeric: "tabular-nums", color: l.short ? "var(--crit)" : "var(--fg-1)", flexShrink: 0 }}>
-                    {fmt(l.qty)} {l.unit || l.ing?.unit || ""}
-                    <span style={{ color: "var(--fg-3)" }}>
-                      {" "}· saldo {l.ing ? fmt(l.ing.qty || 0) : "—"}
-                    </span>
-                  </span>
-                </div>
+      <div className="pd-row pd-wrap" style={{ marginBottom: 14 }}>
+        <h2 className="t1 grow">Lotes{old ? "" : " com saldo"}</h2>
+        <input className="pd-fld" style={{ width: m ? "100%" : 300 }} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar item ou código do lote" aria-label="Buscar lote" />
+        {!old && <PdBtn onClick={loadOld}>Ver os que já acabaram</PdBtn>}
+        <label className="pd-row" style={{ gap: 8 }}><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />Mostrar insumos</label>
+      </div>
+      {rows.length === 0 ? (
+        <PdEmpty title={nq ? "Nenhum lote com essa busca" : "Nenhum lote ainda"} action={nq && !old ? <PdBtn onClick={loadOld}>Procurar nos que já acabaram</PdBtn> : null}>
+          {nq ? null : "Cada produção fechada vira um lote com código, validade e responsável. Quem vence antes sai antes, sozinho."}
+        </PdEmpty>
+      ) : m ? (
+        <div style={{ display: "grid", gap: 10 }}>
+          {rows.slice(0, 200).map((l) => (
+            <article key={l.id} className="pd-box pd-pad" style={{ display: "grid", gap: 10 }}>
+              <div className="pd-row"><div className="grow"><p className="t3">{d.byId.get(l.itemId)?.name || "Item removido"}</p><p className="sm">{l.code}, feito em {pdDate(l.madeAt)}</p></div>{chip(l)}</div>
+              <div>{rest(l)}</div>{actions(l)}
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="pd-box pd-scroll">
+          <table className="pd-tb" style={{ minWidth: 820 }}>
+            <thead><tr><th>Item e lote</th><th>Validade</th><th style={{ width: "22%" }}>Resta</th><th style={{ width: 340 }} /></tr></thead>
+            <tbody>{rows.slice(0, 300).map((l) => (
+              <tr key={l.id} data-on={trace?.id === l.id ? "1" : undefined}>
+                <th><span style={{ fontSize: 15 }}>{d.byId.get(l.itemId)?.name || "Item removido"}</span><br /><span className="sm" style={{ fontWeight: 400 }}>{l.code}, feito em {pdDate(l.madeAt)}{l.responsible ? ` por ${l.responsible}` : ""}{l.originName ? `, veio de ${l.originName}` : ""}</span></th>
+                <td>{chip(l)}</td><td>{rest(l)}</td><td>{actions(l)}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+      {trace && <TraceSheet d={d} m={m} lot={trace} onClose={() => setTrace(null)} />}
+      {drop && <DiscardSheet d={d} m={m} lot={drop} onClose={() => setDrop(null)} onDone={async () => { setDrop(null); if (old) await loadOld(); await d.reload(); }} />}
+    </>
+  );
+}
+
+function TraceSheet({ d, m, lot, onClose }) {
+  const [t, setT] = useState(null);
+  const it = d.byId.get(lot.itemId);
+  const ops = window.MOCK?.OPERATIONS || [];
+  useEffect(() => {
+    let dead = false;
+    dbTraceStockLot(lot.id).then(({ data, error }) => { if (!dead) { pdFail(error, "O rastreio não carregou"); setT(data || []); } });
+    return () => { dead = true; };
+  }, [lot.id]);
+  const order = d.orders.find((o) => o.id === lot.orderId);
+  const from = order ? order.inputs.map((i) => ({ name: i.name, qty: pdQty(i.qty - i.returnedQty, i.unit) }))
+    : lot.originName ? [{ name: `Recebido de ${lot.originName}`, qty: pdQty(lot.qtyInitial, it?.unit) }] : [];
+  const where = (x) => {
+    const op = ops.find((o) => o.id === x.operationId)?.name;
+    if (x.toName) return x.toName;
+    if (x.lossReason || x.kind === "loss" || x.kind === "expiration") return `Descartado${x.lossReason ? ` (${window.wasteReasonMeta?.(x.lossReason).label || x.lossReason})` : ""}`;
+    if (x.kind === "adjust") return "Ajuste de contagem";
+    if (x.refType === "production_order") return "Usado em outra produção";
+    return op || (x.qty > 0 ? "Voltou ao lote" : "Saída do estoque");
+  };
+  const to = (t || []).filter((x) => x.refType !== "production_order" || x.refId !== lot.orderId).filter((x) => !(x.qty > 0 && x.kind === "in"))
+    .map((x) => ({ name: where(x), note: [pdDate(x.at), x.refCode].filter(Boolean).join(", "), qty: pdQty(Math.abs(x.qty), it?.unit) }));
+  if (lot.qtyLeft > 0) to.push({ name: "Ainda no estoque", note: "", qty: pdQty(lot.qtyLeft, it?.unit) });
+  const facts = [`Lote ${lot.code}`, `Preparo ${pdDate(lot.madeAt)}`, lot.expiresAt ? `Validade ${pdDate(lot.expiresAt)}` : "Sem validade", lot.responsible && `Responsável: ${lot.responsible}`, d.unitName].filter(Boolean);
+  const List = ({ rows }) => <div className="pd-div">{rows.length ? rows.map((r, i) => <div key={i} className="pd-kv"><span><span className="k">{r.name}</span>{r.note && <><br /><span className="sm">{r.note}</span></>}</span><b className="b">{r.qty}</b></div>) : <p style={{ padding: "10px 0" }}>Nada registrado.</p>}</div>;
+  return (
+    <PdSheet m={m} title={it?.name || "Lote"} subtitle={facts.slice(0, 4).join(" · ")} onClose={onClose}
+      footer={<PdBtn size="g" icon="Print" disabled={!t} onClick={() => pdPrintTrace({ title: `Rastreio: ${it?.name || ""}`, facts, from, to })}>Imprimir rastreio</PdBtn>}>
+      <h3 className="t2">De onde veio</h3><List rows={from} />
+      <h3 className="t2" style={{ marginTop: 20 }}>Para onde foi</h3>{t ? <List rows={to} /> : <p>Carregando…</p>}
+    </PdSheet>
+  );
+}
+
+const DISCARD = [{ id: "vencido", label: "Venceu" }, { id: "danificado", label: "Queimou, caiu ou contaminou" }, { id: "estragado", label: "Estragou antes" }];
+function DiscardSheet({ d, m, lot, onClose, onDone }) {
+  const it = d.byId.get(lot.itemId);
+  const [qty, setQty] = useState(lot.qtyLeft);
+  const [reason, setReason] = useState(lotStatus(lot.expiresAt).level === "expired" ? "vencido" : null);
+  const go = async () => {
+    const { error } = await dbDiscardStockLot(d.tid, lot, { qty, reason, unitCost: it?.cost }, d.uid);
+    if (pdFail(error, "O descarte não foi registrado")) return;
+    pdToast(`Descarte de ${pdMakes(qty, it)} registrado. Aparece também em Estoque, Desperdícios.`);
+    await onDone();
+  };
+  return (
+    <PdSheet m={m} width={520} title={`Descartar ${it?.name || ""}`} subtitle={`Lote ${lot.code}, resta ${pdMakes(lot.qtyLeft, it)}`} onClose={onClose}
+      footer={<><PdBtn size="g" onClick={onClose}>Voltar</PdBtn><PdBtn size="g" variant="solid-danger" disabled={!reason || !(qty > 0) || qty > lot.qtyLeft} onClick={go}>Descartar {pdMakes(qty, it)}</PdBtn></>}>
+      <div className="pd-row" style={{ gap: 18 }}><PdStepper value={qty} onChange={setQty} label="Quantidade a descartar" /><p>{it?.cost > 0 ? `Perda de ${pdMoney(qty * it.cost)}` : ""}</p></div>
+      {qty > lot.qtyLeft && <div style={{ marginTop: 10 }}><PdStatus tone="crit">O lote só tem {pdMakes(lot.qtyLeft, it)}</PdStatus></div>}
+      <h3 className="t2" style={{ margin: "20px 0 8px" }}>O que aconteceu?</h3>
+      <div style={{ display: "grid", gap: 8 }}>{DISCARD.map((r) => <PdBtn key={r.id} size="g" full pressed={reason === r.id} variant={reason === r.id ? "primary" : undefined} onClick={() => setReason(r.id)}>{r.label}</PdBtn>)}</div>
+    </PdSheet>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Receitas
+// ---------------------------------------------------------------------
+const blankRecipe = (over) => ({ id: null, name: "", teamIds: [], notes: "", storage: "refrigerado", shelfDays: null, shelfFrozenDays: null, inputs: [], outputs: [], ...over });
+export function ProdReceitas({ d, m }) {
+  const [draft, setDraft] = useState(null);      // receita aberta no editor
+  const [adopt, setAdopt] = useState(null);
+  const [preps, setPreps] = useState(null);
+  const [adding, setAdding] = useState(false);   // celular: mostra "Nova receita"
+  useEffect(() => {
+    let dead = false;
+    dbListPreparations(d.tid).then(({ data }) => { if (!dead) setPreps(data || []); });
+    return () => { dead = true; };
+  }, [d.tid]);
+
+  // Itens de categorias de produção que ainda não têm receita: já existem no
+  // estoque, só falta dizer como são feitos.
+  const withRecipe = new Set(d.allRecipes.flatMap((r) => r.outputs.map((o) => o.itemId)));
+  const candidates = d.items.filter((i) => !withRecipe.has(i.id) && (i.itemKind === "transformed" || /produ[cç]/i.test(i.cat || "")))
+    .sort((a, b) => (b.itemKind === "transformed") - (a.itemKind === "transformed") || a.name.localeCompare(b.name));
+
+  const fromPrep = (p) => {
+    const inputs = [], skipped = [];
+    for (const l of p.items || []) {
+      const item = d.byId.get(l.stockItemId);
+      const qty = item ? toStockUnit(l.qty, l.unit, item) : null;
+      if (qty > 0) inputs.push({ itemId: item.id, qty, unit: item.unit });
+      else skipped.push(l[0]);
+    }
+    setDraft(blankRecipe({ teamIds: d.team ? [d.team] : [], name: p.name, notes: p.instructions || p.notes || "", inputs, skipped, prepYield: `${pdNum(p.yieldQty)} ${p.yieldUnit || ""}`.trim() }));
+  };
+  const pickItem = (i) => (i.itemKind === "transformed" ? setDraft(blankRecipe({ teamIds: d.team ? [d.team] : [], name: i.name, outputs: [{ itemId: i.id, expectedQty: null }] })) : setAdopt(i));
+
+  const newPanel = (
+    <aside style={{ display: "grid", gap: 20 }}>
+      <h2 className="t1">Nova receita</h2>
+      <PdBtn size="g" full icon="Plus" onClick={() => setDraft(blankRecipe({ teamIds: d.team ? [d.team] : [] }))}>Começar do zero</PdBtn>
+      {candidates.length > 0 && (
+        <section><h3 className="t2" style={{ marginBottom: 8 }}>Já existem no estoque</h3>
+          <div className="pd-box pd-div" style={{ maxHeight: 360, overflow: "auto" }}>
+            {candidates.map((i) => <div key={i.id} className="pd-row" style={{ padding: "8px 10px 8px 14px" }}><span className="grow k">{i.name}</span><PdBtn onClick={() => pickItem(i)}>Usar</PdBtn></div>)}
+          </div></section>
+      )}
+      {preps?.length > 0 && (
+        <section><h3 className="t2" style={{ marginBottom: 8 }}>Preparos das Fichas técnicas</h3>
+          <div className="pd-box pd-div" style={{ maxHeight: 360, overflow: "auto" }}>
+            {preps.map((p) => <div key={p.id} className="pd-row" style={{ padding: "8px 10px 8px 14px" }}><span className="grow k">{p.name}</span><PdBtn onClick={() => fromPrep(p)}>Usar</PdBtn></div>)}
+          </div></section>
+      )}
+    </aside>
+  );
+  const editor = draft && <RecipeEditor key={draft.id || draft.name} d={d} m={m} initial={draft} onClose={() => setDraft(null)} />;
+  const list = d.recipes.length > 0 && (
+    <div className="pd-box pd-div pd-list" style={{ overflow: "hidden" }}>
+      {d.recipes.map((r) => (
+        <button key={r.id} type="button" aria-current={draft?.id === r.id} onClick={() => setDraft(r)}>
+          <span className="t3">{recipeTitle(r, d.byId)}</span><br />
+          <span className="sm">1 lote = {r.outputs.map((o) => (o.expectedQty ? pdMakes(o.expectedQty, d.byId.get(o.itemId)) : "—")).join(" + ")}</span>
+        </button>
+      ))}
+    </div>
+  );
+
+  return (
+    <>
+      {m ? (
+        <>
+          {list}
+          {list && !adding ? <div style={{ marginTop: 14 }}><PdBtn size="g" full variant="primary" icon="Plus" onClick={() => setAdding(true)}>Nova receita</PdBtn></div> : <div style={{ marginTop: list ? 24 : 0 }}>{newPanel}</div>}
+          {draft && <PdSheet m title={draft.id ? "Receita" : "Nova receita"} onClose={() => setDraft(null)}>{editor}</PdSheet>}
+        </>
+      ) : (
+        <div className="pd-cols" style={{ gridTemplateColumns: list ? "260px minmax(0, 1fr) 300px" : "minmax(0, 1fr) 300px" }}>
+          {list}
+          {editor || <PdEmpty title={list ? "Escolha uma receita" : "Nenhuma receita ainda"}>{list ? "Ou comece uma nova pela coluna da direita." : "Escolha à direita um item que a cozinha já faz, um preparo das Fichas técnicas, ou comece do zero."}</PdEmpty>}
+          {newPanel}
+        </div>
+      )}
+      {adopt && <AdoptSheet d={d} m={m} item={adopt} onClose={() => setAdopt(null)}
+        onDone={async () => { const i = adopt; setAdopt(null); await d.reload(); setDraft(blankRecipe({ teamIds: d.team ? [d.team] : [], name: i.name, outputs: [{ itemId: i.id, expectedQty: null }] })); }} />}
+    </>
+  );
+}
+
+// Passar um item do estoque para "produzido aqui". A contagem é obrigatória:
+// hoje esses itens só têm saída e o saldo está negativo.
+function AdoptSheet({ d, m, item, onClose, onDone }) {
+  const [counted, setCounted] = useState("");
+  const [grams, setGrams] = useState("");
+  const [min, setMin] = useState(item.reorder > 0 ? pdNum(item.reorder) : "");
+  const [max, setMax] = useState(item.max > 0 ? pdNum(item.max) : "");
+  const un = item.unit === "un";
+  const go = async () => {
+    const { error } = await dbAdoptProducedItem(d.tid, item, {
+      counted: pdParse(counted), portionQty: un && pdParse(grams) > 0 ? pdParse(grams) / 1000 : null,
+      reorder: pdParse(min), max: pdParse(max),
+    }, d.uid);
+    if (pdFail(error, "O item não foi atualizado")) return;
+    pdToast(`${item.name} agora é produzido aqui.`);
+    await onDone();
+  };
+  const F = ({ label, value, set, ph, hint }) => <label className="pd-lab">{label}<input className="pd-fld" inputMode="decimal" value={value} onChange={(e) => set(e.target.value)} placeholder={ph} />{hint && <span className="sm">{hint}</span>}</label>;
+  return (
+    <PdSheet m={m} width={560} title={`${item.name} é feito aqui`} onClose={onClose}
+      footer={<><PdBtn size="g" onClick={onClose}>Voltar</PdBtn><PdBtn size="g" variant="primary" disabled={counted.trim() === ""} onClick={go}>Salvar e montar a receita</PdBtn></>}>
+      {item.qty < 0 && <div style={{ marginBottom: 16 }}><PdStatus tone="warn">O sistema mostra {pdQty(item.qty, item.unit)} porque só as saídas eram lançadas. A contagem de agora corrige isso.</PdStatus></div>}
+      <div style={{ display: "grid", gridTemplateColumns: m ? "1fr" : "1fr 1fr", gap: 16 }}>
+        {F({ label: `Quanto tem agora (${item.unit})`, value: counted, set: setCounted, ph: "Conte e digite" })}
+        {un && F({ label: "Peso da porção (g)", value: grams, set: setGrams, ph: item.portionQty ? pdNum(item.portionQty * 1000) : "Ex.: 200" })}
+        {F({ label: "Mínimo", value: min, set: setMin, ph: "0", hint: "Abaixo disso aparece em Hoje" })}
+        {F({ label: "Máximo", value: max, set: setMax, ph: "0", hint: "Até onde repor" })}
+      </div>
+    </PdSheet>
+  );
+}
+
+function RecipeEditor({ d, m, initial, onClose }) {
+  const [r, setR] = useState(() => ({
+    ...initial,
+    shelfDays: initial.shelfDays ? String(initial.shelfDays) : "", shelfFrozenDays: initial.shelfFrozenDays ? String(initial.shelfFrozenDays) : "",
+    inputs: initial.inputs.map((l) => ({ ...l, text: pdNum(l.qty) })),
+    outputs: initial.outputs.map((l) => ({ ...l, text: l.expectedQty ? pdNum(l.expectedQty) : "", ref: l.refValue ? pdNum(l.refValue) : "" })),
+  }));
+  const [newItem, setNewItem] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const Confirm = window.ConfirmDialog;
+  const set = (patch) => setR({ ...r, ...patch });
+  const setLine = (key, i, patch) => set({ [key]: r[key].map((l, k) => (k === i ? { ...l, ...patch } : l)) });
+  const produced = d.items.filter((i) => i.itemKind === "transformed");
+  const cost = recipeCost({ inputs: r.inputs.map((l) => ({ itemId: l.itemId, qty: pdParse(l.text) })) }, d.byId);
+  const main = r.outputs[0];
+  const mainQty = main ? pdParse(main.text) : 0;
+  const noCost = r.inputs.filter((l) => !(d.byId.get(l.itemId)?.cost > 0.01));
+  const problem = r.outputs.length === 0 ? "Diga o que a receita produz"
+    : r.outputs.some((l) => !(pdParse(l.text) > 0)) ? "Diga quanto rende um lote"
+    : r.inputs.length === 0 ? "Coloque os insumos"
+    : r.inputs.some((l) => !(pdParse(l.text) > 0)) ? "Falta a quantidade de um insumo" : null;
+
+  const save = async () => {
+    const { data, error } = await dbSaveProductionRecipe(d.tid, {
+      id: r.id, teamIds: r.teamIds, name: r.name.trim() || d.byId.get(main.itemId)?.name || "Receita", notes: r.notes.trim(), storage: r.storage,
+      shelfDays: pdParse(r.shelfDays), shelfFrozenDays: pdParse(r.shelfFrozenDays),
+      inputs: r.inputs.map((l) => ({ itemId: l.itemId, qty: pdParse(l.text), unit: d.byId.get(l.itemId)?.unit || l.unit })),
+      outputs: r.outputs.map((l) => ({ itemId: l.itemId, expectedQty: pdParse(l.text), refValue: pdParse(l.ref) })),
+    });
+    if (pdFail(error, "A receita não foi salva")) return;
+    pdToast("Receita salva.");
+    await d.reload();
+    if (!r.id && data?.id) onClose();
+  };
+  const remove = async () => {
+    const { error } = await dbDeleteProductionRecipe(r.id);
+    setAsking(false);
+    if (pdFail(error, "A receita não foi excluída")) return;
+    pdToast("Receita excluída. As produções antigas continuam no histórico.");
+    onClose();
+    await d.reload();
+  };
+  const del = (key, i, name) => <PdBtn size="i" title={`Tirar ${name}`} onClick={() => set({ [key]: r[key].filter((_, k) => k !== i) })}><I.X size={16} /></PdBtn>;
+
+  return (
+    <article className={m ? undefined : "pd-box"} style={{ padding: m ? 0 : 22, display: "grid", gap: 24 }}>
+      <label className="pd-lab">Nome da receita<input className="pd-fld" style={{ fontSize: 18, fontWeight: 600, height: 50 }} value={r.name} onChange={(e) => set({ name: e.target.value })} placeholder="Ex.: Carne de sol porcionada" /></label>
+      {d.teams.length > 0 && <div className="pd-lab">Equipes que fazem
+        <div className="pd-row pd-wrap" style={{ gap: 8 }}>{d.teams.map((t) => { const on = r.teamIds.includes(t.id); return <PdBtn key={t.id} pressed={on} variant={on ? "primary" : undefined} onClick={() => set({ teamIds: on ? r.teamIds.filter((x) => x !== t.id) : [...r.teamIds, t.id] })}>{t.name}</PdBtn>; })}</div>
+        {!d.teams.some((t) => r.teamIds.includes(t.id)) && <span className="sm">Nenhuma marcada: aparece para todas.</span>}
+      </div>}
+      {r.skipped?.length > 0 && <PdStatus tone="warn">Ficaram de fora porque não estão ligados ao estoque ou falta o peso da unidade: {r.skipped.join(", ")}. Coloque abaixo.</PdStatus>}
+
+      <section>
+        <h3 className="t2">Um lote rende</h3>
+        {r.prepYield && <p className="sm">No preparo da Ficha técnica: {r.prepYield}</p>}
+        <div style={{ display: "grid", gap: 8, margin: "10px 0" }}>
+          {r.outputs.map((l, i) => {
+            const it = d.byId.get(l.itemId);
+            return (
+              <div key={l.itemId} className="pd-row pd-wrap">
+                <span className="grow k" style={{ minWidth: 120 }}><b className="b">{it?.name || "Item removido"}</b><br /><span className="sm">{pdPortion(it)}</span></span>
+                <input className="pd-fld r" style={{ width: 96 }} inputMode="decimal" value={l.text} onChange={(e) => setLine("outputs", i, { text: e.target.value })} placeholder="20" aria-label={`Quanto rende de ${it?.name}`} />
+                <span style={{ width: 58 }}>{it?.unit === "un" ? "porções" : it?.unit}</span>
+                {r.outputs.length > 1 && <label className="pd-row" style={{ gap: 6 }} title="Divide o custo do lote entre os itens"><span className="sm">Vale R$</span><input className="pd-fld r" style={{ width: 88 }} inputMode="decimal" value={l.ref} onChange={(e) => setLine("outputs", i, { ref: e.target.value })} placeholder="0" aria-label={`Valor de referência de ${it?.name}`} /></label>}
+                {del("outputs", i, it?.name)}
+              </div>
+            );
+          })}
+        </div>
+        <div className="pd-row pd-wrap">
+          <div style={{ flex: "1 1 220px" }}><Picker m={m} items={produced} value="" disabledIds={r.outputs.map((l) => l.itemId)} placeholder={r.outputs.length ? "Sai mais alguma coisa?" : "Escolha o que sai pronto"}
+            onChange={(id) => set({ outputs: [...r.outputs, { itemId: id, text: "", ref: "" }], name: r.name || d.byId.get(id)?.name || "" })} /></div>
+          <PdBtn icon="Plus" onClick={() => setNewItem(true)}>Item novo</PdBtn>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="t2">Vai em cada lote</h3>
+        <div className="pd-div" style={{ margin: "6px 0 10px" }}>
+          {r.inputs.map((l, i) => {
+            const it = d.byId.get(l.itemId);
+            return (
+              <div key={l.itemId} className="pd-row" style={{ padding: "8px 0" }}>
+                <span className="grow k">{it?.name || "Insumo removido"}<br /><span className="sm">{it?.cost > 0.01 ? pdMoney(pdParse(l.text) * it.cost) : "Sem custo no estoque"}</span></span>
+                <input className="pd-fld r" style={{ width: 96 }} inputMode="decimal" value={l.text} onChange={(e) => setLine("inputs", i, { text: e.target.value })} aria-label={`Quantidade de ${it?.name}`} />
+                <span style={{ width: 24 }}>{it?.unit || l.unit}</span>
+                {del("inputs", i, it?.name)}
+              </div>
+            );
+          })}
+        </div>
+        <Picker m={m} items={d.items.filter((i) => !r.outputs.some((o) => o.itemId === i.id))} value="" disabledIds={r.inputs.map((l) => l.itemId)} placeholder="Colocar insumo"
+          onChange={(id) => set({ inputs: [...r.inputs, { itemId: id, text: "", unit: d.byId.get(id)?.unit }] })} />
+        <div className="pd-kv" style={{ borderTop: "1px solid var(--line)", marginTop: 14 }}>
+          <span>{r.outputs.length === 1 && mainQty > 0 ? `Custo por porção (lote ${pdMoney(cost)})` : "Custo do lote"}</span>
+          <b className="t2">{pdMoney(r.outputs.length === 1 && mainQty > 0 ? cost / mainQty : cost)}</b>
+        </div>
+        {noCost.length > 0 && r.inputs.length > 0 && <PdStatus tone="warn">{noCost.length === 1 ? "1 insumo está" : `${noCost.length} insumos estão`} sem custo no estoque. O custo da porção vai sair menor que o real.</PdStatus>}
+      </section>
+
+      <section>
+        <h3 className="t2" style={{ marginBottom: 10 }}>Validade</h3>
+        <div className="pd-row pd-wrap" style={{ gap: 16, alignItems: "end" }}>
+          {r.storage !== "ambiente" ? <>
+            <label className="pd-lab">Refrigerado (dias)<input className="pd-fld" style={{ width: 130 }} inputMode="numeric" value={r.shelfDays} onChange={(e) => set({ shelfDays: e.target.value })} placeholder="Ex.: 3" /></label>
+            <label className="pd-lab">Congelado (dias)<input className="pd-fld" style={{ width: 130 }} inputMode="numeric" value={r.shelfFrozenDays} onChange={(e) => set({ shelfFrozenDays: e.target.value })} placeholder="Ex.: 90" /></label>
+          </> : <label className="pd-lab">Fora da geladeira (dias)<input className="pd-fld" style={{ width: 150 }} inputMode="numeric" value={r.shelfDays} onChange={(e) => set({ shelfDays: e.target.value })} placeholder="Ex.: 30" /></label>}
+          <div className="pd-lab">Costuma guardar<PdSeg label="Costuma guardar" value={r.storage} onChange={(k) => set({ storage: k })} options={[{ id: "refrigerado", label: "Refrigerado" }, { id: "congelado", label: "Congelado" }, { id: "ambiente", label: "Ambiente" }]} /></div>
+        </div>
+        {r.storage !== "ambiente" && pdParse(r.shelfDays) > MAX_CHILLED_DAYS && <div style={{ marginTop: 10 }}><PdStatus tone="warn">A Anvisa (RDC 216) limita o refrigerado a {MAX_CHILLED_DAYS} dias a 4 °C. Confirme o prazo com o responsável técnico.</PdStatus></div>}
+      </section>
+
+      <label className="pd-lab">Modo de preparo<textarea className="pd-fld" rows={5} value={r.notes || ""} onChange={(e) => set({ notes: e.target.value })} placeholder="Um passo por linha" /></label>
+
+      <div className="pd-row pd-wrap" style={{ justifyContent: "flex-end" }}>
+        {r.id && <PdBtn size="g" variant="ghost" onClick={() => setAsking(true)}>Excluir</PdBtn>}
+        <span className="grow" />
+        <PdBtn size="g" variant="primary" disabled={!!problem} onClick={save} full={m}>{problem || "Salvar receita"}</PdBtn>
+      </div>
+      <Confirm open={asking} title="Excluir esta receita?" confirmLabel="Excluir" message="O item continua no estoque e o histórico de produção fica guardado." onConfirm={remove} onCancel={() => setAsking(false)} />
+      {newItem && <NewProducedSheet d={d} m={m} name={r.name} onClose={() => setNewItem(false)}
+        onDone={async (item) => { await d.reload(); setNewItem(false); setR((cur) => ({ ...cur, name: cur.name || item.name, outputs: [...cur.outputs, { itemId: item.id, text: "", ref: "" }] })); }} />}
+    </article>
+  );
+}
+
+function NewProducedSheet({ d, m, name: startName, onClose, onDone }) {
+  const [name, setName] = useState(startName || "");
+  const [unit, setUnit] = useState("un");
+  const [grams, setGrams] = useState("");
+  const [min, setMin] = useState("");
+  const [max, setMax] = useState("");
+  const [cat, setCat] = useState(() => d.categories.find((c) => /produ[cç]/i.test(c.name))?.id || "");
+  const twin = d.items.find((i) => i.name.trim().toLowerCase() === name.trim().toLowerCase());
+  const go = async () => {
+    const g = unit === "un" ? pdParse(grams) : 0;
+    const { data, error } = await dbInsertStockItem(d.tid, {
+      name: name.trim(), unit, itemKind: "transformed", qty: 0, cost: 0, catId: cat || null,
+      portionQty: g > 0 ? g / 1000 : null, portionUnit: g > 0 ? "kg" : null, reorder: pdParse(min), max: pdParse(max) || null,
+    });
+    if (pdFail(error, "O item não foi criado")) return;
+    await onDone(data);
+  };
+  return (
+    <PdSheet m={m} width={560} title="Item novo no estoque" onClose={onClose}
+      footer={<><PdBtn size="g" onClick={onClose}>Voltar</PdBtn><PdBtn size="g" variant="primary" disabled={!name.trim() || !!twin} onClick={go}>Criar item</PdBtn></>}>
+      <div style={{ display: "grid", gap: 16 }}>
+        <label className="pd-lab">Nome<input className="pd-fld" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Carne de sol 200 g" /></label>
+        {twin && <PdStatus tone="warn">Já existe um item com esse nome. Use ele em "Já existem no estoque".</PdStatus>}
+        <div className="pd-lab">Conta por<PdSeg label="Conta por" value={unit} onChange={setUnit} options={[{ id: "un", label: "Porção ou pote" }, { id: "kg", label: "Quilo" }, { id: "l", label: "Litro" }]} /></div>
+        <div style={{ display: "grid", gridTemplateColumns: m ? "1fr" : "repeat(3, 1fr)", gap: 16 }}>
+          {unit === "un" && <label className="pd-lab">Peso da porção (g)<input className="pd-fld" inputMode="decimal" value={grams} onChange={(e) => setGrams(e.target.value)} placeholder="200" /></label>}
+          <label className="pd-lab">Mínimo<input className="pd-fld" inputMode="decimal" value={min} onChange={(e) => setMin(e.target.value)} placeholder="0" /></label>
+          <label className="pd-lab">Máximo<input className="pd-fld" inputMode="decimal" value={max} onChange={(e) => setMax(e.target.value)} placeholder="0" /></label>
+        </div>
+        <label className="pd-lab">Categoria<select className="pd-fld" value={cat} onChange={(e) => setCat(e.target.value)}><option value="">Sem categoria</option>{d.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+      </div>
+    </PdSheet>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Resultado: rendeu quanto devia? onde o dinheiro escapou?
+// ---------------------------------------------------------------------
+export function ProdResultado({ d, m }) {
+  const [month, setMonth] = useState(isoDay().slice(0, 7));
+  const [x, setX] = useState(null); // { orders, moves, div }
+  const [pick, setPick] = useState(null);
+  useEffect(() => {
+    let dead = false;
+    setX(null);
+    const from = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1);
+    const to = new Date(from.getFullYear(), from.getMonth() + 1, 1);
+    (async () => {
+      const [o, mv, dv] = await Promise.all([
+        dbListProductionOrders(d.tid, { limit: 1000 }),
+        dbListStockMovements(d.tid, from.toISOString(), to.toISOString(), { limit: 50000 }),
+        dbSupplyDivergences(d.tid),
+      ]);
+      if (dead) return;
+      pdFail(o.error || mv.error, "O resultado não carregou por completo");
+      setX({ orders: o.data || [], moves: mv.data || [], div: dv.data?.lines || [] });
+    })();
+    return () => { dead = true; };
+  }, [d.tid, month]);
+
+  const nav = <PdMonthNav month={month} onChange={setMonth} />;
+  if (!x) return <>{nav}<window.PageLoading label="Carregando resultado…" variant="table" /></>;
+
+  const closed = x.orders.filter((o) => o.status === "completed" && isoDay(o.completedAt).startsWith(month));
+  const mine = (o) => !d.team || o.teamId === d.team;
+  const done = closed.filter(mine);
+  const yields = yieldByItem(done);
+  const made = new Set(d.items.filter((i) => i.itemKind === "transformed" && !d.foreignItems.has(i.id)).map((i) => i.id));
+  const loss = (ok) => x.moves.filter((v) => made.has(v.itemId) && (v.kind === "loss" || v.kind === "expiration") && ok(v)).reduce((s, v) => s + Math.abs(v.delta) * (v.unitCost || d.byId.get(v.itemId)?.cost || 0), 0);
+  const expired = (v) => v.lossReason === "vencido" || v.kind === "expiration";
+  const causes = [
+    ["Rendeu menos que o esperado", yields.reduce((s, y) => s + y.lost, 0)],
+    ["Venceu antes de usar", loss(expired)],
+    d.team ? null : ["Diferença no recebimento", x.div.filter((l) => l.fromTenantId === d.tid && l.deltaValue < 0 && isoDay(l.receivedAt).startsWith(month)).reduce((s, l) => s - l.deltaValue, 0)],
+    ["Queimou, caiu ou contaminou", loss((v) => !expired(v))],
+  ].filter(Boolean).sort((a, b) => b[1] - a[1]);
+  const byTeam = d.team ? [] : d.teams.map((t) => {
+    const own = closed.filter((o) => o.teamId === t.id), y = yieldByItem(own);
+    const exp = y.reduce((s, v) => s + v.expected, 0);
+    return { ...t, runs: own.length, cost: own.reduce((s, o) => s + (o.totalInputCost || 0), 0), lost: y.reduce((s, v) => s + v.lost, 0), pct: exp > 0 ? Math.round(y.reduce((s, v) => s + (v.got / v.expected), 0) / y.length * 100) : null };
+  }).filter((t) => t.runs > 0);
+  const total = causes.reduce((s, c) => s + c[1], 0);
+
+  const costs = new Map();
+  for (const o of x.orders) if (o.status === "completed" && mine(o)) for (const l of o.outputs) if (l.unitCost > 0) {
+    if (!costs.has(l.itemId)) costs.set(l.itemId, []);
+    costs.get(l.itemId).push({ at: o.completedAt, v: l.unitCost });
+  }
+  const names = [...costs.entries()].filter(([, v]) => v.length > 1).sort((a, b) => b[1].length - a[1].length).slice(0, 6).map(([id]) => id);
+  const sel = names.includes(pick) ? pick : names[0];
+
+  return (
+    <>
+      {nav}
+      {done.length === 0 && total === 0 ? <PdEmpty title="Nenhuma produção fechada neste mês">O resultado aparece quando as porções forem contadas em Hoje.</PdEmpty> : (
+        <div className="pd-cols" style={{ gridTemplateColumns: "minmax(0, 1fr) 400px", alignItems: "stretch", gap: 24 }}>
+          <section className="pd-box pd-scroll" style={{ paddingTop: 16 }}>
+            <h3 className="t2" style={{ padding: "0 16px 8px" }}>Rendimento: o que saiu contra o que devia sair</h3>
+            <table className="pd-tb">
+              <thead><tr><th>Item</th><th className="r pd-hide">Esperado</th><th className="r pd-hide">Saiu</th><th style={{ width: "28%" }} aria-label="Real sobre o esperado" /><th className="r" aria-label="Porcentagem" /></tr></thead>
+              <tbody>{yields.map((y) => (
+                <tr key={y.itemId}><th style={{ fontSize: 15, height: 48 }}>{y.name}<br /><span className="sm" style={{ fontWeight: 400 }}>{y.runs === 1 ? "1 produção" : `${y.runs} produções`}</span></th>
+                  <td className="r pd-hide">{pdNum(y.expected, 1)}</td><td className="r k pd-hide">{pdNum(y.got, 1)}</td>
+                  <td><PdMeter pct={y.pct} /></td>
+                  <td className="r"><PdChip tone={y.pct >= 97 ? "ok" : y.pct >= 92 ? "warn" : "crit"}>{y.pct}%</PdChip></td></tr>
+              ))}</tbody>
+            </table>
+          </section>
+          <section className="pd-box pd-pad">
+            <h3 className="t2">Dinheiro perdido</h3>
+            <p className="big" style={{ margin: "4px 0 10px" }}>{pdMoney(total)}</p>
+            <div className="pd-div" style={{ borderTop: "1px solid var(--line)" }}>
+              {causes.map(([label, v]) => (
+                <div key={label} style={{ padding: "10px 0 12px" }}><p className="pd-row" style={{ justifyContent: "space-between", fontSize: 15 }}><span className="k">{label}</span><b className="b">{pdMoney(v)}</b></p>
+                  <div style={{ marginTop: 6 }}><PdMeter pct={causes[0][1] > 0 ? (v / causes[0][1]) * 100 : 0} tone="crit" /></div></div>
               ))}
             </div>
-          </td>
-        </tr>
+          </section>
+        </div>
+      )}
+      {byTeam.length > 0 && (
+        <section className="pd-box pd-scroll" style={{ marginTop: 20, paddingTop: 16 }}>
+          <h3 className="t2" style={{ padding: "0 16px 8px" }}>Por equipe</h3>
+          <table className="pd-tb">
+            <thead><tr><th>Equipe</th><th className="r">Produções</th><th className="r pd-hide">Insumos usados</th><th className="r">Perda no rendimento</th><th className="r">Rendimento</th></tr></thead>
+            <tbody>{byTeam.map((t) => (
+              <tr key={t.id}><th style={{ fontSize: 15, height: 48 }}>{t.name}</th><td className="r">{t.runs}</td><td className="r pd-hide">{pdMoney(t.cost)}</td><td className="r">{pdMoney(t.lost)}</td>
+                <td className="r">{t.pct == null ? "—" : <PdChip tone={t.pct >= 97 ? "ok" : t.pct >= 92 ? "warn" : "crit"}>{t.pct}%</PdChip>}</td></tr>
+            ))}</tbody>
+          </table>
+        </section>
+      )}
+      {sel && (
+        <section className="pd-box pd-pad" style={{ marginTop: 20 }}>
+          <div className="pd-row pd-wrap" style={{ marginBottom: 10 }}>
+            <h3 className="t2 grow">Custo por porção</h3>
+            {names.map((id) => <PdBtn key={id} pressed={id === sel} variant={id === sel ? "primary" : undefined} onClick={() => setPick(id)}>{d.byId.get(id)?.name || "Item removido"}</PdBtn>)}
+          </div>
+          <CostLine points={costs.get(sel).slice(0, 24).reverse()} m={m} />
+        </section>
       )}
     </>
   );
 }
 
-// ---------------------------------------------------------------------
-// Página raiz
-// ---------------------------------------------------------------------
-// Abas do módulo (Transformados virou parte da Produção em 2026-07-12).
-// Em 2026-08-09 a landing deixou de ser a lista de ordens e passou a ser
-// "Produzir hoje": o módulo abre com uma decisão, não com um arquivo.
-const _PROD_VIEWS = [
-  { id: "today",    label: "Produzir hoje" },
-  { id: "orders",   label: "Histórico" },
-  { id: "catalog",  label: "Transformados" },
-  { id: "recipes",  label: "Receitas de produção" },
-  { id: "insights", label: "Análises" },
-  // Consumo serve qualquer unidade (quanto cada marca gastou dos porcionados);
-  // a tabela da rede dentro dele é que só aparece na central.
-  { id: "consumption", label: "Consumo por Operação" },
-];
-
-function Production({ scope }) {
-  const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
-  const [tid, setTid] = useState(null);
-  const [kind, setKind] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [view, setView] = useState("today");
-  const [orders, setOrders] = useState([]);
-  const [stockItems, setStockItems] = useState([]);
-  const [categories, setCategories] = useState([]);
-  const [recipes, setRecipes] = useState([]);
-  const [supplyTransfers, setSupplyTransfers] = useState([]); // só central (tabela da rede em Consumo)
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [batchModal, setBatchModal] = useState(null); // { recipeId, batches } | null
-  const [detail, setDetail] = useState(null);        // ordem aberta no modal
-  const [returnFor, setReturnFor] = useState(null);  // ordem no modal de retorno
-  const [confirm, setConfirm] = useState(null);      // { kind: 'cancel'|'delete', order }
-  const [busy, setBusy] = useState(false);           // guard de duplo-clique das ações
-
-  const reload = async (tenantId, tenantKind) => {
-    const t = tenantId || tid;
-    if (!t) return;
-    const isCentral = (tenantKind || kind) === "distribution_center";
-    const [oRes, sRes, cRes, rRes, tRes] = await Promise.all([
-      dbListProductionOrders(t),
-      dbListStockItems(t),
-      dbListStockCategories(t),
-      dbListProductionRecipes(t),
-      isCentral && typeof dbSupplyListTransfers === "function"
-        ? dbSupplyListTransfers(t)
-        : Promise.resolve({ data: [] }),
-    ]);
-    // Peso/aproveitamento recalculados com o peso atual do estoque (o snapshot do
-    // banco fica só como fallback) — cadastrar o peso depois conserta o histórico.
-    const items = sRes?.data || [];
-    setOrders((oRes?.data || []).map((o) => prodOrderWithLiveWeights(o, items)));
-    // Sem isso a falha some: a lista de ordens fica vazia e parece "não tem nada
-    // em andamento", quando na verdade a query quebrou.
-    if (!oRes?.data && oRes?.error) {
-      console.error("[produção] ordens não carregaram:", oRes.error);
-      window.showToast?.(
-        `Ordens de produção não carregaram: ${oRes.error.message || oRes.error}`,
-        { tone: "crit", ttl: 8000 },
-      );
-    }
-    setStockItems(sRes?.data || []);
-    setCategories(cRes?.data || []);
-    setRecipes(rRes?.data || []);
-    setSupplyTransfers(tRes?.data || []);
-  };
-
-  useEffect(() => {
-    if (dbStatus.state === "checking") return;
-    if (!dbStatus.isOnline) { setLoading(false); return; }
-    let cancelled = false;
-    (async () => {
-      const ctx = await dbGetCurrentContext();
-      if (cancelled) return;
-      const t = ctx?.tenant?.id || null;
-      const k = ctx?.tenant?.kind || "standard";
-      setTid(t);
-      setKind(k);
-      if (t) await reload(t, k);
-      if (!cancelled) setLoading(false);
-    })();
-    return () => { cancelled = true; };
-  }, [dbStatus.state, dbStatus.isOnline]);
-
-  if (loading) return <PageLoading label="Carregando produção…" variant="table" />;
-
-  if (!dbStatus.isOnline || !tid) {
-    return (
-      <div style={{ padding: "24px 28px" }}>
-        <div style={{ fontSize: 12.5, color: "var(--warn)", padding: "10px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 4 }}>
-          O módulo Produção só fica disponível com Supabase online.
-        </div>
-      </div>
-    );
-  }
-
-  const doConfirm = async () => {
-    if (busy || !confirm) return;
-    setBusy(true);
-    try {
-      if (confirm.kind === "cancel") {
-        const { error } = await dbCancelProductionOrder(confirm.order.id);
-        if (error) throw error;
-        window.showToast?.("Ordem cancelada — insumos devolvidos ao estoque", { tone: "ok" });
-      } else {
-        const { error } = await dbDeleteProductionOrder(confirm.order.id);
-        if (error) throw error;
-        window.showToast?.("Rascunho excluído", { tone: "ok" });
-      }
-      setConfirm(null);
-      setDetail(null);
-      await reload();
-    } catch (e) {
-      window.showToast?.(`Erro: ${e.message || e}`, { tone: "crit", ttl: 6000 });
-    }
-    setBusy(false);
-  };
-
-  const filtered = statusFilter === "all" ? orders : orders.filter((o) => o.status === statusFilter);
-  const chips = [
-    { id: "all",       label: "Todas" },
-    { id: "draft",     label: "Rascunhos" },
-    { id: "issued",    label: "Em produção" },
-    { id: "completed", label: "Concluídas" },
-    { id: "cancelled", label: "Canceladas" },
-  ];
-
-  const waitingCount = orders.filter((o) => o.status === "issued").length;
-
+function CostLine({ points, m }) {
+  const W = m ? 340 : 1000, H = 190, L = 64, B = 26;
+  const vals = points.map((p) => p.v);
+  const lo = Math.min(...vals), hi = Math.max(...vals), pad = (hi - lo) * 0.2 || hi * 0.1 || 1;
+  const x = (i) => L + 8 + (i * (W - L - 24)) / Math.max(points.length - 1, 1);
+  const y = (v) => 14 + (1 - (v - (lo - pad)) / (hi - lo + 2 * pad)) * (H - B - 20);
+  const last = points[points.length - 1], first = points[0];
+  const diff = Math.round(((last.v - first.v) / first.v) * 100);
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <CkPageHead
-        eyebrow="Central de produção"
-        title="Produção & Porcionamento"
-        actions={
-          /* Solicitação avulsa: produção que não veio da lista de mín/máx
-             (pedido extra, evento, reposição fora de hora). */
-          <button className="btn" data-variant="primary"
-                  onClick={() => setBatchModal({ recipeId: "", batches: null })}>
-            <I.Plus size={13} />Solicitar insumo para produção
-          </button>
-        }
-      />
-      <CkTabs
-        value={view}
-        onChange={setView}
-        tabs={_PROD_VIEWS.map((v) => (
-          v.id === "orders" && waitingCount > 0
-            ? { id: v.id, label: v.label, count: waitingCount, tone: "crit" }
-            : { id: v.id, label: v.label }
-        ))}
-      />
+    <>
+      <p>{pdMoney(last.v)} na última produção{diff ? `, ${Math.abs(diff)}% ${diff > 0 ? "mais cara" : "mais barata"} que em ${pdDate(first.at)}` : ""}.</p>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="Custo por porção ao longo das produções" style={{ display: "block", marginTop: 8 }}>
+        {[lo, hi].map((v, i) => (i && hi === lo ? null : <g key={i}><line x1={L} x2={W} y1={y(v)} y2={y(v)} stroke="var(--line)" /><text x="0" y={y(v) + 4} fontSize="12.5" fill="var(--fg-2)">{pdMoney(v)}</text></g>))}
+        <polyline points={points.map((p, i) => `${x(i)},${y(p.v)}`).join(" ")} fill="none" stroke="var(--accent-bright)" strokeWidth="2.5" strokeLinejoin="round" />
+        {points.map((p, i) => <circle key={i} cx={x(i)} cy={y(p.v)} r="4.5" fill="var(--accent-bright)" stroke="var(--bg-1)" strokeWidth="2"><title>{`${pdDate(p.at)}: ${pdMoney(p.v)}`}</title></circle>)}
+        <text x={x(0)} y={H - 4} fontSize="12.5" fill="var(--fg-2)">{pdDate(first.at).slice(0, 5)}</text>
+        <text x={W - 4} y={H - 4} fontSize="12.5" textAnchor="end" fill="var(--fg-2)">{pdDate(last.at).slice(0, 5)}</text>
+      </svg>
+    </>
+  );
+}
 
-      <div style={{ flex: 1, overflow: "auto", padding: "20px 32px 32px" }}>
-        {view === "today" && (
-          <ProduceTodayPanel
-            stockItems={stockItems} recipes={recipes} orders={orders}
-            onProduce={(rid, batches) => setBatchModal({ recipeId: rid || "", batches })}
-            onReturn={(order) => setReturnFor(order)}
-            onOpenOrder={(order) => setDetail(order)} />
-        )}
-        {view === "catalog" && (
-          <TransformedCatalog tid={tid} stockItems={stockItems} categories={categories}
-            orders={orders} onChanged={() => reload()} />
-        )}
-        {view === "recipes" && (
-          <ProductionRecipesPanel tid={tid} stockItems={stockItems} recipes={recipes}
-            onChanged={() => reload()} />
-        )}
-        {view === "insights" && <TransformedAnalytics orders={orders} stockItems={stockItems} />}
-        {view === "consumption" && (
-          <TransformedConsumption tid={tid} isCentral={kind === "distribution_center"}
-            transfers={supplyTransfers} stockItems={stockItems} />
-        )}
+// ---------------------------------------------------------------------
+// Moldura: qual seção mostrar. O QR da etiqueta abre #/producao?lote=CÓDIGO.
+// ---------------------------------------------------------------------
+export const prodLotFromUrl = () => new URLSearchParams(window.location.hash.split("?")[1] || "").get("lote") || "";
+export function ProdView({ view, d, m, goTo, lot }) {
+  const Section = { hoje: ProdHoje, agenda: ProdAgenda, lotes: ProdLotes, receitas: ProdReceitas, resultado: ProdResultado }[view];
+  const [saved, setSaved] = useState(readTeam);
+  const team = d.teams.some((t) => t.id === saved) ? saved : null;
+  const mine = useMemo(() => ({ ...forTeam(d, team), team, allRecipes: d.recipes }), [d, team]);
+  return (
+    <>
+      <TeamBar d={d} m={m} team={team} onPick={(id) => { saveTeam(id); setSaved(id); }} />
+      <Section key={team || "todas"} d={mine} m={m} goTo={goTo} initialQuery={lot} />
+    </>
+  );
+}
 
-        {view === "orders" && (<>
-      {(() => {
-        // KPIs da produção · aguardando devolução é a etapa crítica de desvio
-        const waiting = orders.filter((o) => o.status === "issued");
-        const oldest = waiting.length
-          ? waiting.reduce((a, b) => _prodElapsed(a.issuedAt).ms >= _prodElapsed(b.issuedAt).ms ? a : b)
-          : null;
-        const oldestE = oldest ? _prodElapsed(oldest.issuedAt) : null;
-        const waitingValue = waiting.reduce((s, o) => s + (o.totalInputCost || 0), 0);
-        const cutoff30 = Date.now() - 30 * 86400000;
-        const done30 = orders.filter((o) => o.status === "completed" && o.completedAt && new Date(o.completedAt).getTime() >= cutoff30);
-        const done30Value = done30.reduce((s, o) => s + (o.totalInputCost || 0), 0);
-        const yields = done30.filter((o) => o.yieldPct != null);
-        const avgYield = yields.length ? yields.reduce((s, o) => s + o.yieldPct, 0) / yields.length : null;
-        const waste30 = done30.reduce((s, o) => s + (o.wasteQty || 0), 0);
-        const wasteCost30 = done30.reduce((s, o) =>
-          s + ((o.wasteQty || 0) > 0 && o.inputWeight > 0 ? o.wasteQty * ((o.totalInputCost || 0) / o.inputWeight) : 0), 0);
-        const alertTone = oldestE?.tone === "crit" ? "down" : oldestE?.tone === "warn" ? "warn" : "up";
-        // `waiting` deixou de ser fluxo normal (o registro de lote fecha as duas
-        // transições de uma vez) e virou anomalia: só sobra aqui se o complete
-        // falhar no meio, ou se for ordem legada do fluxo de duas fases.
-        return (
-          <div className="stagger" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 12 }}>
-              <div className="kpi">
-                <span className="label">Produções não concluídas</span>
-                <span className="value" style={waiting.length ? { color: "var(--crit)" } : undefined}>{waiting.length}</span>
-                <span className="delta" data-tone={waiting.length ? alertTone : undefined}>
-                  {oldest ? `${oldest.code} parou há ${oldestE.label} — conclua` : "nenhuma pendência"}
-                </span>
-              </div>
-              <div className="kpi">
-                <span className="label">Valor travado</span>
-                <span className="value">{_prodFmtBRL(waitingValue)}</span>
-                <span className="delta">insumo baixado sem o produzido dar entrada</span>
-              </div>
-              <div className="kpi">
-                <span className="label">Produções · 30 dias</span>
-                <span className="value">{done30.length}</span>
-                <span className="delta">{_prodFmtBRL(done30Value)} convertidos em porções</span>
-              </div>
-              <div className="kpi">
-                <span className="label">Aproveitamento · 30 dias</span>
-                <span className="value" style={avgYield != null && avgYield < 90 ? { color: "var(--warn)" } : undefined}>
-                  {avgYield != null ? `${avgYield.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%` : "—"}
-                </span>
-                <span className="delta" data-tone={waste30 > 0 ? "warn" : undefined}>
-                  {waste30 > 0
-                    ? `desperdício ${waste30.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} kg · ${_prodFmtBRL(wasteCost30)}`
-                    : "sem desperdício registrado"}
-                </span>
-              </div>
-            </div>
-
-            {waiting.length > 0 && (
-              <div style={{
-                display: "flex", alignItems: "center", gap: 10,
-                padding: "10px 14px", borderRadius: 4,
-                background: oldestE.tone === "crit" ? "var(--crit-soft)" : oldestE.tone === "warn" ? "var(--warn-soft)" : "var(--bg-2)",
-                border: `1px solid ${oldestE.tone === "crit" ? "var(--crit-line)" : oldestE.tone === "warn" ? "var(--warn-line)" : "var(--line)"}`,
-              }}>
-                <I.AlertTriangle size={15} style={{ color: oldestE.tone === "crit" ? "var(--crit)" : oldestE.tone === "warn" ? "var(--warn)" : "var(--fg-2)", flexShrink: 0 }} />
-                <div style={{ fontSize: 12.5, color: "var(--fg-0)", flex: 1 }}>
-                  <strong>{waiting.length} {waiting.length === 1 ? "produção não concluída" : "produções não concluídas"}</strong>
-                  {" · "}{_prodFmtBRL(waitingValue)} em insumo já baixado sem o produzido ter dado entrada.
-                  {" "}Lance o que saiu da produção para fechar — enquanto isso o estoque está subavaliado.
-                </div>
-                <button className="btn" data-variant="primary" data-size="sm"
-                  onClick={() => setReturnFor(oldest)}>
-                  Concluir {oldest.code}
-                </button>
-              </div>
-            )}
-
-            <div className="card">
-              <div className="card-header">
-                <div>
-                  <h3 className="card-title">Histórico de produções</h3>
-                  <span className="card-sub" style={{ display: "block", marginTop: 4 }}>
-                    o custo dos insumos vira o custo do produzido · sem passar por CMV
-                  </span>
-                </div>
-                <button className="btn" data-variant="primary" data-size="sm"
-                  onClick={() => setBatchModal({ recipeId: "" })}>
-                  <I.Plus size={12} /> Registrar produção
-                </button>
-              </div>
-
-              <div style={{ display: "flex", gap: 6, padding: "10px 16px", borderBottom: "1px solid var(--line-soft)" }}>
-                {chips.map((c) => {
-                  const n = c.id === "all" ? orders.length : orders.filter((o) => o.status === c.id).length;
-                  const active = statusFilter === c.id;
-                  return (
-                    <button key={c.id} onClick={() => setStatusFilter(c.id)} className="btn" data-size="sm"
-                      style={active ? { background: "var(--bg-3)", color: "var(--fg-0)", borderColor: "var(--line-strong)" } : undefined}>
-                      {c.label} {n > 0 && <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 10, color: active ? "var(--fg-1)" : "var(--fg-3)" }}>{n}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {filtered.length === 0 ? (
-                <div className="card-body" style={{ padding: "40px 20px", textAlign: "center" }}>
-                  <div style={{ fontSize: 13, color: "var(--fg-2)", marginBottom: 6 }}>Nenhuma ordem de produção {statusFilter !== "all" ? "neste filtro" : "ainda"}.</div>
-                  <div style={{ fontSize: 12, color: "var(--fg-3)", maxWidth: 560, margin: "0 auto", lineHeight: 1.6 }}>
-                    Fluxo: lance a <strong>ordem de saída</strong> (ex.: 10 kg de calabresa) — os insumos saem do estoque e a ordem fica aguardando.
-                    Quando a produção devolver (ex.: 100 porções de 100 g), lance a <strong>devolução</strong> — o custo é convertido automaticamente, sem tocar no CMV.
-                  </div>
-                </div>
-              ) : (
-                <table className="table" data-density="compact">
-                  <thead>
-                    <tr>
-                      <th style={{ width: 110 }}>Ordem</th>
-                      <th>Insumos</th>
-                      <th>Saídas</th>
-                      <th className="num">Custo</th>
-                      <th className="num">Aproveit.</th>
-                      <th style={{ width: 200 }}>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filtered.map((o) => (
-                      <tr key={o.id} onClick={() => setDetail(o)} style={{ cursor: "pointer" }}>
-                        <td>
-                          <div className="row-strong" style={{ fontVariantNumeric: "tabular-nums", fontSize: 12 }}>{o.code}</div>
-                          <div style={{ fontSize: 10.5, color: "var(--fg-3)", fontVariantNumeric: "tabular-nums" }}>{o.createdAt ? new Date(o.createdAt).toLocaleDateString("pt-BR") : ""}</div>
-                        </td>
-                        <td className="dim">{o.inputs.map((l) => `${l.name} (${l.qty.toLocaleString("pt-BR")} ${l.unit})`).join(", ") || "—"}</td>
-                        <td className="dim">
-                          {o.status === "issued" && o.outputs.length === 0
-                            ? <span style={{ color: "var(--fg-3)", fontStyle: "italic" }}>aguardando devolução</span>
-                            : (o.outputs.map((l) => l.returnedQty != null ? `${l.name} · ${l.returnedQty.toLocaleString("pt-BR")} porções` : l.name).join(", ") || "—")}
-                        </td>
-                        <td className="num">{_prodFmtBRL(o.totalInputCost != null ? o.totalInputCost : o.estCost)}</td>
-                        <td className="num" style={o.yieldPct != null && o.yieldPct < 90 ? { color: "var(--warn)" } : undefined}>
-                          {o.yieldPct != null ? `${o.yieldPct.toLocaleString("pt-BR")}%` : "—"}
-                        </td>
-                        <td>
-                          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                            <ProdStatusBadge status={o.status} />
-                            {o.status === "issued" && <ProdWaitingBadge issuedAt={o.issuedAt} />}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </div>
-        );
-      })()}
-        </>)}
-      </div>
-
-      {batchModal && (
-        <ProductionRequestModal
-          tid={tid} stockItems={stockItems} recipes={recipes}
-          nextCode={_nextProdCode(orders)}
-          initialRecipeId={batchModal.recipeId}
-          initialBatches={batchModal.batches}
-          onClose={() => setBatchModal(null)}
-          onSaved={async () => { setBatchModal(null); setDetail(null); await reload(); }}
-        />
-      )}
-
-      {detail && !batchModal && !returnFor && (
-        <ProductionOrderDetail
-          order={orders.find((o) => o.id === detail.id) || detail}
-          busy={busy}
-          onClose={() => setDetail(null)}
-          onReturn={() => setReturnFor(orders.find((o) => o.id === detail.id) || detail)}
-          onCancelOrder={() => setConfirm({ kind: "cancel", order: detail })}
-          onDelete={() => setConfirm({ kind: "delete", order: detail })}
-        />
-      )}
-
-      {returnFor && (
-        <ProductionReturnModal
-          order={returnFor}
-          stockItems={stockItems}
-          onClose={() => setReturnFor(null)}
-          onSaved={async () => { setReturnFor(null); setDetail(null); await reload(); }}
-        />
-      )}
-
-      <ConfirmDialog
-        open={!!confirm}
-        title={confirm?.kind === "cancel" ? "Cancelar ordem" : "Excluir rascunho"}
-        message={confirm?.kind === "cancel"
-          ? `Cancelar a ordem ${confirm?.order?.code}? Os insumos baixados voltam ao estoque com movimentos inversos.`
-          : `Excluir o rascunho ${confirm?.order?.code}? Essa ação não pode ser desfeita.`}
-        confirmLabel={confirm?.kind === "cancel" ? "Cancelar ordem" : "Excluir"}
-        busy={busy}
-        onConfirm={doConfirm}
-        onCancel={() => setConfirm(null)}
-      />
-    </div>
+function Production() {
+  const d = useProducao();
+  const [lot] = useState(prodLotFromUrl);
+  const [view, setView] = useState(lot ? "lotes" : "hoje");
+  if (d.loading) return <PageLoading label="Carregando produção…" variant="table" />;
+  if (d.offline || !d.tid) return <ProdOffline />;
+  return (
+    <>
+      <CkPageHead title="Produção" />
+      <CkTabs tabs={PROD_TABS} value={view} onChange={setView} />
+      <div className="pd"><div className="pd-body"><ProdView view={view} d={d} goTo={setView} lot={lot} /></div></div>
+    </>
   );
 }
 

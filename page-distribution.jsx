@@ -1,1621 +1,984 @@
-// Central de Distribuição · módulo 'distribution' (só tenant kind='distribution_center')
-// Rede (convites por código), transferências de saída, solicitações recebidas
-// e painel de Gastos por tenant. Reusa os componentes de page-supply.jsx.
-// Spec: PRD-PRODUCAO-E-DISTRIBUICAO.md §6.
+// Distribuição · do pedido da unidade até a conferência na chegada.
+// Central: Entregas (com Separar) · Unidades · Contas.
+// Unidade: Pedir · Receber · Contas. O mesmo módulo mostra o lado certo.
+// O celular usa as mesmas seções: page-mobile-distribution.jsx só muda a moldura.
+import { LOAD_WEEK, orderWindows, suggestOrder, upcomingLoadDates } from "./lib-supply-load.js";
+import { isoDay, addDays, parseDay, pickLot, lotStatus, consolidateOrders, dayText, round3 } from "./lib-production.js";
+import {
+  pdParse, pdNum, pdMoney, pdItems, pdQty, pdElapsed, pdDate, pdDateLong, pdDateShort, pdTime,
+  pdToast, pdFail, PdBtn, PdChip, PdStatus, PdMeter, PdFio, PdStepper, PdSeg, PdEmpty, PdMonthNav, PdSheet,
+  pdPrintManifest,
+} from "./pd-kit.jsx";
 
-import { LOAD_WEEK, upcomingLoadDates, cycleDaysAfter, daysUntil, loadQty } from "./lib-supply-load.js";
-
-const _distFmtBRL = (v) =>
-  "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-const _distParseNum = (raw) => {
-  if (raw == null) return 0;
-  const s = String(raw).trim().replace(/\./g, "").replace(",", ".");
-  const n = parseFloat(s);
-  return Number.isFinite(n) ? n : 0;
+const TAB = {
+  entregas: { id: "entregas", label: "Entregas" }, unidades: { id: "unidades", label: "Unidades" }, contas: { id: "contas", label: "Contas" },
+  pedir: { id: "pedir", label: "Pedir" }, receber: { id: "receber", label: "Receber" }, extrato: { id: "extrato", label: "Minha conta" },
 };
 
-const _distTh = { fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase", textAlign: "left", padding: "8px 10px", borderBottom: "1px solid var(--line)" };
-const _distTd = { fontSize: 12.5, color: "var(--fg-1)", padding: "9px 10px", borderBottom: "1px solid var(--line-soft)", verticalAlign: "top" };
+// ---------------------------------------------------------------------
+// Dados
+// ---------------------------------------------------------------------
+export function useDistribuicao() {
+  const db = window.useDbStatus();
+  const [s, setS] = useState({ loading: true });
 
-// Ajuste manual de gastos de um tenant (acertos / pagamentos à central)
-function DistLedgerAdjustModal({ centralId, member, onClose, onSaved }) {
-  const [mode, setMode] = useState("decrease"); // decrease = abate gasto (pagamento)
-  const [value, setValue] = useState("");
-  const [notes, setNotes] = useState("");
-  const [saving, setSaving] = useState(false);
-  const valueN = _distParseNum(value);
-  const canSave = valueN > 0;
-
-  const save = async () => {
-    if (saving || !canSave) return;
-    setSaving(true);
-    try {
-      const delta = mode === "decrease" ? -valueN : valueN;
-      const { error } = await dbSupplyLedgerAdjust(centralId, member.tenantId, delta, notes || null);
-      if (error) throw error;
-      window.showToast?.("Ajuste lançado", { tone: "ok" });
-      onSaved();
-    } catch (e) {
-      window.showToast?.(`Erro: ${e.message || e}`, { tone: "crit", ttl: 6000 });
-      setSaving(false);
-    }
+  const reload = async () => {
+    const ctx = await dbGetCurrentContext();
+    const tid = ctx?.tenant?.id;
+    if (!tid) return setS({ loading: false });
+    const isCentral = ctx.tenant.kind === "distribution_center";
+    const [ov, iRes, tRes, rRes, lotRes] = await Promise.all([
+      dbSupplyOverview(tid), dbListStockItems(tid), dbSupplyListTransfers(tid), dbSupplyListRequests(tid), dbListStockLots(tid),
+    ]);
+    const failed = [ov, iRes, tRes, rRes, lotRes].find((r) => r?.error);
+    if (failed) pdFail(failed.error, "A Distribuição não carregou por completo");
+    const nets = (ov.data?.asMember || []).filter((n) => n.status === "active");
+    const net = nets[0] || null;
+    const [units, delivery, myDelivery, lines] = await Promise.all([
+      isCentral ? dbSupplyUnitsSummary(tid) : { data: [] },
+      isCentral ? dbSupplyDelivery(tid) : { data: {} },
+      net ? dbSupplyDelivery(net.centralId, tid) : { data: {} },
+      net ? dbSupplyOrderLines(net.centralId, tid) : { data: [] },
+    ]);
+    pdFail(units.error || lines.error, "As unidades não carregaram");
+    const items = iRes?.data || [];
+    const lots = lotRes?.data || [];
+    setS({
+      loading: false, tid, uid: ctx.user?.id, unitName: ctx.tenant.name, isCentral,
+      code: ov.data?.tenant?.supplyCode, members: ov.data?.asCentral || [],
+      invites: (ov.data?.asMember || []).filter((n) => n.status === "invited"), net,
+      items, byId: new Map(items.map((i) => [i.id, i])), lots, lotById: new Map(lots.map((l) => [l.id, l])),
+      transfers: tRes?.data || [], requests: rRes?.data || [],
+      units: units.data || [], delivery: delivery.data || {}, myDelivery: myDelivery.data?.[tid] || null, lines: lines.data || [],
+    });
   };
-
-  return (
-    <Modal
-      title={`Ajuste de gastos · ${member.name}`}
-      subtitle={`Saldo atual: ${_distFmtBRL(member.balance)}. O extrato é imutável — corrigir = novo ajuste.`}
-      width={440}
-      onClose={saving ? undefined : onClose}
-      footer={(
-        <>
-          <button type="button" className="btn" data-size="sm" onClick={onClose} disabled={saving}>Cancelar</button>
-          <button type="button" className="btn" data-variant="primary" data-size="sm" onClick={save} disabled={saving || !canSave}>
-            {saving ? "Carregando…" : "Lançar ajuste"}
-          </button>
-        </>
-      )}
-    >
-      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <FormRow label="Tipo de ajuste">
-          <select className="select" value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="decrease">Abater gasto (ex.: pagamento recebido)</option>
-            <option value="increase">Aumentar gasto (ex.: cobrança extra)</option>
-          </select>
-        </FormRow>
-        <FormRow label="Valor (R$)">
-          <input className="input" value={value} onChange={(e) => setValue(e.target.value)} inputMode="decimal" placeholder="0,00" autoFocus />
-        </FormRow>
-        <FormRow label="Observação">
-          <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder='Ex.: "PIX 12/07"' />
-        </FormRow>
-      </div>
-    </Modal>
-  );
-}
-
-// =====================================================================
-// Cadeia de suprimentos · catálogo de abastecimento por unidade
-// A central define o que cada unidade recebe (o item nasce no estoque dela),
-// controla mín/máx/auto e repõe automaticamente o que está abaixo do mínimo.
-// =====================================================================
-
-const _distFmtNum = (v, d = 1) => {
-  const n = Number(v) || 0;
-  return n.toLocaleString("pt-BR", { maximumFractionDigits: d });
-};
-
-const _distDaysAgo = (iso) => {
-  if (!iso) return null;
-  return Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
-};
-
-// Saúde do estoque de um item: ruptura → abaixo do mínimo → ok
-const _distItemTone = (qty, reorder) => {
-  if (qty <= 0) return "crit";
-  if (reorder > 0 && qty < reorder * 0.25) return "crit";
-  if (reorder > 0 && qty < reorder) return "warn";
-  return "ok";
-};
-
-const _DIST_TONE = {
-  crit: { color: "var(--crit)", soft: "var(--crit-soft)", line: "var(--crit-line)", label: "Ruptura" },
-  warn: { color: "var(--warn)", soft: "var(--warn-soft)", line: "var(--warn-line)", label: "Repor" },
-  ok:   { color: "var(--ok)",   soft: "var(--ok-soft)",   line: "var(--ok-line)",   label: "Ok" },
-};
-
-// Barra de nível com marcadores de mínimo e máximo + fatia do que está a caminho.
-// É o elemento didático da tela: mostra numa olhada onde o saldo está na escala.
-function SupplyLevelBar({ qty, reorder, max, inTransit = 0, unit, compact = false }) {
-  const scaleMax = Math.max(max || 0, reorder * 1.6, qty + inTransit, 1);
-  const pct = (v) => Math.max(0, Math.min(100, (v / scaleMax) * 100));
-  const tone = _DIST_TONE[_distItemTone(qty, reorder)];
-  return (
-    <div style={{ width: "100%" }}>
-      <div style={{
-        position: "relative", height: compact ? 8 : 10, borderRadius: 999,
-        background: "var(--bg-3)", border: "1px solid var(--line)", overflow: "hidden",
-      }}>
-        <div style={{
-          position: "absolute", inset: 0, width: `${pct(qty)}%`,
-          background: tone.color, opacity: 0.9, borderRadius: 999,
-          transition: "width 200ms ease",
-        }} />
-        {inTransit > 0 && (
-          <div title={`${_distFmtNum(inTransit, 2)} ${unit} a caminho`} style={{
-            position: "absolute", top: 0, bottom: 0,
-            left: `${pct(qty)}%`, width: `${pct(inTransit)}%`,
-            background: `repeating-linear-gradient(115deg, var(--info) 0 4px, transparent 4px 8px)`,
-            opacity: 0.75,
-          }} />
-        )}
-        {reorder > 0 && (
-          <div title={`Mínimo ${_distFmtNum(reorder, 2)} ${unit}`} style={{
-            position: "absolute", top: -1, bottom: -1, left: `${pct(reorder)}%`,
-            width: 2, background: "var(--fg-2)",
-          }} />
-        )}
-        {max > 0 && (
-          <div title={`Máximo ${_distFmtNum(max, 2)} ${unit}`} style={{
-            position: "absolute", top: -1, bottom: -1, left: `${pct(max)}%`,
-            width: 2, background: "var(--fg-3)", opacity: 0.7,
-          }} />
-        )}
-      </div>
-      {!compact && (
-        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4, fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)" }}>
-          <span style={{ color: tone.color }}>{_distFmtNum(qty, 2)} {unit}</span>
-          <span>mín {_distFmtNum(reorder, 2)}{max ? ` · máx ${_distFmtNum(max, 2)}` : ""}</span>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// Barra empilhada ok / repor / ruptura — a "saúde" da unidade em uma linha.
-function UnitHealthBar({ ok, below, out }) {
-  const total = Math.max(ok + below + out, 1);
-  const seg = [
-    { n: out,   color: "var(--crit)" },
-    { n: below, color: "var(--warn)" },
-    { n: ok,    color: "var(--ok)" },
-  ];
-  return (
-    <div style={{ display: "flex", height: 6, borderRadius: 999, overflow: "hidden", background: "var(--bg-3)" }}>
-      {seg.map((s, i) => s.n > 0 && (
-        <div key={i} style={{ width: `${(s.n / total) * 100}%`, background: s.color }} />
-      ))}
-    </div>
-  );
-}
-
-function DistUnitCard({ u, onOpen }) {
-  const tone = u.out > 0 ? "crit" : u.below > 0 ? "warn" : "ok";
-  const m = _DIST_TONE[tone];
-  const statusLabel = u.items === 0 ? "Sem catálogo" : u.out > 0 ? "Ruptura" : u.below > 0 ? "Repor" : "Saudável";
-  const days = _distDaysAgo(u.lastTransferAt);
-  return (
-    <button type="button" onClick={() => onOpen(u)} style={{
-      textAlign: "left", background: "var(--bg-1)", border: "1px solid var(--line)",
-      borderRadius: 10, padding: "16px 18px", cursor: "pointer", display: "flex",
-      flexDirection: "column", gap: 14, transition: "border-color 120ms, transform 120ms",
-    }}
-      onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--line-strong)"; e.currentTarget.style.transform = "translateY(-1px)"; }}
-      onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--line)"; e.currentTarget.style.transform = "none"; }}
-    >
-      <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-        <div style={{
-          width: 34, height: 34, borderRadius: 8, flexShrink: 0, display: "grid", placeItems: "center",
-          background: m.soft, border: `1px solid ${m.line}`, color: m.color,
-        }}>
-          <I.Box size={16} />
-        </div>
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: "var(--fg-0)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {u.name}
-          </div>
-          <div style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 2 }}>
-            {u.items} {u.items === 1 ? "item no catálogo" : "itens no catálogo"}
-          </div>
-        </div>
-        <span style={{
-          fontFamily: "var(--mono)", fontSize: 9.5, letterSpacing: "0.06em", textTransform: "uppercase",
-          color: m.color, background: m.soft, border: `1px solid ${m.line}`,
-          borderRadius: 999, padding: "2px 8px", whiteSpace: "nowrap",
-        }}>{statusLabel}</span>
-      </div>
-
-      <div>
-        <UnitHealthBar ok={u.ok} below={u.below} out={u.out} />
-        <div style={{ display: "flex", gap: 12, marginTop: 7, fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>
-          <span><b style={{ color: "var(--crit)" }}>{u.out}</b> ruptura</span>
-          <span><b style={{ color: "var(--warn)" }}>{u.below}</b> repor</span>
-          <span><b style={{ color: "var(--ok)" }}>{u.ok}</b> ok</span>
-        </div>
-      </div>
-
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-        <div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>Cobertura</div>
-          <div className="mono" style={{ fontSize: 15, color: "var(--fg-0)", fontWeight: 500 }}>
-            {u.coverageDays != null ? `${_distFmtNum(u.coverageDays, 0)} d` : "—"}
-          </div>
-          {u.soonestDays != null && (
-            <div style={{ fontSize: 10, color: u.soonestDays < 3 ? "var(--crit)" : "var(--fg-3)" }}>
-              1ª ruptura em {_distFmtNum(u.soonestDays, 0)} d
-            </div>
-          )}
-        </div>
-        <div>
-          <div style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--fg-3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>Estoque</div>
-          <div className="mono" style={{ fontSize: 15, color: "var(--fg-0)", fontWeight: 500 }}>{_distFmtBRL(u.stockValue)}</div>
-          <div style={{ fontSize: 10, color: "var(--fg-3)" }}>{_distFmtBRL(u.spend30d)} em 30d</div>
-        </div>
-      </div>
-
-      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", borderTop: "1px solid var(--line-soft)", paddingTop: 10 }}>
-        {u.inTransit > 0 && (
-          <span style={{ fontSize: 10.5, color: "var(--info)", background: "var(--info-soft)", border: "1px solid var(--info-line)", borderRadius: 999, padding: "2px 8px" }}>
-            {u.inTransit} em trânsito
-          </span>
-        )}
-        {u.pendingRequests > 0 && (
-          <span style={{ fontSize: 10.5, color: "var(--warn)", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 999, padding: "2px 8px" }}>
-            {u.pendingRequests} solicitação(ões)
-          </span>
-        )}
-        <span style={{ fontSize: 10.5, color: "var(--fg-3)", marginLeft: "auto" }}>
-          {days == null ? "sem entregas" : days === 0 ? "entrega hoje" : `entrega há ${days} d`}
-        </span>
-        <I.ChevronR size={13} style={{ color: "var(--fg-3)" }} />
-      </div>
-    </button>
-  );
-}
-
-// Adiciona itens do estoque da central ao catálogo de uma unidade.
-function DistAssortmentAddModal({ centralId, unit, centralItems, existingCentralIds, onClose, onSaved }) {
-  const [search, setSearch] = useState("");
-  const [picked, setPicked] = useState({}); // { centralItemId: { min, max, autoMode } }
-  const [saving, setSaving] = useState(false);
-
-  const available = (centralItems || []).filter((i) => !existingCentralIds.has(i.id));
-  const filtered = available.filter((i) =>
-    !search.trim() || i.name.toLowerCase().includes(search.trim().toLowerCase()));
-  const pickedIds = Object.keys(picked);
-
-  const toggle = (item) => setPicked((cur) => {
-    const next = { ...cur };
-    if (next[item.id]) delete next[item.id];
-    else next[item.id] = { min: "", max: "", autoMode: "weekly" };
-    return next;
-  });
-
-  const save = async () => {
-    if (saving || pickedIds.length === 0) return;
-    setSaving(true);
-    try {
-      const { error } = await dbSupplyAssortmentAdd(centralId, unit.tenantId,
-        pickedIds.map((id) => ({
-          centralItemId: id,
-          min: _distParseNum(picked[id].min),
-          max: _distParseNum(picked[id].max),
-          autoMode: picked[id].autoMode,
-        })));
-      if (error) throw error;
-      window.showToast?.(`${pickedIds.length} item(ns) adicionado(s) ao catálogo de ${unit.name}`, { tone: "ok" });
-      onSaved();
-    } catch (e) {
-      window.showToast?.(`Erro: ${e.message || e}`, { tone: "crit", ttl: 6000 });
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Modal
-      title={`Itens que ${unit.name} recebe`}
-      subtitle="O item é criado no estoque da unidade (saldo zero) e passa a ser gerido pela central — mín/máx e cálculo automático ficam sob seu controle."
-      width={720}
-      onClose={saving ? undefined : onClose}
-      footer={(
-        <>
-          <button type="button" className="btn" data-size="sm" onClick={onClose} disabled={saving}>Cancelar</button>
-          <button type="button" className="btn" data-variant="primary" data-size="sm" onClick={save} disabled={saving || pickedIds.length === 0}>
-            {saving ? "Carregando…" : `Adicionar ${pickedIds.length || ""}`.trim()}
-          </button>
-        </>
-      )}
-    >
-      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <input className="input" placeholder="Buscar item do estoque da central…" value={search}
-          onChange={(e) => setSearch(e.target.value)} autoFocus />
-
-        {available.length === 0 ? (
-          <div style={{ fontSize: 12.5, color: "var(--fg-3)", padding: "20px 0", textAlign: "center" }}>
-            Todos os itens ativos do seu estoque já estão no catálogo desta unidade.
-          </div>
-        ) : (
-          <div style={{ maxHeight: 340, overflow: "auto", border: "1px solid var(--line)", borderRadius: 6 }}>
-            {filtered.map((it) => {
-              const p = picked[it.id];
-              return (
-                <div key={it.id} style={{
-                  display: "grid", gridTemplateColumns: "1fr 90px 90px 128px", gap: 8, alignItems: "center",
-                  padding: "8px 10px", borderBottom: "1px solid var(--line-soft)",
-                  background: p ? "var(--bg-2)" : "transparent",
-                }}>
-                  <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", minWidth: 0 }}>
-                    <input type="checkbox" checked={!!p} onChange={() => toggle(it)} />
-                    <span style={{ minWidth: 0 }}>
-                      <span style={{ fontSize: 12.5, color: "var(--fg-0)" }}>{it.name}</span>
-                      <span style={{ fontSize: 10.5, color: "var(--fg-3)", marginLeft: 6, fontFamily: "var(--mono)" }}>
-                        {it.unit} · saldo {_distFmtNum(it.qty, 2)}
-                      </span>
-                    </span>
-                  </label>
-                  <input className="input" placeholder="mín" inputMode="decimal" disabled={!p}
-                    value={p?.min || ""} data-size="sm"
-                    onChange={(e) => setPicked((cur) => ({ ...cur, [it.id]: { ...cur[it.id], min: e.target.value } }))} />
-                  <input className="input" placeholder="máx" inputMode="decimal" disabled={!p}
-                    value={p?.max || ""} data-size="sm"
-                    onChange={(e) => setPicked((cur) => ({ ...cur, [it.id]: { ...cur[it.id], max: e.target.value } }))} />
-                  <select className="select" disabled={!p} value={p?.autoMode || "weekly"}
-                    onChange={(e) => setPicked((cur) => ({ ...cur, [it.id]: { ...cur[it.id], autoMode: e.target.value } }))}>
-                    <option value="off">Mín. manual</option>
-                    <option value="weekly">Auto · semanal</option>
-                    <option value="monthly">Auto · mensal</option>
-                  </select>
-                </div>
-              );
-            })}
-            {filtered.length === 0 && (
-              <div style={{ padding: 16, fontSize: 12, color: "var(--fg-3)", textAlign: "center" }}>Nenhum item encontrado.</div>
-            )}
-          </div>
-        )}
-
-        <div style={{ fontSize: 11.5, color: "var(--fg-3)", lineHeight: 1.5 }}>
-          No modo automático o mín/máx é recalculado pelo consumo real da unidade
-          (semanal: repõe pouco e sempre · mensal: compra p/ ~5 semanas). Deixe em branco
-          para começar em zero e ajustar depois.
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-// Ajusta mín/máx/modo de um item do catálogo (grava no estoque da unidade).
-function DistAssortmentEditModal({ centralId, unit, row, onClose, onSaved }) {
-  const [min, setMin] = useState(row.reorder ? String(row.reorder).replace(".", ",") : "");
-  const [max, setMax] = useState(row.max != null ? String(row.max).replace(".", ",") : "");
-  const [mode, setMode] = useState(row.autoMinMode || "off");
-  const [saving, setSaving] = useState(false);
-  const daily = row.usage30d > 0 ? row.usage30d / 30 : 0;
-
-  const save = async () => {
-    if (saving) return;
-    setSaving(true);
-    try {
-      const { error } = await dbSupplyAssortmentSet(centralId, unit.tenantId, row.unitItemId, {
-        min: _distParseNum(min), max: _distParseNum(max), autoMode: mode,
-      });
-      if (error) throw error;
-      window.showToast?.("Parâmetros atualizados no estoque da unidade", { tone: "ok" });
-      onSaved();
-    } catch (e) {
-      window.showToast?.(`Erro: ${e.message || e}`, { tone: "crit", ttl: 6000 });
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Modal
-      title={row.name}
-      subtitle={`${unit.name} · saldo ${_distFmtNum(row.qty, 2)} ${row.unit} · consumo ${_distFmtNum(daily, 2)} ${row.unit}/dia`}
-      width={520}
-      onClose={saving ? undefined : onClose}
-      footer={(
-        <>
-          <button type="button" className="btn" data-size="sm" onClick={onClose} disabled={saving}>Cancelar</button>
-          <button type="button" className="btn" data-variant="primary" data-size="sm" onClick={save} disabled={saving}>
-            {saving ? "Carregando…" : "Salvar"}
-          </button>
-        </>
-      )}
-    >
-      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <div style={{ padding: "12px 14px", background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 6 }}>
-          <SupplyLevelBar qty={row.qty} reorder={row.reorder} max={row.max} inTransit={row.inTransit} unit={row.unit} />
-        </div>
-
-        <FormRow label="Cálculo do mínimo/máximo">
-          <select className="select" value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="off">Manual — você define os valores</option>
-            <option value="weekly">Automático semanal — mín = 7 dias, máx = mín × 1,3</option>
-            <option value="monthly">Automático mensal — mín = 7 dias, máx = 35 dias</option>
-          </select>
-        </FormRow>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-          <FormRow label={`Mínimo (${row.unit})`} hint={mode !== "off" ? "recalculado pelo consumo" : "dispara a reposição"}>
-            <input className="input mono" inputMode="decimal" value={min} disabled={mode !== "off"}
-              onChange={(e) => setMin(e.target.value)} placeholder="0" />
-          </FormRow>
-          <FormRow label={`Máximo (${row.unit})`} hint={mode !== "off" ? "recalculado pelo consumo" : "alvo da reposição"}>
-            <input className="input mono" inputMode="decimal" value={max} disabled={mode !== "off"}
-              onChange={(e) => setMax(e.target.value)} placeholder="—" />
-          </FormRow>
-        </div>
-
-        {mode !== "off" && daily > 0 && (
-          <div style={{ fontSize: 11.5, color: "var(--fg-3)" }}>
-            Pelo consumo atual, o mínimo fica em ~{_distFmtNum(Math.ceil(daily * 7), 0)} {row.unit}
-            {" "}e o máximo em ~{_distFmtNum(mode === "monthly" ? Math.ceil(daily * 35) : Math.ceil(Math.ceil(daily * 7) * 1.3), 0)} {row.unit}.
-          </div>
-        )}
-      </div>
-    </Modal>
-  );
-}
-
-// Usa o catálogo de outra unidade como modelo (copia itens + mín/máx/modo).
-function DistCopyCatalogModal({ centralId, unit, units, existingCentralIds, onClose, onSaved }) {
-  const others = (units || []).filter((u) => u.tenantId !== unit.tenantId);
-  const [fromId, setFromId] = useState(others[0]?.tenantId || "");
-  const [preview, setPreview] = useState(null); // null = carregando
-  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!fromId) { setPreview([]); return; }
-    let cancelled = false;
-    setPreview(null);
-    (async () => {
-      const { data, error } = await dbSupplyUnitAssortment(centralId, fromId);
-      if (cancelled) return;
-      if (error) {
-        window.showToast?.(`Erro ao ler o catálogo: ${error.message || error}`, { tone: "crit", ttl: 6000 });
-        setPreview([]);
-        return;
-      }
-      setPreview((data || []).filter((r) => !existingCentralIds.has(r.centralItemId)));
-    })();
-    return () => { cancelled = true; };
-  }, [fromId]);
+    if (db.state === "checking") return;
+    if (!db.isOnline) { setS({ loading: false, offline: true }); return; }
+    reload();
+  }, [db.state, db.isOnline]);
 
-  const save = async () => {
-    if (saving || !preview || preview.length === 0) return;
-    setSaving(true);
-    try {
-      const { error } = await dbSupplyAssortmentAdd(centralId, unit.tenantId,
-        preview.map((r) => ({ centralItemId: r.centralItemId, min: r.reorder, max: r.max, autoMode: r.autoMinMode })));
-      if (error) throw error;
-      window.showToast?.(`${preview.length} item(ns) copiado(s) para ${unit.name}`, { tone: "ok" });
-      onSaved();
-    } catch (e) {
-      window.showToast?.(`Erro: ${e.message || e}`, { tone: "crit", ttl: 6000 });
-      setSaving(false);
-    }
+  return { ...s, reload };
+}
+
+export function distTabs(d) {
+  const tabs = d.isCentral ? [TAB.entregas, TAB.unidades, TAB.contas] : [];
+  const toReceive = d.transfers.filter((t) => t.toTenantId === d.tid && t.status === "sent").length;
+  if (d.net) tabs.push(TAB.pedir, { ...TAB.receber, count: toReceive || undefined }, d.isCentral ? { ...TAB.extrato } : { ...TAB.extrato, label: "Contas" });
+  else if (d.isCentral && toReceive) tabs.push({ ...TAB.receber, count: toReceive });
+  return tabs;
+}
+
+export const DistOffline = () => <div className="pd"><div className="pd-body"><PdEmpty title="Sem conexão com o banco">A Distribuição volta assim que a conexão voltar.</PdEmpty></div></div>;
+
+const goHash = (slug) => { window.location.hash = `/${slug}`; };
+const fmtCode = (c) => (c && c.length === 8 ? `${c.slice(0, 4)} ${c.slice(4)}` : c || "—");
+const Picker = ({ m, items, value = "", onChange, disabledIds, placeholder }) => {
+  const C = m ? window.MStockPicker : window.StockItemPicker; // carregam depois deste arquivo
+  return <C items={items} value={value} onChange={onChange} disabledIds={disabledIds} placeholder={placeholder} />;
+};
+const diffLines = (t) => t.items.filter((i) => i.receivedQty != null && Math.abs(i.receivedQty - i.qty) > 0.0001);
+const REASONS = [{ id: "faltou", label: "Não veio" }, { id: "avaria", label: "Chegou avariado" }, { id: "contagem", label: "Erro de contagem" }, { id: "outro", label: "Outro" }];
+const reasonLabel = (id) => (id === "sobra" ? "Veio a mais" : REASONS.find((r) => r.id === id)?.label || "Sem motivo");
+
+// Convite recebido de uma central; aparece em qualquer aba.
+function Invites({ d }) {
+  const answer = async (inv, yes) => {
+    const { error } = await dbSupplyRespondInvite(inv.centralId, d.tid, yes);
+    if (pdFail(error, "O convite não foi respondido")) return;
+    pdToast(yes ? `Sua unidade agora recebe de ${inv.centralName}.` : "Convite recusado.");
+    await d.reload();
+  };
+  return d.invites.map((inv) => (
+    <div key={inv.centralId} className="pd-box pd-pad pd-row pd-wrap" style={{ marginBottom: 16, borderColor: "var(--accent-line)" }}>
+      <p className="t3 grow">{inv.centralName} quer abastecer a sua unidade.</p>
+      <PdBtn onClick={() => answer(inv, false)}>Recusar</PdBtn>
+      <PdBtn variant="primary" onClick={() => answer(inv, true)}>Aceitar</PdBtn>
+    </div>
+  ));
+}
+
+// =====================================================================
+// CENTRAL · Entregas
+// =====================================================================
+const NO_DATE = "sem-data";
+// Etapa de cada unidade no dia: 0 pedido, 1 produzir, 2 separar, 3 enviar, 4 conferir, 5 feito.
+function unitStage({ request, transfer, short }) {
+  if (transfer?.status === "received") return { step: transfer.divergenceValue || diffLines(transfer).length ? 4 : 5, problem: diffLines(transfer).length > 0 };
+  if (transfer?.status === "sent") return { step: 4 };
+  if (transfer) return { step: 2 };
+  if (!request) return { step: 0 };
+  return short.length ? { step: 1 } : { step: 2 };
+}
+
+export function DistEntregas({ d, m, goTo }) {
+  const today = isoDay();
+  const [byItem, setByItem] = useState(false);
+  const [loading, setLoading] = useState(null);   // transferência em separação
+  const [sending, setSending] = useState(false);
+  const active = d.members.filter((x) => x.status === "active");
+
+  const requests = d.requests.filter((r) => r.supplierTenantId === d.tid && (r.status === "pending" || r.status === "approved" || r.status === "fulfilled"));
+  const outgoing = d.transfers.filter((t) => t.fromTenantId === d.tid && t.status !== "cancelled");
+  const dateOf = (x) => x.deliveryDate || (x.sentAt ? isoDay(x.sentAt) : null) || (d.requests.find((r) => r.id === x.requestId)?.deliveryDate) || NO_DATE;
+  const openReq = requests.filter((r) => r.status !== "fulfilled" && !outgoing.some((t) => t.requestId === r.id && t.status !== "draft"));
+
+  const dates = useMemo(() => {
+    const set = new Set();
+    for (const u of active) for (const x of upcomingLoadDates(d.delivery[u.tenantId]?.loadDays, new Date(), 3)) set.add(isoDay(x));
+    for (const r of openReq) if (!r.deliveryDate || r.deliveryDate >= today) set.add(r.deliveryDate || NO_DATE);
+    for (const t of outgoing) { const x = dateOf(t); if (x >= today && x !== NO_DATE) set.add(x); if (t.status === "draft" && x === NO_DATE) set.add(x); }
+    if (set.size === 0) set.add(today);
+    return [...set].sort((a, b) => (a === NO_DATE ? -1 : b === NO_DATE ? 1 : a.localeCompare(b))).slice(0, 7);
+  }, [d]);
+  const [picked, setPicked] = useState(null);
+  const date = dates.includes(picked) ? picked : dates.find((x) => openReq.some((r) => dateOf(r) === x)) || dates[0];
+
+  if (loading) {
+    const t = d.transfers.find((x) => x.id === loading);
+    if (t?.status === "draft") return <DistSeparar d={d} m={m} transfer={t} onBack={() => setLoading(null)} />;
+  }
+  if (active.length === 0) {
+    return <PdEmpty title="Nenhuma unidade na rede" action={<PdBtn size="g" variant="primary" onClick={() => goTo("unidades")}>Incluir unidade</PdBtn>}>Inclua a primeira unidade para ela poder pedir e você separar a carga.</PdEmpty>;
+  }
+
+  const dayReq = openReq.filter((r) => dateOf(r) === date);
+  const board = consolidateOrders(dayReq, d.items);
+  const missingById = new Map(board.filter((b) => b.missing > 0).map((b) => [b.itemId, b.missing]));
+  const weekday = date === NO_DATE ? null : parseDay(date).getDay();
+
+  const start = async (request) => {
+    const lines = request.items.map((l) => {
+      const have = Math.max(d.byId.get(l.supplierItemId)?.qty || 0, 0);
+      return { fromItemId: l.supplierItemId, name: d.byId.get(l.supplierItemId)?.name || l.name, qty: Math.min(l.qty, have), orderedQty: l.qty, unit: l.unit };
+    });
+    const { data, error } = await dbSupplyCreateTransfer({ centralId: request.centralId, fromTenantId: d.tid, toTenantId: request.requesterTenantId, requestId: request.id, deliveryDate: request.deliveryDate, notes: request.notes, items: lines });
+    if (error) { if (data?.id) await dbSupplyDeleteTransfer(data.id); pdFail(error, "A separação não começou"); return; }
+    if (request.status === "pending") pdFail((await dbSupplyUpdateRequestStatus(request.id, "approved", { userId: d.uid })).error, "O pedido não mudou para Separando");
+    await d.reload();
+    setLoading(data.id);
+  };
+  // Sem pedido da unidade: a central monta pela falta e pelo consumo.
+  const startFromStock = async (unit) => {
+    const { data: lines, error } = await dbSupplyOrderLines(d.tid, unit.tenantId);
+    if (pdFail(error, "O estoque da unidade não carregou")) return;
+    const cfg = d.delivery[unit.tenantId] || {};
+    const when = date === NO_DATE ? null : parseDay(date);
+    const items = lines.map((l) => ({ l, need: suggestOrder(l, { loadDays: cfg.loadDays, loadDate: when }) })).filter((x) => x.need > 0)
+      .map(({ l, need }) => ({ fromItemId: l.centralItemId, name: l.name, orderedQty: need, qty: Math.min(need, Math.max(d.byId.get(l.centralItemId)?.qty || 0, 0)), unit: l.unit }));
+    if (items.length === 0) { pdToast(`${unit.name} está abastecida, nada para mandar.`); return; }
+    const res = await dbSupplyCreateTransfer({ centralId: d.tid, fromTenantId: d.tid, toTenantId: unit.tenantId, deliveryDate: date === NO_DATE ? null : date, items });
+    if (res.error) { if (res.data?.id) await dbSupplyDeleteTransfer(res.data.id); pdFail(res.error, "A carga não foi montada"); return; }
+    await d.reload();
+    setLoading(res.data.id);
   };
 
+  const cards = active.map((u) => {
+    const mine = outgoing.filter((t) => t.toTenantId === u.tenantId && dateOf(t) === date);
+    const transfer = mine.find((t) => t.status === "draft") || mine[0] || null;
+    const request = transfer?.status === "draft" ? null : dayReq.find((r) => r.requesterTenantId === u.tenantId) || null;
+    const delivers = weekday != null && (d.delivery[u.tenantId]?.loadDays || []).includes(weekday);
+    if (!transfer && !request && !delivers) return null;
+    const short = (request?.items || []).filter((l) => missingById.has(l.supplierItemId)).map((l) => ({ name: l.name, qty: Math.min(l.qty, missingById.get(l.supplierItemId)), unit: l.unit }));
+    return { u, request, transfer: request ? null : transfer, short };
+  }).filter(Boolean);
+
+  // O que ficou para trás: carga na rua, conferida com diferença, pedido vencido.
+  const weekAgo = isoDay(addDays(new Date(), -7));
+  const leftovers = [
+    ...outgoing.filter((t) => dateOf(t) !== date && (t.status === "sent" || (t.status === "draft" && !dates.includes(dateOf(t))) || (t.status === "received" && diffLines(t).length && isoDay(t.receivedAt) >= weekAgo)))
+      .map((t) => ({ key: t.id, name: t.toName, when: dateOf(t), transfer: t })),
+    ...openReq.filter((r) => dateOf(r) !== NO_DATE && r.deliveryDate < today && !outgoing.some((t) => t.requestId === r.id)).map((r) => ({ key: r.id, name: r.requesterName, when: r.deliveryDate, request: r })),
+  ];
+
   return (
-    <Modal
-      title={`Copiar catálogo para ${unit.name}`}
-      subtitle="Traz os itens que faltam, junto com o mín/máx e o modo de cálculo da unidade de origem."
-      width={520}
-      onClose={saving ? undefined : onClose}
-      footer={(
-        <>
-          <button type="button" className="btn" data-size="sm" onClick={onClose} disabled={saving}>Cancelar</button>
-          <button type="button" className="btn" data-variant="primary" data-size="sm" onClick={save}
-            disabled={saving || !preview || preview.length === 0}>
-            {saving ? "Carregando…" : `Copiar ${preview?.length || 0} item(ns)`}
-          </button>
-        </>
-      )}
-    >
-      {others.length === 0 ? (
-        <div style={{ fontSize: 12.5, color: "var(--fg-3)" }}>Não há outra unidade ativa na rede para servir de modelo.</div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <FormRow label="Copiar de">
-            <select className="select" value={fromId} onChange={(e) => setFromId(e.target.value)}>
-              {others.map((u) => <option key={u.tenantId} value={u.tenantId}>{u.name} · {u.items} itens</option>)}
-            </select>
-          </FormRow>
-          {preview === null ? (
-            <div style={{ fontSize: 12, color: "var(--fg-3)" }}>Carregando catálogo…</div>
-          ) : preview.length === 0 ? (
-            <div style={{ fontSize: 12.5, color: "var(--warn)" }}>
-              Nada a copiar — {unit.name} já tem todos os itens dessa unidade.
-            </div>
-          ) : (
-            <div style={{ maxHeight: 260, overflow: "auto", border: "1px solid var(--line)", borderRadius: 6 }}>
-              {preview.map((r) => (
-                <div key={r.centralItemId} style={{ display: "flex", justifyContent: "space-between", padding: "7px 10px", borderBottom: "1px solid var(--line-soft)", fontSize: 12.5 }}>
-                  <span style={{ color: "var(--fg-1)" }}>{r.name}</span>
-                  <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" }}>
-                    mín {_distFmtNum(r.reorder, 2)}{r.max ? ` · máx ${_distFmtNum(r.max, 2)}` : ""} · {r.unit}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+    <>
+      <div className="pd-row pd-wrap" style={{ gap: 14, marginBottom: 16 }}>
+        <h2 className="t1 grow">{date === NO_DATE ? "Pedidos sem data de entrega" : `Entregas de ${pdDateLong(date)}`}</h2>
+        <div className="pd-row pd-wrap" style={{ gap: 6 }}>
+          {dates.map((x) => <PdBtn key={x} pressed={x === date} variant={x === date ? "primary" : undefined} onClick={() => setPicked(x)}>{x === NO_DATE ? "Sem data" : x === today ? "Hoje" : pdDateShort(x)}</PdBtn>)}
         </div>
+        <PdSeg label="Ver" value={byItem} onChange={setByItem} options={[{ id: false, label: "Por unidade" }, { id: true, label: "Por item" }]} />
+      </div>
+
+      {byItem ? <ItemBoard d={d} m={m} board={board} units={active.filter((u) => dayReq.some((r) => r.requesterTenantId === u.tenantId))} /> : cards.length === 0 ? (
+        <PdEmpty title="Nenhuma entrega neste dia" action={<PdBtn onClick={() => goTo("unidades")}>Ver dias de entrega</PdBtn>}>Os dias de entrega de cada unidade ficam em Unidades.</PdEmpty>
+      ) : (
+        <div className="pd-cards">{cards.map((c) => (
+          <UnitCard key={c.u.tenantId} c={c} d={d} date={date} onSeparate={() => setLoading(c.transfer.id)} onStart={() => start(c.request)} onStock={() => startFromStock(c.u)} onItems={() => setByItem(true)} />
+        ))}</div>
       )}
-    </Modal>
+
+      <div className="pd-row pd-wrap" style={{ margin: "28px 0 12px" }}>
+        <h2 className="t1 grow">{leftovers.length ? "Ainda abertas de outros dias" : ""}</h2>
+        <PdBtn icon="Truck" onClick={() => setSending(true)}>Enviar sem pedido</PdBtn>
+      </div>
+      {leftovers.length > 0 && <div className="pd-box pd-div">{leftovers.map((x) => <OpenRow key={x.key} x={x} d={d} onStart={() => start(x.request)} onSeparate={() => setLoading(x.transfer.id)} />)}</div>}
+      {sending && <SendSheet d={d} m={m} centralId={d.tid} dests={active.map((u) => ({ id: u.tenantId, name: u.name }))} onClose={() => setSending(false)} />}
+    </>
   );
 }
 
-// Detalhe de uma unidade: catálogo com estoque, cobertura e parâmetros.
-function DistUnitDetail({ centralId, unit, units, centralItems, onBack, onChanged }) {
-  const [rows, setRows] = useState(null); // null = carregando
-  const [addOpen, setAddOpen] = useState(false);
-  const [copyOpen, setCopyOpen] = useState(false);
-  const [editRow, setEditRow] = useState(null);
-  const [removeRow, setRemoveRow] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [filter, setFilter] = useState("all"); // all | repor | ruptura
-
-  const load = async () => {
-    const { data, error } = await dbSupplyUnitAssortment(centralId, unit.tenantId);
-    if (error) {
-      window.showToast?.(`Erro ao carregar o catálogo: ${error.message || error}`, { tone: "crit", ttl: 6000 });
-      setRows([]);
-      return;
-    }
-    setRows(data || []);
-  };
-
-  useEffect(() => { setRows(null); load(); }, [unit.tenantId]);
-
-  const existingCentralIds = new Set((rows || []).map((r) => r.centralItemId));
-
-  const shown = (rows || []).filter((r) => {
-    if (filter === "ruptura") return r.qty <= 0;
-    if (filter === "repor") return r.reorder > 0 && r.qty < r.reorder;
-    return true;
-  });
-
-  const doRemove = async () => {
-    if (busy || !removeRow) return;
-    setBusy(true);
-    try {
-      const { error } = await dbSupplyAssortmentRemove(centralId, unit.tenantId, removeRow.unitItemId);
-      if (error) throw error;
-      window.showToast?.(`${removeRow.name} saiu do catálogo — o item continua no estoque da unidade`, { tone: "ok" });
-      setRemoveRow(null);
-      await load();
-      await onChanged();
-    } catch (e) {
-      window.showToast?.(`Erro: ${e.message || e}`, { tone: "crit", ttl: 6000 });
-    }
-    setBusy(false);
-  };
-
-  const toRepor = (rows || []).filter((r) => r.reorder > 0 && r.qty + r.inTransit < r.reorder).length;
-
+function UnitCard({ c, d, date, onSeparate, onStart, onStock, onItems }) {
+  const { u, request, transfer, short } = c;
+  const st = unitStage(c);
+  const picked = transfer?.items.filter((i) => i.pickedAt).length || 0;
+  const cfg = d.delivery[u.tenantId];
+  const win = !request && !transfer && cfg && date !== NO_DATE ? orderWindows(cfg, new Date(), 7).find((w) => isoDay(w.date) === date) : null;
+  let head, sub, body = null, actions;
+  const print = () => pdPrintManifest(transfer, d.lotById);
+  if (transfer?.status === "draft") {
+    const lack = transfer.items.filter((i) => i.orderedQty != null && i.orderedQty > i.qty + 0.0001);
+    head = `Separando ${picked} de ${transfer.items.length}`;
+    sub = `Começou às ${pdTime(transfer.createdAt)}`;
+    body = lack.map((i) => ({ name: i.name, note: `Faltam ${pdQty(i.orderedQty - i.qty, i.unit)}` }));
+    actions = <PdBtn size="g" variant="primary" full onClick={onSeparate}>Continuar separação</PdBtn>;
+  } else if (transfer?.status === "sent") {
+    head = "A caminho"; sub = `Saiu ${dayText(isoDay(transfer.sentAt))} às ${pdTime(transfer.sentAt)}, ${pdItems(transfer.items.filter((i) => i.qty > 0).length)}`;
+    actions = <PdBtn size="g" full icon="Print" onClick={print}>Imprimir romaneio</PdBtn>;
+  } else if (transfer?.status === "received") {
+    const df = diffLines(transfer);
+    head = df.length ? `Recebido com ${df.length === 1 ? "1 diferença" : `${df.length} diferenças`}` : "Recebido, tudo certo";
+    sub = `Conferido ${dayText(isoDay(transfer.receivedAt))} às ${pdTime(transfer.receivedAt)}`;
+    body = df.map((i) => ({ name: i.name, note: `Enviado ${pdQty(i.qty, i.unit)}, chegou ${pdQty(i.receivedQty, i.unit)}` }));
+    actions = <PdBtn size="g" full icon="Print" onClick={print}>Imprimir romaneio</PdBtn>;
+  } else if (request) {
+    head = short.length ? `Falta estoque para ${pdItems(short.length)}` : "Pronto para separar";
+    sub = `Pedido enviado ${dayText(isoDay(request.requestedAt))} às ${pdTime(request.requestedAt)}`;
+    body = short.map((s) => ({ name: s.name, note: `Faltam ${pdQty(s.qty, s.unit)}` }));
+    if (request.notes) body.push({ name: `“${request.notes}”`, note: "" });
+    actions = <>
+      {short.length > 0 && <PdBtn size="g" full onClick={onItems}>Ver o que falta</PdBtn>}
+      <PdBtn size="g" variant={short.length ? undefined : "primary"} full onClick={onStart}>{short.length ? "Separar o que tem" : "Separar"}</PdBtn>
+    </>;
+  } else {
+    head = win ? `Aguardando pedido até ${dayText(isoDay(win.closesAt))}, ${pdTime(win.closesAt)}` : "Não mandou pedido";
+    sub = win ? null : "O horário de pedir já passou";
+    actions = <PdBtn size="g" full onClick={onStock}>Montar pelo estoque dela</PdBtn>;
+  }
   return (
-    <div>
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16, flexWrap: "wrap" }}>
-        <button className="btn" data-size="sm" onClick={onBack}>← Unidades</button>
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 15, fontWeight: 600, color: "var(--fg-0)" }}>{unit.name}</div>
-          <div style={{ fontSize: 11.5, color: "var(--fg-3)" }}>
-            {rows === null ? "carregando…" : `${rows.length} itens no catálogo · ${toRepor} para repor`}
-          </div>
-        </div>
-        <div style={{ marginLeft: "auto", display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button className="btn" data-size="sm" onClick={() => setCopyOpen(true)} disabled={rows === null}>
-            Copiar catálogo
-          </button>
-          <button className="btn" data-variant="primary" data-size="sm" onClick={() => setAddOpen(true)} disabled={rows === null}>
-            <I.Plus size={12} /> Adicionar itens
-          </button>
-        </div>
+    <article className="pd-box pd-card">
+      <h3 className="t1" style={{ fontSize: 20 }}>{u.name}</h3>
+      <p>{transfer ? pdItems(transfer.items.length) : request ? `Pediu ${pdItems(request.items.length)}` : "Sem pedido para este dia"}</p>
+      <div style={{ marginTop: 16 }}><PdFio step={st.step} problem={st.problem} /></div>
+      <p className="t1" style={{ marginTop: 20 }}>{head}</p>
+      {sub && <p style={{ fontSize: 15, marginTop: 4 }}>{sub}</p>}
+      <div className="grow pd-div" style={{ margin: "12px 0 16px" }}>
+        {(body || []).slice(0, 4).map((x, i) => <div key={i} className="pd-row" style={{ justifyContent: "space-between", padding: "6px 0" }}><span className="k">{x.name}</span><span className="r">{x.note}</span></div>)}
+        {body?.length > 4 && <p style={{ padding: "6px 0" }}>e mais {body.length - 4}</p>}
       </div>
+      <div style={{ display: "grid", gap: 8 }}>{actions}</div>
+    </article>
+  );
+}
 
-      {rows === null ? (
-        <div style={{ fontSize: 12.5, color: "var(--fg-3)", padding: 24, textAlign: "center" }}>Carregando catálogo…</div>
-      ) : rows.length === 0 ? (
-        <div style={{ padding: "40px 20px", textAlign: "center", border: "1px dashed var(--line)", borderRadius: 8 }}>
-          <div style={{ fontSize: 13, color: "var(--fg-2)", marginBottom: 6 }}>
-            {unit.name} ainda não recebe nenhum item da central.
-          </div>
-          <div style={{ fontSize: 12.5, color: "var(--fg-3)", marginBottom: 16, lineHeight: 1.6 }}>
-            Cadastre aqui o que essa unidade vai receber — cada item é criado no estoque dela
-            automaticamente e o mín/máx passa a ser gerido por você.
-          </div>
-          <button className="btn" data-variant="primary" data-size="sm" onClick={() => setAddOpen(true)}>
-            <I.Plus size={12} /> Adicionar itens
-          </button>
-        </div>
-      ) : (
-        <>
-          <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
-            {[{ id: "all", label: `Todos (${rows.length})` },
-              { id: "repor", label: `Abaixo do mínimo (${rows.filter((r) => r.reorder > 0 && r.qty < r.reorder).length})` },
-              { id: "ruptura", label: `Ruptura (${rows.filter((r) => r.qty <= 0).length})` }].map((f) => (
-              <button key={f.id} className="btn" data-size="sm"
-                data-variant={filter === f.id ? "primary" : undefined}
-                onClick={() => setFilter(f.id)}>{f.label}</button>
-            ))}
-          </div>
+function OpenRow({ x, d, onStart, onSeparate }) {
+  const t = x.transfer;
+  const df = t?.status === "received" ? diffLines(t) : [];
+  const [title, text, step] = !t ? ["Pedido não atendido", pdItems(x.request.items.length), 2]
+    : t.status === "draft" ? ["Separação parada", pdItems(t.items.length), 2]
+    : t.status === "sent" ? ["Ainda não conferida", `Saiu há ${pdElapsed(t.sentAt)}, ${pdItems(t.items.length)}`, 4]
+    : [`Recebido com ${df.length === 1 ? "1 diferença" : `${df.length} diferenças`}`, df.map((i) => `${i.name}: ${reasonLabel(i.divergenceReason).toLowerCase()} (${pdNum(Math.abs(i.receivedQty - i.qty))})`).join(". "), 4];
+  return (
+    <article className="pd-open">
+      <div><h3 className="t2">{x.name}</h3><p>{x.when === NO_DATE ? "Sem data" : pdDateShort(x.when)}</p></div>
+      <div><p className="t2">{title}</p><p>{text}</p></div>
+      <PdFio step={step} problem={df.length > 0} />
+      {!t ? <PdBtn size="g" onClick={onStart}>Separar</PdBtn> : t.status === "draft" ? <PdBtn size="g" onClick={onSeparate}>Continuar</PdBtn>
+        : <PdBtn size="g" icon="Print" onClick={() => pdPrintManifest(t, d.lotById)}>Romaneio</PdBtn>}
+    </article>
+  );
+}
 
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead>
-              <tr>
-                <th style={_distTh}>Item</th>
-                <th style={{ ..._distTh, width: 210 }}>Nível na unidade</th>
-                <th style={{ ..._distTh, textAlign: "right" }}>Cobertura</th>
-                <th style={{ ..._distTh, textAlign: "right" }}>Consumo 30d</th>
-                <th style={{ ..._distTh, textAlign: "right" }}>Na central</th>
-                <th style={{ ..._distTh, width: 96 }}></th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((r) => {
-                const daily = r.usage30d > 0 ? r.usage30d / 30 : 0;
-                const cover = daily > 0 ? r.qty / daily : null;
-                const tone = _DIST_TONE[_distItemTone(r.qty, r.reorder)];
-                return (
-                  <tr key={r.unitItemId}>
-                    <td style={_distTd}>
-                      <div style={{ color: "var(--fg-0)", display: "flex", alignItems: "center", gap: 6 }}>
-                        {r.name}
-                        {!r.isActive && <span className="badge" data-tone="crit">inativo na unidade</span>}
-                      </div>
-                      <div style={{ fontSize: 10.5, color: "var(--fg-3)", fontFamily: "var(--mono)" }}>
-                        {r.category || "sem categoria"} · {r.autoMinMode === "off" ? "manual" : `auto ${r.autoMinMode === "weekly" ? "semanal" : "mensal"}`}
-                        {r.inTransit > 0 ? ` · ${_distFmtNum(r.inTransit, 2)} ${r.unit} a caminho` : ""}
-                      </div>
-                    </td>
-                    <td style={_distTd}>
-                      <SupplyLevelBar qty={r.qty} reorder={r.reorder} max={r.max} inTransit={r.inTransit} unit={r.unit} />
-                    </td>
-                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)", color: cover != null && cover < 3 ? "var(--crit)" : "var(--fg-1)" }}>
-                      {cover != null ? `${_distFmtNum(cover, 0)} d` : "—"}
-                    </td>
-                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-2)" }}>
-                      {_distFmtNum(r.usage30d, 2)} {r.unit}
-                    </td>
-                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)", color: r.centralQty <= 0 ? "var(--crit)" : "var(--fg-2)" }}>
-                      {_distFmtNum(r.centralQty, 2)} {r.unit}
-                    </td>
-                    <td style={{ ..._distTd, textAlign: "right", whiteSpace: "nowrap" }}>
-                      <button className="btn" data-size="sm" data-variant="ghost" title="Ajustar mín/máx" disabled={busy}
-                        onClick={() => setEditRow(r)}><I.Edit size={12} /></button>
-                      {" "}
-                      <button className="btn" data-size="sm" data-variant="ghost" title="Tirar do catálogo" disabled={busy}
-                        onClick={() => setRemoveRow(r)}><I.Trash size={12} /></button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </>
-      )}
-
-      {addOpen && (
-        <DistAssortmentAddModal
-          centralId={centralId} unit={unit} centralItems={centralItems}
-          existingCentralIds={existingCentralIds}
-          onClose={() => setAddOpen(false)}
-          onSaved={async () => { setAddOpen(false); await load(); await onChanged(); }}
-        />
-      )}
-      {copyOpen && (
-        <DistCopyCatalogModal
-          centralId={centralId} unit={unit} units={units} existingCentralIds={existingCentralIds}
-          onClose={() => setCopyOpen(false)}
-          onSaved={async () => { setCopyOpen(false); await load(); await onChanged(); }}
-        />
-      )}
-      {editRow && (
-        <DistAssortmentEditModal
-          centralId={centralId} unit={unit} row={editRow}
-          onClose={() => setEditRow(null)}
-          onSaved={async () => { setEditRow(null); await load(); await onChanged(); }}
-        />
-      )}
-      <ConfirmDialog
-        open={!!removeRow}
-        title="Tirar do catálogo"
-        message={removeRow ? `${removeRow.name} deixa de ser gerido pela central. O item continua no estoque de ${unit.name} com o saldo atual, e a unidade volta a controlar o mín/máx dele.` : ""}
-        confirmLabel="Tirar do catálogo"
-        busy={busy}
-        onConfirm={doRemove}
-        onCancel={() => setRemoveRow(null)}
-      />
+function ItemBoard({ d, m, board, units }) {
+  if (board.length === 0) return <PdEmpty title="Nenhum pedido aberto neste dia">Quando as unidades pedirem, a soma aparece aqui item por item.</PdEmpty>;
+  const action = (r) => (r.missing <= 0 ? <PdStatus>Tem tudo</PdStatus>
+    : r.itemKind === "transformed" ? <PdBtn onClick={() => goHash("producao")}>Ver na Produção</PdBtn>
+    : <PdBtn onClick={() => goHash("compras")}>Ir para Compras</PdBtn>);
+  if (m) {
+    return <div className="pd-box pd-div">{board.map((r) => (
+      <div key={r.key} className="pd-pad" style={{ display: "grid", gap: 6 }}><p className="t3">{r.name}</p><p>Pediram {pdQty(r.total, r.unit)}, tem {pdQty(r.have, r.unit)}</p>
+        {r.missing > 0 && <PdStatus tone="crit">Faltam {pdQty(r.missing, r.unit)}</PdStatus>}{r.missing > 0 && action(r)}</div>
+    ))}</div>;
+  }
+  return (
+    <div className="pd-box pd-scroll">
+      <table className="pd-tb" style={{ minWidth: 700 }}>
+        <thead><tr><th>Item</th>{units.map((u) => <th key={u.tenantId} className="r">{u.name}</th>)}<th className="r">Total</th><th className="r">Tem na central</th><th className="r">Falta</th><th /></tr></thead>
+        <tbody>{board.map((r) => (
+          <tr key={r.key}><th style={{ fontSize: 15, height: 56 }}>{r.name}</th>
+            {units.map((u) => <td key={u.tenantId} className="r">{r.byUnit[u.tenantId] ? pdQty(r.byUnit[u.tenantId], r.unit) : ""}</td>)}
+            <td className="r b">{pdQty(r.total, r.unit)}</td><td className="r">{pdQty(r.have, r.unit)}</td>
+            <td className="r">{r.missing > 0 ? <PdChip tone="crit">{pdQty(r.missing, r.unit)}</PdChip> : ""}</td><td className="r">{action(r)}</td></tr>
+        ))}</tbody>
+      </table>
     </div>
   );
 }
 
-// Reposição: mesma lógica da lista de compras, mas de dentro pra fora da rede.
-function DistReplenishView({ centralId, rows, onGenerated }) {
-  const [excluded, setExcluded] = useState({});   // { unitItemId: true }
-  const [overrides, setOverrides] = useState({}); // { unitItemId: qtyText }
-  const [capToStock, setCapToStock] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+// ---------- Separar a carga ----------
+function DistSeparar({ d, m, transfer, onBack }) {
+  const [qty, setQty] = useState({}); // id → quantidade ajustada
+  const [asking, setAsking] = useState(null); // 'send' | 'drop'
+  const Confirm = window.ConfirmDialog;
+  const pend = transfer.items.filter((i) => !i.pickedAt);
+  const done = transfer.items.filter((i) => i.pickedAt);
+  const qOf = (i) => qty[i.id] ?? i.qty;
+  const lotOf = (i) => pickLot(d.lots, i.fromItemId);
 
-  const lines = (rows || []).map((r) => {
-    const raw = overrides[r.unitItemId] != null ? _distParseNum(overrides[r.unitItemId]) : r.suggested;
-    const qty = capToStock ? Math.min(raw, Math.max(r.centralQty, 0)) : raw;
-    return { ...r, qty, cost: qty * r.centralCost, short: qty > r.centralQty };
-  }).filter((l) => l.qty > 0);
-
-  const active = lines.filter((l) => !excluded[l.unitItemId]);
-  const total = active.reduce((s, l) => s + l.cost, 0);
-  const shortLines = active.filter((l) => l.short);
-
-  // Necessidade agregada: o que a central precisa ter em casa p/ atender a rede
-  const aggregated = useMemo(() => {
-    const by = {};
-    active.forEach((l) => {
-      if (!by[l.centralItemId]) {
-        by[l.centralItemId] = { id: l.centralItemId, name: l.name, unit: l.unit, need: 0, have: l.centralQty, cost: l.centralCost, units: 0 };
-      }
-      by[l.centralItemId].need += l.qty;
-      by[l.centralItemId].units += 1;
-    });
-    return Object.values(by)
-      .map((a) => ({ ...a, missing: Math.max(0, a.need - a.have) }))
-      .sort((a, b) => b.missing - a.missing || b.need - a.need);
-  }, [active.map((l) => `${l.unitItemId}:${l.qty}`).join("|")]);
-
-  const missingTotal = aggregated.reduce((s, a) => s + a.missing * a.cost, 0);
-  const missingCount = aggregated.filter((a) => a.missing > 0).length;
-
-  const byUnit = useMemo(() => {
-    const g = {};
-    active.forEach((l) => {
-      if (!g[l.tenantId]) g[l.tenantId] = { tenantId: l.tenantId, name: l.tenantName, items: [] };
-      g[l.tenantId].items.push(l);
-    });
-    return Object.values(g).sort((a, b) => a.name.localeCompare(b.name));
-  }, [active.map((l) => `${l.unitItemId}:${l.qty}`).join("|")]);
-
-  const generate = async () => {
-    if (busy || byUnit.length === 0) return;
-    setBusy(true);
-    let created = 0;
-    try {
-      for (const g of byUnit) {
-        const { error } = await dbSupplyCreateTransfer({
-          centralId,
-          fromTenantId: centralId,
-          toTenantId: g.tenantId,
-          notes: "Reposição automática · cadeia de suprimentos",
-          items: g.items.map((l) => ({ fromItemId: l.centralItemId, name: l.name, qty: l.qty, unit: l.unit })),
-        });
-        if (error) throw error;
-        created += 1;
-      }
-      window.showToast?.(`${created} rascunho(s) de transferência criado(s) — revise e envie na aba Transferências`, { tone: "ok", ttl: 6000 });
-      setConfirmOpen(false);
-      setExcluded({}); setOverrides({});
-      await onGenerated();
-    } catch (e) {
-      window.showToast?.(`Erro ao gerar (${created} criada(s)): ${e.message || e}`, { tone: "crit", ttl: 7000 });
-      setConfirmOpen(false);
-    }
-    setBusy(false);
+  const pick = async (i, picked) => {
+    const q = qOf(i);
+    const lot = lotOf(i);
+    // O lote só é fixado quando cobre tudo; senão o banco tira do que vence antes.
+    const { error } = await dbSupplyPickItem(i.id, { qty: q, lotId: lot && lot.qtyLeft >= q ? lot.id : null, picked });
+    if (!pdFail(error, "O item não foi marcado")) await d.reload();
   };
-
-  if (!rows || rows.length === 0) {
-    return (
-      <div style={{ padding: "48px 20px", textAlign: "center" }}>
-        <div className="h-eyebrow" style={{ marginBottom: 8 }}>Nada para repor</div>
-        <div style={{ fontSize: 13, color: "var(--fg-2)" }}>
-          Todas as unidades estão acima do mínimo (ou já têm reposição em trânsito). ✨
-        </div>
-      </div>
-    );
-  }
+  const send = async () => {
+    for (const i of pend) {
+      const { error } = await dbSupplyPickItem(i.id, { qty: 0, lotId: null, picked: true });
+      if (pdFail(error, "A carga não saiu")) return;
+    }
+    const { error } = await dbSupplySendTransfer(transfer.id, d.uid);
+    setAsking(null);
+    if (pdFail(error, "A carga não saiu")) { await d.reload(); return; }
+    pdToast(`Carga de ${transfer.toName} a caminho. O estoque da central já baixou.`);
+    const sent = { ...transfer, sentAt: new Date().toISOString(), items: transfer.items.map((i) => ({ ...i, qty: i.pickedAt ? i.qty : 0 })) };
+    onBack();
+    d.reload();
+    await pdPrintManifest(sent, d.lotById);
+  };
+  const drop = async () => {
+    const { error } = await dbSupplyDeleteTransfer(transfer.id);
+    setAsking(null);
+    if (pdFail(error, "A separação não foi desfeita")) return;
+    onBack();
+    await d.reload();
+  };
+  const add = async (id) => {
+    const it = d.byId.get(id);
+    const { error } = await dbSupplyAddTransferItems(transfer.id, [{ fromItemId: id, name: it.name, qty: 1, unit: it.unit }], transfer.items.length);
+    if (!pdFail(error, "O item não entrou na carga")) await d.reload();
+  };
+  const nothing = done.every((i) => i.qty <= 0);
 
   return (
-    <div>
-      <div style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "flex-end", paddingBottom: 14, borderBottom: "1px solid var(--line)", marginBottom: 18 }}>
-        <SummaryStat label="Unidades a atender" value={String(byUnit.length)} />
-        <SummaryStat label="Itens a enviar" value={String(active.length)} />
-        <SummaryStat label="Sem saldo na central" value={String(shortLines.length)} tone={shortLines.length > 0 ? "crit" : "ok"} />
-        <SummaryStat label="Valor da reposição" value={_distFmtBRL(total)} />
-        <span style={{ flex: 1 }} />
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--fg-2)", cursor: "pointer" }}>
-          <input type="checkbox" checked={capToStock} onChange={(e) => setCapToStock(e.target.checked)} />
-          Limitar ao saldo da central
-        </label>
-        <button className="btn" data-variant="primary" data-size="sm" disabled={busy || active.length === 0}
-          onClick={() => setConfirmOpen(true)}>
-          {busy ? "Carregando…" : `Gerar ${byUnit.length} rascunho(s)`}
-        </button>
+    <>
+      <div className="pd-row pd-wrap" style={{ marginBottom: 14 }}>
+        <PdBtn onClick={onBack}>Voltar para Entregas</PdBtn>
+        <h2 className="t1 grow">Carga de {transfer.toName}</h2>
+        <PdBtn variant="ghost" onClick={() => setAsking("drop")}>Desfazer separação</PdBtn>
       </div>
-
-      {missingCount > 0 && (
-        <div style={{
-          marginBottom: 18, padding: "12px 14px", borderRadius: 6,
-          background: "var(--crit-soft)", border: "1px solid var(--crit-line)",
-        }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-            <I.AlertTriangle size={13} style={{ color: "var(--crit)" }} />
-            <span style={{ fontSize: 12.5, color: "var(--fg-0)", fontWeight: 600 }}>
-              Necessidade da rede · falta {missingCount} item(ns) no estoque da central
-            </span>
-            <span style={{ marginLeft: "auto", fontFamily: "var(--mono)", fontSize: 12, color: "var(--crit)" }}>
-              {_distFmtBRL(missingTotal)} a comprar
-            </span>
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {aggregated.filter((a) => a.missing > 0).map((a) => (
-              <span key={a.id} style={{
-                fontSize: 11, fontFamily: "var(--mono)", color: "var(--fg-1)",
-                background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 999, padding: "3px 9px",
-              }}>
-                {a.name} · falta <b style={{ color: "var(--crit)" }}>{_distFmtNum(a.missing, 2)} {a.unit}</b>
-                {" "}<span style={{ color: "var(--fg-3)" }}>({a.units} un.)</span>
-              </span>
-            ))}
-          </div>
+      {transfer.notes && <p className="k" style={{ marginBottom: 12, fontSize: 15 }}>Recado: “{transfer.notes}”</p>}
+      {pend.length > 0 && (
+        <div className="pd-box pd-div">
+          {pend.map((i) => {
+            const q = qOf(i), lot = lotOf(i), st = lot && lotStatus(lot.expiresAt), it = d.byId.get(i.fromItemId);
+            const have = Math.max(it?.qty || 0, 0);
+            const lack = i.orderedQty != null ? round3(i.orderedQty - q) : 0;
+            return (
+              <article key={i.id} className="pd-pick">
+                <h3 className="t2" style={{ fontSize: 19 }}>{i.name}</h3>
+                <div><p>{i.orderedQty != null ? "Pediram" : "Mandar"}</p><p className="t1">{pdQty(i.orderedQty ?? i.qty, i.unit)}</p></div>
+                <div>{lot ? <><p>Use primeiro</p><p className="k" style={{ fontSize: 16 }}><b className="b">{lot.code}</b></p>
+                  {st.level === "ok" || st.level === "none" ? <p>{st.label}</p> : <PdStatus tone={st.level === "soon" ? "warn" : "crit"}>{st.label}</PdStatus>}</> : <p>Tem {pdQty(have, i.unit)} na central</p>}</div>
+                <div><PdStepper value={q} onChange={(v) => setQty({ ...qty, [i.id]: v })} label={`Quantidade de ${i.name}`} />
+                  {q > have ? <div style={{ marginTop: 5 }}><PdStatus tone="crit">Só tem {pdQty(have, i.unit)}</PdStatus></div> : lack > 0 && <div style={{ marginTop: 5 }}><PdStatus tone="warn">Faltam {pdQty(lack, i.unit)}</PdStatus></div>}</div>
+                <PdBtn size="g" icon="Check" disabled={q > have} onClick={() => pick(i, true)}>{q > 0 ? "Separei" : "Não tem"}</PdBtn>
+              </article>
+            );
+          })}
         </div>
       )}
+      {done.length > 0 && <>
+        <h2 className="t1" style={{ margin: "20px 0 10px" }}>Já separado</h2>
+        <div className="pd-box pd-div">{done.map((i) => (
+          <div key={i.id} className="pd-row" style={{ padding: "6px 16px" }}><span className="grow"><PdStatus tone={i.qty > 0 ? "ok" : "warn"}>{i.name}</PdStatus></span><b className="b">{i.qty > 0 ? pdQty(i.qty, i.unit) : "Não vai"}</b><PdBtn variant="ghost" onClick={() => pick(i, false)}>Corrigir</PdBtn></div>
+        ))}</div>
+      </>}
+      <div style={{ maxWidth: 420, marginTop: 16 }}><Picker m={m} items={d.items} disabledIds={transfer.items.map((i) => i.fromItemId)} placeholder="Colocar outro item na carga" onChange={add} /></div>
+      <footer className="pd-box pd-pad pd-row pd-wrap" style={{ marginTop: 20, position: "sticky", bottom: 12, boxShadow: "var(--shadow-float)" }}>
+        <div className="grow" style={{ minWidth: 200 }}><p className="t2" style={{ marginBottom: 6 }}>{done.length} de {pdItems(transfer.items.length)}</p><PdMeter pct={(done.length / (transfer.items.length || 1)) * 100} tone="acc" /></div>
+        <PdBtn size="g" variant="primary" icon="Truck" full={m} disabled={nothing} onClick={() => (pend.length ? setAsking("send") : send())}>{nothing ? "Separe o primeiro item" : "Despachar e imprimir romaneio"}</PdBtn>
+      </footer>
+      <Confirm open={asking === "send"} tone="neutral" title="Despachar com itens faltando?" confirmLabel="Despachar assim" cancelLabel="Continuar separando"
+        message={`${pend.map((i) => i.name).slice(0, 4).join(", ")}${pend.length > 4 ? ` e mais ${pend.length - 4}` : ""} ${pend.length === 1 ? "vai como falta" : "vão como falta"} no romaneio.`} onConfirm={send} onCancel={() => setAsking(null)} />
+      <Confirm open={asking === "drop"} title="Desfazer esta separação?" confirmLabel="Desfazer" cancelLabel="Voltar" message={transfer.requestId ? "O pedido da unidade continua aberto e volta para a fila." : "A carga some da lista. Nada saiu do estoque ainda."} onConfirm={drop} onCancel={() => setAsking(null)} />
+    </>
+  );
+}
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-        {byUnit.map((g) => {
-          const gTotal = g.items.reduce((s, l) => s + l.cost, 0);
-          const gShort = g.items.some((l) => l.short);
+// ---------- Envio avulso: da central, entre unidades ou de volta para a central ----------
+function SendSheet({ d, m, centralId, dests, onClose }) {
+  const [to, setTo] = useState(dests.length === 1 ? dests[0].id : "");
+  const [rows, setRows] = useState([]); // { id, qty }
+  const [note, setNote] = useState("");
+  const bad = rows.some((r) => !(r.qty > 0) || r.qty > (d.byId.get(r.id)?.qty || 0));
+  const go = async () => {
+    const { data, error } = await dbSupplyCreateTransfer({ centralId, fromTenantId: d.tid, toTenantId: to, notes: note.trim(), deliveryDate: isoDay(),
+      items: rows.map((r) => ({ fromItemId: r.id, name: d.byId.get(r.id).name, qty: r.qty, unit: d.byId.get(r.id).unit })) });
+    const sent = error ? { error } : await dbSupplySendTransfer(data.id, d.uid);
+    if (sent.error) { if (data?.id) await dbSupplyDeleteTransfer(data.id); pdFail(sent.error, "O envio não saiu"); return; }
+    pdToast("Envio a caminho. Quem recebe confere na chegada.");
+    const name = dests.find((x) => x.id === to)?.name;
+    onClose();
+    d.reload();
+    await pdPrintManifest({ code: data.code, fromName: d.unitName, toName: name, notes: note.trim(), items: rows.map((r) => ({ name: d.byId.get(r.id).name, qty: r.qty, unit: d.byId.get(r.id).unit })) });
+  };
+  return (
+    <PdSheet m={m} width={640} title="Enviar itens" subtitle="Sai do seu estoque agora e entra no destino depois da conferência." onClose={onClose}
+      footer={<><PdBtn size="g" onClick={onClose}>Voltar</PdBtn><PdBtn size="g" variant="primary" disabled={!to || !rows.length || bad} onClick={go}>Enviar e imprimir romaneio</PdBtn></>}>
+      <label className="pd-lab">Para<select className="pd-fld" value={to} onChange={(e) => setTo(e.target.value)}><option value="">Escolha</option>{dests.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+      <div className="pd-div" style={{ margin: "14px 0" }}>
+        {rows.map((r) => { const it = d.byId.get(r.id); return (
+          <div key={r.id} className="pd-row" style={{ padding: "8px 0" }}><span className="grow"><b className="b">{it.name}</b><br />{r.qty > it.qty ? <PdStatus tone="crit">Só tem {pdQty(it.qty, it.unit)}</PdStatus> : <span className="sm">Tem {pdQty(it.qty, it.unit)}</span>}</span>
+            <PdStepper compact value={r.qty} onChange={(v) => setRows(rows.map((x) => (x.id === r.id ? { ...x, qty: v } : x)))} label={it.name} />
+            <PdBtn size="i" title={`Tirar ${it.name}`} onClick={() => setRows(rows.filter((x) => x.id !== r.id))}><I.X size={16} /></PdBtn></div>); })}
+      </div>
+      <Picker m={m} items={d.items.filter((i) => i.qty > 0)} disabledIds={rows.map((r) => r.id)} placeholder="Colocar item" onChange={(id) => setRows([...rows, { id, qty: 1 }])} />
+      <label className="pd-lab" style={{ marginTop: 14 }}>Recado<input className="pd-fld" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Opcional" /></label>
+    </PdSheet>
+  );
+}
+
+// =====================================================================
+// CENTRAL · Unidades
+// =====================================================================
+const cutoffText = (c) => {
+  if (!c?.loadDays?.length) return "Sem dias de entrega";
+  const n = c.cutoffDays;
+  return `Pedido até ${n === 0 ? "o próprio dia" : n === 1 ? "a véspera" : `${n} dias antes`}${c.cutoffTime ? `, ${c.cutoffTime}` : ""}`;
+};
+export function DistUnidades({ d, m }) {
+  const [sel, setSel] = useState(null);
+  const [sheet, setSheet] = useState(null); // 'invite' | 'days' | 'add' | 'remove'
+  const active = d.members.filter((x) => x.status === "active");
+  const invited = d.members.filter((x) => x.status === "invited");
+  const unit = active.find((u) => u.tenantId === sel) || null;
+  const Confirm = window.ConfirmDialog;
+  const remove = async () => {
+    const { error } = await dbSupplyRemoveMember(d.tid, unit.tenantId);
+    setSheet(null);
+    if (pdFail(error, "A unidade não saiu da rede")) return;
+    pdToast(`${unit.name} saiu da rede.`);
+    setSel(null);
+    await d.reload();
+  };
+  return (
+    <>
+      <div className="pd-row" style={{ marginBottom: 14 }}><h2 className="t1 grow">Unidades atendidas</h2><PdBtn icon="Plus" onClick={() => setSheet("invite")}>Incluir unidade</PdBtn></div>
+      {active.length + invited.length === 0 && <PdEmpty title="Nenhuma unidade na rede">Cada unidade tem um código de 8 dígitos, que aparece na tela de Distribuição dela. Com ele você manda o convite.</PdEmpty>}
+      <div className="pd-cards">
+        {active.map((u) => {
+          const s = d.units.find((x) => x.tenantId === u.tenantId) || { ok: 0, below: 0, out: 0, items: 0 };
+          const cfg = d.delivery[u.tenantId];
+          const words = [s.ok && `${s.ok} em dia`, s.below && `${s.below} abaixo do mínimo`, s.out && `${s.out} ${s.out === 1 ? "zerado" : "zerados"}`].filter(Boolean).join(", ");
           return (
-            <div key={g.tenantId} className="card">
-              <div className="card-header">
-                <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                  <I.Truck size={15} style={{ color: gShort ? "var(--crit)" : "var(--fg-2)", flexShrink: 0 }} />
-                  <div>
-                    <h3 className="card-title" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                      {g.name}
-                      {gShort && <span className="badge" data-tone="crit">saldo insuficiente</span>}
-                    </h3>
-                    <div className="card-sub" style={{ display: "block", marginTop: 3 }}>
-                      {g.items.length} {g.items.length === 1 ? "item" : "itens"} abaixo do mínimo
-                    </div>
-                  </div>
-                </div>
-                <span className="mono" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 500 }}>{_distFmtBRL(gTotal)}</span>
+            <article key={u.tenantId} className="pd-box pd-pad" style={sel === u.tenantId ? { borderColor: "var(--accent-bright)", boxShadow: "inset 0 0 0 1px var(--accent-bright)" } : undefined}>
+              <div className="pd-row" style={{ minHeight: 44 }}><h3 className="t2 grow">{u.name}</h3><PdBtn pressed={sel === u.tenantId} onClick={() => setSel(sel === u.tenantId ? null : u.tenantId)}>{sel === u.tenantId ? "Fechar" : "Ver catálogo"}</PdBtn></div>
+              <div style={{ margin: "12px 0 16px" }}>
+                <div className="pd-health" aria-hidden="true"><i style={{ flex: s.ok, background: "var(--ok)" }} /><i style={{ flex: s.below, background: "var(--warn)" }} /><i style={{ flex: s.out, background: "var(--crit)" }} /></div>
+                <p className="k" style={{ fontSize: 15, marginTop: 8 }}>{words || "Catálogo vazio"}</p>
               </div>
-              <table className="table" data-density="compact">
-                <thead>
-                  <tr>
-                    <th style={{ width: 32 }}></th>
-                    <th>Item</th>
-                    <th className="num">Na unidade</th>
-                    <th className="num">Mín / Máx</th>
-                    <th className="num">A caminho</th>
-                    <th className="num">Enviar</th>
-                    <th className="num">Na central</th>
-                    <th className="num">Custo</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {g.items.map((l) => {
-                    const off = !!excluded[l.unitItemId];
-                    return (
-                      <tr key={l.unitItemId} style={{ opacity: off ? 0.4 : 1 }}>
-                        <td>
-                          <CheckBox checked={!off}
-                            onChange={() => setExcluded((cur) => ({ ...cur, [l.unitItemId]: !cur[l.unitItemId] }))} />
-                        </td>
-                        <td className="row-strong">
-                          <div>{l.name}</div>
-                          <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--fg-3)", marginTop: 2 }}>
-                            {l.coverageDays != null ? `cobertura ${_distFmtNum(l.coverageDays, 0)} d` : "sem consumo registrado"}
-                          </div>
-                        </td>
-                        <td className="num" style={{ color: l.qty <= 0 ? "var(--crit)" : "var(--fg-1)" }}>
-                          {_distFmtNum(l.qty, 2)} {l.unit}
-                        </td>
-                        <td className="num" style={{ color: "var(--fg-2)" }}>
-                          {_distFmtNum(l.reorder, 2)} / {l.max != null ? _distFmtNum(l.max, 2) : "—"}
-                        </td>
-                        <td className="num" style={{ color: l.inTransit > 0 ? "var(--info)" : "var(--fg-3)" }}>
-                          {l.inTransit > 0 ? `${_distFmtNum(l.inTransit, 2)} ${l.unit}` : "—"}
-                        </td>
-                        <td className="num">
-                          <input className="input mono" inputMode="decimal" disabled={off}
-                            style={{ width: 90, textAlign: "right", padding: "3px 6px" }}
-                            value={overrides[l.unitItemId] != null ? overrides[l.unitItemId] : String(l.qty).replace(".", ",")}
-                            onChange={(e) => setOverrides((cur) => ({ ...cur, [l.unitItemId]: e.target.value }))} />
-                        </td>
-                        <td className="num" style={{ color: l.short ? "var(--crit)" : "var(--fg-2)" }}>
-                          {_distFmtNum(l.centralQty, 2)} {l.unit}
-                        </td>
-                        <td className="num">{_distFmtBRL(l.cost)}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+              <div className="pd-days" role="img" aria-label={`Entregas: ${LOAD_WEEK.filter((w) => cfg?.loadDays?.includes(w.d)).map((w) => w.long).join(", ") || "nenhum dia"}`}>
+                {LOAD_WEEK.map((w) => <span key={w.d} data-on={cfg?.loadDays?.includes(w.d) ? "1" : undefined}>{w.short}</span>)}
+              </div>
+              <p style={{ marginTop: 10 }}>{cutoffText(cfg)}</p>
+            </article>
           );
         })}
+        {invited.map((u) => <article key={u.tenantId} className="pd-box pd-pad"><h3 className="t2">{u.name}</h3><p style={{ marginTop: 6 }}>Convite enviado. Falta a unidade aceitar na tela de Distribuição dela.</p></article>)}
       </div>
-
-      <ConfirmDialog
-        open={confirmOpen}
-        tone="neutral"
-        title="Gerar reposição"
-        message={`Cria ${byUnit.length} transferência(s) em rascunho com ${active.length} item(ns), no total de ${_distFmtBRL(total)}.`
-          + (shortLines.length > 0 ? ` Atenção: ${shortLines.length} linha(s) passam do saldo da central e vão travar no envio.` : "")
-          + " Nada sai do estoque até você enviar."}
-        confirmLabel="Gerar rascunhos"
-        busy={busy}
-        onConfirm={generate}
-        onCancel={() => setConfirmOpen(false)}
-      />
-    </div>
+      {unit && <Catalog key={unit.tenantId} d={d} m={m} unit={unit} openSheet={setSheet} adding={sheet === "add"} closeSheet={() => setSheet(null)} />}
+      {sheet === "invite" && <InviteSheet d={d} m={m} onClose={() => setSheet(null)} />}
+      {sheet === "days" && unit && <DaysSheet d={d} m={m} unit={unit} onClose={() => setSheet(null)} />}
+      <Confirm open={sheet === "remove" && !!unit} title={`Tirar ${unit?.name} da rede?`} confirmLabel="Tirar da rede" message="Ela para de pedir e de receber desta central. O histórico e as contas continuam guardados." onConfirm={remove} onCancel={() => setSheet(null)} />
+    </>
   );
 }
 
-// Carregamento: a central escolhe os dias da semana em que carrega para cada
-// unidade e o sistema calcula quanto enviar de cada item do catálogo —
-// cobertura até o próximo carregamento + mínimo (lib-supply-load.js).
-const _distDayLabel = (d) =>
-  `${LOAD_WEEK.find((w) => w.d === d.getDay())?.short || ""} ${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
-
-function DistLoadDaySwitch({ on, disabled, onChange }) {
+function InviteSheet({ d, m, onClose }) {
+  const [code, setCode] = useState("");
+  const go = async () => {
+    const { data, error } = await dbSupplyLookupByCode(d.tid, code);
+    if (pdFail(error, "O código não foi conferido")) return;
+    if (!data) { pdToast("Nenhuma unidade tem esse código.", "crit"); return; }
+    const res = await dbSupplyInvite(d.tid, code);
+    if (pdFail(res.error, "O convite não foi enviado")) return;
+    pdToast(`Convite enviado para ${data.tenant_name}.`);
+    onClose();
+    await d.reload();
+  };
   return (
-    <span style={{ position: "relative", display: "inline-block", width: 38, height: 22, flexShrink: 0 }}>
-      <input type="checkbox" checked={on} disabled={disabled}
-        onChange={(e) => !disabled && onChange(e.target.checked)}
-        style={{ position: "absolute", inset: 0, opacity: 0, margin: 0, cursor: disabled ? "not-allowed" : "pointer" }} />
-      <span style={{
-        position: "absolute", inset: 0, borderRadius: 999,
-        background: on ? "var(--ok)" : "var(--bg-3)",
-        border: `1px solid ${on ? "var(--ok-line)" : "var(--line)"}`,
-        transition: "background 140ms", opacity: disabled ? 0.6 : 1,
-      }} />
-      <span style={{
-        position: "absolute", top: 3, left: on ? 18 : 3, width: 14, height: 14, borderRadius: 50,
-        background: "var(--fg-0)", boxShadow: "0 1px 2px rgba(0,0,0,0.4)", transition: "left 140ms",
-      }} />
-    </span>
+    <PdSheet m={m} width={480} title="Incluir unidade" onClose={onClose} footer={<><PdBtn size="g" onClick={onClose}>Voltar</PdBtn><PdBtn size="g" variant="primary" disabled={code.replace(/\D/g, "").length < 8} onClick={go}>Enviar convite</PdBtn></>}>
+      <label className="pd-lab">Código da unidade<input className="pd-fld" style={{ fontSize: 20, height: 52, letterSpacing: "0.08em" }} inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} placeholder="0000 0000" /></label>
+      <p style={{ marginTop: 10 }}>O código aparece na unidade em Distribuição e em Configurações.</p>
+    </PdSheet>
   );
 }
 
-// Monta as linhas do carregamento de uma unidade numa data.
-function distBuildLoadLines(rows, days, loadDate) {
-  if (!loadDate) return [];
-  const cycleDays = cycleDaysAfter(days, loadDate);
-  const until = daysUntil(loadDate);
-  return (rows || []).filter((r) => r.isActive).map((r) => ({
-    ...r, ...loadQty(r, { daysUntilLoad: until, cycleDays }),
-  }));
+function DaysSheet({ d, m, unit, onClose }) {
+  const cfg = d.delivery[unit.tenantId] || {};
+  const [days, setDays] = useState(cfg.loadDays || []);
+  const [cut, setCut] = useState(cfg.loadDays?.length ? cfg.cutoffDays : 1);
+  const [time, setTime] = useState(cfg.cutoffTime || "18:00");
+  const go = async () => {
+    const { error } = await dbSupplySetDelivery(d.tid, unit.tenantId, { loadDays: days, cutoffDays: cut, cutoffTime: time });
+    if (pdFail(error, "Os dias não foram salvos")) return;
+    pdToast("Dias de entrega salvos.");
+    onClose();
+    await d.reload();
+  };
+  return (
+    <PdSheet m={m} width={520} title="Dias e hora limite" subtitle={unit.name} onClose={onClose} footer={<><PdBtn size="g" onClick={onClose}>Voltar</PdBtn><PdBtn size="g" variant="primary" onClick={go}>Salvar</PdBtn></>}>
+      <p className="b" style={{ marginBottom: 8 }}>Dias de entrega</p>
+      <div className="pd-days">{LOAD_WEEK.map((w) => <button key={w.d} type="button" data-on={days.includes(w.d) ? "1" : undefined} aria-pressed={days.includes(w.d)} onClick={() => setDays(days.includes(w.d) ? days.filter((x) => x !== w.d) : [...days, w.d])}>{w.short}</button>)}</div>
+      <p className="b" style={{ margin: "20px 0 8px" }}>O pedido fecha</p>
+      <PdSeg label="O pedido fecha" value={cut} onChange={setCut} options={[{ id: 0, label: "No dia" }, { id: 1, label: "Na véspera" }, { id: 2, label: "2 dias antes" }]} />
+      <label className="pd-lab" style={{ marginTop: 16, width: 160 }}>Até que horas<input type="time" className="pd-fld" value={time} onChange={(e) => setTime(e.target.value)} /></label>
+    </PdSheet>
+  );
 }
 
-function DistLoadView({ centralId, units, onGenerated }) {
-  const [unitId, setUnitId] = useState(units[0]?.tenantId || "");
-  const [daysByUnit, setDaysByUnit] = useState(null); // null = carregando
-  const [savingDays, setSavingDays] = useState(false); // guard de duplo-clique
+const AUTO = [["off", "Manual"], ["weekly", "Semanal"], ["monthly", "Mensal"]];
+function Catalog({ d, m, unit, openSheet, adding, closeSheet }) {
   const [rows, setRows] = useState(null);
-  const [dateIdx, setDateIdx] = useState(0);
-  const [overrides, setOverrides] = useState({}); // { unitItemId: qtyText }
-  const [showAll, setShowAll] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [confirmOpen, setConfirmOpen] = useState(false);
-
-  useEffect(() => {
-    (async () => {
-      const { data, error } = await dbSupplyLoadDays(centralId);
-      if (error) window.showToast?.(`Erro ao carregar dias de carregamento: ${error.message || error}`, { tone: "crit", ttl: 6000 });
-      setDaysByUnit(data || {});
-    })();
-  }, [centralId]);
-
-  useEffect(() => {
-    if (!units.some((u) => u.tenantId === unitId) && units[0]) setUnitId(units[0].tenantId);
-  }, [units]);
-
-  useEffect(() => {
-    if (!unitId) return;
-    let cancelled = false;
-    setRows(null); setOverrides({}); setDateIdx(0);
-    (async () => {
-      const { data, error } = await dbSupplyUnitAssortment(centralId, unitId);
-      if (cancelled) return;
-      if (error) window.showToast?.(`Erro ao carregar o catálogo: ${error.message || error}`, { tone: "crit", ttl: 6000 });
-      setRows(data || []);
-    })();
-    return () => { cancelled = true; };
-  }, [unitId]);
-
-  if (units.length === 0) {
-    return (
-      <div style={{ padding: "48px 20px", textAlign: "center", fontSize: 13, color: "var(--fg-2)" }}>
-        Nenhuma unidade ativa na rede ainda.
-      </div>
-    );
-  }
-
-  const unit = units.find((u) => u.tenantId === unitId);
-  const days = (daysByUnit && daysByUnit[unitId]) || [];
-  const dates = upcomingLoadDates(days, new Date(), 7);
-  const loadDate = dates[Math.min(dateIdx, dates.length - 1)] || null;
-  const cycle = loadDate ? cycleDaysAfter(days, loadDate) : 0;
-  const nextAfter = loadDate ? new Date(loadDate.getFullYear(), loadDate.getMonth(), loadDate.getDate() + cycle) : null;
-
-  const lines = distBuildLoadLines(rows, days, loadDate).map((l) => {
-    const qty = overrides[l.unitItemId] != null ? _distParseNum(overrides[l.unitItemId]) : l.need;
-    return { ...l, send: qty, cost: qty * l.centralCost, short: qty > l.centralQty };
-  });
-  const toSend = lines.filter((l) => l.send > 0);
-  const shown = showAll ? lines : lines.filter((l) => l.send > 0 || l.need > 0);
-  const total = toSend.reduce((s, l) => s + l.cost, 0);
-  const shortCount = toSend.filter((l) => l.short).length;
-
-  const toggleDay = async (d, on) => {
-    if (savingDays) return;
-    const next = on ? [...days, d] : days.filter((x) => x !== d);
-    setSavingDays(true);
-    try {
-      const { data, error } = await dbSupplySetLoadDays(centralId, unitId, next);
-      if (error) throw error;
-      setDaysByUnit((m) => ({ ...(m || {}), [unitId]: data }));
-      setDateIdx(0);
-    } catch (e) {
-      window.showToast?.(`Erro ao salvar dias: ${e.message || e}`, { tone: "crit", ttl: 6000 });
-    }
-    setSavingDays(false);
+  const [edits, setEdits] = useState({}); // unitItemId → { min, max, auto }
+  const load = async () => {
+    const { data, error } = await dbSupplyUnitAssortment(d.tid, unit.tenantId);
+    pdFail(error, "O catálogo não carregou");
+    setRows((data || []).filter((r) => r.isActive).sort((a, b) => (a.qty > a.reorder) - (b.qty > b.reorder) || a.name.localeCompare(b.name)));
+    setEdits({});
   };
-
-  const generate = async () => {
-    if (busy || toSend.length === 0 || !loadDate) return;
-    setBusy(true);
-    try {
-      const { error } = await dbSupplyCreateTransfer({
-        centralId, fromTenantId: centralId, toTenantId: unitId,
-        notes: `Carregamento ${_distDayLabel(loadDate)} · cobre ${cycle} dia(s)`,
-        items: toSend.map((l) => ({ fromItemId: l.centralItemId, name: l.name, qty: l.send, unit: l.unit })),
-      });
-      if (error) throw error;
-      window.showToast?.("Rascunho de transferência criado — revise e envie na aba Transferências", { tone: "ok", ttl: 6000 });
-      setConfirmOpen(false);
-      setOverrides({});
-      await onGenerated();
-    } catch (e) {
-      window.showToast?.(`Erro ao gerar: ${e.message || e}`, { tone: "crit", ttl: 7000 });
-      setConfirmOpen(false);
+  useEffect(() => { load(); }, [unit.tenantId]);
+  const val = (r) => edits[r.unitItemId] || { min: pdNum(r.reorder), max: r.max ? pdNum(r.max) : "", auto: r.autoMinMode };
+  const edit = (r, patch) => setEdits({ ...edits, [r.unitItemId]: { ...val(r), ...patch } });
+  const wrong = Object.values(edits).some((e) => pdParse(e.max) > 0 && pdParse(e.max) < pdParse(e.min));
+  const save = async () => {
+    for (const r of rows.filter((x) => edits[x.unitItemId])) {
+      const e = edits[r.unitItemId];
+      const { error } = await dbSupplyAssortmentSet(d.tid, unit.tenantId, r.unitItemId, { min: pdParse(e.min), max: pdParse(e.max) || null, autoMode: e.auto });
+      if (pdFail(error, `${r.name} não foi salvo`)) return;
     }
-    setBusy(false);
+    pdToast("Catálogo salvo.");
+    await load();
+    await d.reload();
   };
-
+  const drop = async (r) => {
+    const { error } = await dbSupplyAssortmentRemove(d.tid, unit.tenantId, r.unitItemId);
+    if (pdFail(error, "O item não saiu do catálogo")) return;
+    pdToast(`${r.name} saiu do catálogo. Continua no estoque da unidade.`);
+    await load();
+    await d.reload();
+  };
+  const status = (r) => (r.qty <= 0 ? <PdStatus tone="crit">Zerado</PdStatus> : r.qty < r.reorder ? <PdStatus tone="warn">Abaixo do mínimo</PdStatus> : <PdStatus>Em dia</PdStatus>);
+  const field = (r, key) => <input className="pd-fld r" style={{ width: 92 }} inputMode="decimal" value={val(r)[key]} disabled={val(r).auto !== "off"} onChange={(e) => edit(r, { [key]: e.target.value })} aria-label={`${key === "min" ? "Mínimo" : "Máximo"} de ${r.name}`} placeholder="0" />;
+  const auto = (r) => <select className="pd-fld" style={{ width: 118 }} value={val(r).auto} onChange={(e) => edit(r, { auto: e.target.value })} aria-label={`Como calcular o mínimo de ${r.name}`}>{AUTO.map(([id, l]) => <option key={id} value={id}>{l}</option>)}{!AUTO.some(([id]) => id === val(r).auto) && <option value={val(r).auto}>Personalizado</option>}</select>;
   return (
-    <div>
-      <div style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "flex-start", padding: "14px 16px", background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 6, marginBottom: 18 }}>
-        <FormRow label="Unidade">
-          <select className="input" value={unitId} onChange={(e) => setUnitId(e.target.value)} style={{ minWidth: 220 }}>
-            {units.map((u) => <option key={u.tenantId} value={u.tenantId}>{u.name}</option>)}
-          </select>
-        </FormRow>
-        <div>
-          <div className="h-eyebrow" style={{ marginBottom: 8 }}>
-            Dias de carregamento {savingDays && <span style={{ color: "var(--fg-3)", textTransform: "none", letterSpacing: 0 }}>· salvando…</span>}
-          </div>
-          <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
-            {LOAD_WEEK.map((w) => (
-              <label key={w.d} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, fontSize: 11.5, color: days.includes(w.d) ? "var(--fg-0)" : "var(--fg-3)" }}>
-                {w.short}
-                <DistLoadDaySwitch on={days.includes(w.d)} disabled={savingDays || daysByUnit === null}
-                  onChange={(on) => toggleDay(w.d, on)} />
-              </label>
-            ))}
-          </div>
-        </div>
+    <section style={{ marginTop: 28 }}>
+      <div className="pd-row pd-wrap" style={{ marginBottom: 12 }}>
+        <h2 className="t1 grow">Catálogo de {unit.name}</h2>
+        <PdBtn variant="ghost" onClick={() => openSheet("remove")}>Tirar da rede</PdBtn>
+        <PdBtn onClick={() => openSheet("days")}>Dias e hora limite</PdBtn>
+        <PdBtn icon="Plus" onClick={() => openSheet("add")}>Incluir item</PdBtn>
+        <PdBtn variant="primary" disabled={!Object.keys(edits).length || wrong} onClick={save}>{wrong ? "Máximo menor que o mínimo" : "Salvar"}</PdBtn>
       </div>
-
-      {daysByUnit === null || rows === null ? (
-        <div style={{ fontSize: 12.5, color: "var(--fg-3)", padding: 24, textAlign: "center" }}>Carregando…</div>
-      ) : days.length === 0 ? (
-        <div style={{ padding: "40px 20px", textAlign: "center", border: "1px dashed var(--line)", borderRadius: 8, fontSize: 13, color: "var(--fg-2)" }}>
-          Ligue os dias da semana em que você carrega para {unit?.name || "esta unidade"} e o sistema calcula quanto enviar de cada item.
-        </div>
-      ) : rows.length === 0 ? (
-        <div style={{ padding: "40px 20px", textAlign: "center", border: "1px dashed var(--line)", borderRadius: 8, fontSize: 13, color: "var(--fg-2)" }}>
-          {unit?.name} ainda não tem itens no catálogo — cadastre na aba Unidades.
-        </div>
+      {!rows ? <p>Carregando…</p> : rows.length === 0 ? <PdEmpty title="Catálogo vazio">O catálogo diz o que esta unidade pode pedir e quanto ela deve ter. O item incluído nasce no estoque dela.</PdEmpty> : m ? (
+        <div className="pd-box pd-div">{rows.map((r) => (
+          <div key={r.unitItemId} className="pd-pad" style={{ display: "grid", gap: 10 }}><div className="pd-row"><b className="t3 grow">{r.name}</b>{status(r)}</div><p>Tem {pdQty(r.qty, r.unit)}{r.inTransit > 0 ? `, ${pdQty(r.inTransit, r.unit)} a caminho` : ""}</p>
+            <div className="pd-row pd-wrap"><label className="pd-lab">Mínimo{field(r, "min")}</label><label className="pd-lab">Máximo{field(r, "max")}</label><label className="pd-lab">Cálculo{auto(r)}</label></div></div>
+        ))}</div>
       ) : (
-        <>
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
-            <span className="h-eyebrow" style={{ marginRight: 4 }}>Carregamento</span>
-            {dates.map((d, i) => (
-              <button key={d.toISOString()} className="btn" data-size="sm"
-                data-variant={i === dateIdx ? "primary" : undefined}
-                onClick={() => { setDateIdx(i); setOverrides({}); }}>
-                {i === 0 && daysUntil(d) === 0 ? `Hoje · ${_distDayLabel(d)}` : _distDayLabel(d)}
-              </button>
-            ))}
-          </div>
-          <div style={{ fontSize: 12, color: "var(--fg-3)", marginBottom: 16, lineHeight: 1.6 }}>
-            Cobre {cycle} dia(s), até o próximo carregamento ({nextAfter ? _distDayLabel(nextAfter) : "—"}).
-            Quantidade = consumo médio/dia (30d) × {cycle} + mínimo − estoque previsto no dia − o que já está a caminho.
-          </div>
-
-          <div style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "flex-end", paddingBottom: 14, borderBottom: "1px solid var(--line)", marginBottom: 14 }}>
-            <SummaryStat label="Itens a enviar" value={String(toSend.length)} />
-            <SummaryStat label="Valor estimado" value={_distFmtBRL(total)} />
-            {shortCount > 0 && <SummaryStat label="Sem saldo na central" value={String(shortCount)} tone="crit" />}
-            <div style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center" }}>
-              <label style={{ fontSize: 12, color: "var(--fg-2)", display: "flex", gap: 6, alignItems: "center" }}>
-                <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
-                Mostrar itens já cobertos
-              </label>
-              <button className="btn" data-variant="primary" data-size="sm"
-                disabled={busy || toSend.length === 0} onClick={() => setConfirmOpen(true)}>
-                {busy ? "Gerando…" : "Gerar transferência"}
-              </button>
-            </div>
-          </div>
-
-          {shown.length === 0 ? (
-            <div style={{ padding: "32px 20px", textAlign: "center", fontSize: 13, color: "var(--fg-2)" }}>
-              Nada para enviar nesse carregamento — o estoque da unidade cobre até o próximo. ✨
-            </div>
-          ) : (
-            <table style={{ width: "100%", borderCollapse: "collapse" }}>
-              <thead>
-                <tr>
-                  <th style={_distTh}>Item</th>
-                  <th style={{ ..._distTh, textAlign: "right" }}>Estoque</th>
-                  <th style={{ ..._distTh, textAlign: "right" }}>Consumo/dia</th>
-                  <th style={{ ..._distTh, textAlign: "right" }}>Previsto no dia</th>
-                  <th style={{ ..._distTh, textAlign: "right" }}>A caminho</th>
-                  <th style={{ ..._distTh, textAlign: "right" }}>Na central</th>
-                  <th style={{ ..._distTh, textAlign: "right", width: 150 }}>Enviar</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((l) => (
-                  <tr key={l.unitItemId}>
-                    <td style={_distTd}>
-                      <div style={{ color: "var(--fg-0)" }}>{l.name}</div>
-                      <div style={{ fontSize: 10.5, color: "var(--fg-3)", fontFamily: "var(--mono)" }}>
-                        {l.category || "sem categoria"} · mín {_distFmtNum(l.reorder, 2)}
-                      </div>
-                    </td>
-                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)" }}>{_distFmtNum(l.qty, 2)} {l.unit}</td>
-                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-2)" }}>
-                      {l.daily > 0 ? `${_distFmtNum(l.daily, 2)} ${l.unit}` : "—"}
-                    </td>
-                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-2)" }}>{_distFmtNum(l.projected, 2)} {l.unit}</td>
-                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)", color: "var(--fg-2)" }}>
-                      {l.inTransit > 0 ? `${_distFmtNum(l.inTransit, 2)} ${l.unit}` : "—"}
-                    </td>
-                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)", color: l.short ? "var(--crit)" : "var(--fg-2)" }}>
-                      {_distFmtNum(l.centralQty, 2)} {l.unit}
-                    </td>
-                    <td style={{ ..._distTd, textAlign: "right" }}>
-                      <div style={{ display: "flex", gap: 6, alignItems: "center", justifyContent: "flex-end" }}>
-                        <input className="input mono" style={{ width: 90, textAlign: "right", borderColor: l.short ? "var(--crit-line)" : undefined }}
-                          value={overrides[l.unitItemId] != null ? overrides[l.unitItemId] : String(l.need).replace(".", ",")}
-                          onChange={(e) => setOverrides((o) => ({ ...o, [l.unitItemId]: e.target.value }))} />
-                        <span style={{ fontSize: 11, color: "var(--fg-3)", width: 24, textAlign: "left" }}>{l.unit}</span>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </>
+        <div className="pd-box pd-scroll"><table className="pd-tb" style={{ minWidth: 900 }}>
+          <thead><tr><th>Item</th><th>Situação</th><th className="r">Tem</th><th style={{ width: "16%" }}>Até o máximo</th><th className="r">Mínimo</th><th className="r">Máximo</th><th>Cálculo</th><th /></tr></thead>
+          <tbody>{rows.map((r) => (
+            <tr key={r.unitItemId}><th style={{ fontSize: 15 }}>{r.name}{r.inTransit > 0 && <><br /><span className="sm" style={{ fontWeight: 400 }}>{pdQty(r.inTransit, r.unit)} a caminho</span></>}</th><td>{status(r)}</td><td className="r k">{pdQty(r.qty, r.unit)}</td>
+              <td>{r.max > 0 && <PdMeter pct={(r.qty / r.max) * 100} tone={r.qty <= 0 ? "crit" : r.qty < r.reorder ? "warn" : "ok"} />}</td>
+              <td className="r">{field(r, "min")}</td><td className="r">{field(r, "max")}</td><td>{auto(r)}</td><td className="r"><PdBtn size="i" title={`Tirar ${r.name} do catálogo`} onClick={() => drop(r)}><I.X size={16} /></PdBtn></td></tr>
+          ))}</tbody></table></div>
       )}
-
-      <ConfirmDialog
-        open={confirmOpen}
-        title="Gerar transferência do carregamento"
-        message={loadDate ? `Cria um rascunho com ${toSend.length} item(ns) para ${unit?.name} (carregamento ${_distDayLabel(loadDate)}). Nada sai do estoque até você enviar na aba Transferências.${shortCount > 0 ? ` Atenção: ${shortCount} item(ns) passam do saldo da central.` : ""}` : ""}
-        confirmLabel="Gerar rascunho"
-        tone="neutral"
-        busy={busy}
-        onConfirm={generate}
-        onCancel={() => setConfirmOpen(false)}
-      />
-    </div>
+      {adding && <AddItemsSheet d={d} m={m} unit={unit} have={new Set((rows || []).map((r) => r.centralItemId))} onClose={closeSheet} onDone={async () => { closeSheet(); await load(); await d.reload(); }} />}
+    </section>
   );
 }
 
-const _DIST_VIEWS = [
-  { id: "units",       label: "Unidades" },
-  { id: "replenish",   label: "Reposição" },
-  { id: "load",        label: "Carregamento" },
-  { id: "transfers",   label: "Transferências" },
-  { id: "requests",    label: "Solicitações" },
-  { id: "divergences", label: "Divergências" },
-  { id: "network",     label: "Rede" },
-  { id: "ledger",      label: "Gastos" },
-];
-
-function CentralDistribuicao({ scope }) {
-  const dbStatus = (typeof useDbStatus === "function") ? useDbStatus() : { isOnline: false, state: "offline" };
-  const [tid, setTid] = useState(null);
-  const [kind, setKind] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [view, setView] = useState("units");
-  const [overview, setOverview] = useState(null);
-  const [stockItems, setStockItems] = useState([]);
-  const [transfers, setTransfers] = useState([]);
-  const [requests, setRequests] = useState([]);
-  const [ledger, setLedger] = useState([]);
-  const [units, setUnits] = useState([]);
-  const [replenish, setReplenish] = useState([]);
-  const [openUnit, setOpenUnit] = useState(null); // unidade em detalhe (aba Unidades)
-  const [inviteCode, setInviteCode] = useState("");
-  const [inviteBusy, setInviteBusy] = useState(false);
-  const [transferForm, setTransferForm] = useState(null); // { prefillRequest }
-  const [adjustFor, setAdjustFor] = useState(null);
-  const [removeFor, setRemoveFor] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [ledgerFilter, setLedgerFilter] = useState("all");
-
-  const reload = async (tenantId) => {
-    const t = tenantId || tid;
-    if (!t) return;
-    const [oRes, sRes, tRes, rRes, lRes, uRes, repRes] = await Promise.all([
-      dbSupplyOverview(t),
-      dbListStockItems(t),
-      dbSupplyListTransfers(t),
-      dbSupplyListRequests(t),
-      dbSupplyListLedger(t, { centralId: t }),
-      dbSupplyUnitsSummary(t),
-      dbSupplyReplenishment(t),
-    ]);
-    setOverview(oRes?.data || null);
-    setStockItems(sRes?.data || []);
-    setTransfers(tRes?.data || []);
-    setRequests(rRes?.data || []);
-    setLedger(lRes?.data || []);
-    // As RPCs de catálogo são novas — se ainda não estiverem no banco, o módulo
-    // segue funcionando sem as abas Unidades/Reposição populadas.
-    setUnits(uRes?.data || []);
-    setReplenish(repRes?.data || []);
+function AddItemsSheet({ d, m, unit, have, onClose, onDone }) {
+  const [q, setQ] = useState("");
+  const [on, setOn] = useState({}); // centralItemId → { min, max }
+  const free = d.items.filter((i) => !have.has(i.id));
+  const list = free.filter((i) => `${i.name} ${i.cat}`.toLowerCase().includes(q.trim().toLowerCase()))
+    .sort((a, b) => (b.itemKind === "transformed") - (a.itemKind === "transformed") || a.name.localeCompare(b.name));
+  const others = d.members.filter((u) => u.status === "active" && u.tenantId !== unit.tenantId);
+  const copy = async (id) => {
+    if (!id) return;
+    const { data, error } = await dbSupplyUnitAssortment(d.tid, id);
+    if (pdFail(error, "O outro catálogo não carregou")) return;
+    const next = { ...on };
+    for (const r of data) if (r.isActive && !have.has(r.centralItemId)) next[r.centralItemId] = { min: pdNum(r.reorder), max: r.max ? pdNum(r.max) : "" };
+    setOn(next);
   };
-
-  useEffect(() => {
-    if (dbStatus.state === "checking") return;
-    if (!dbStatus.isOnline) { setLoading(false); return; }
-    let cancelled = false;
-    (async () => {
-      const ctx = await dbGetCurrentContext();
-      if (cancelled) return;
-      const t = ctx?.tenant?.id || null;
-      setTid(t);
-      setKind(ctx?.tenant?.kind || "standard");
-      if (t) await reload(t);
-      if (!cancelled) setLoading(false);
-    })();
-    return () => { cancelled = true; };
-  }, [dbStatus.state, dbStatus.isOnline]);
-
-  if (loading) return <PageLoading label="Carregando central…" variant="table" />;
-
-  if (!dbStatus.isOnline || !tid) {
-    return (
-      <div style={{ padding: "24px 28px" }}>
-        <div style={{ fontSize: 12.5, color: "var(--warn)", padding: "10px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 4 }}>
-          O módulo Central só fica disponível com Supabase online.
-        </div>
+  const n = Object.keys(on).length;
+  const go = async () => {
+    const { error } = await dbSupplyAssortmentAdd(d.tid, unit.tenantId, Object.entries(on).map(([id, v]) => ({ centralItemId: id, min: pdParse(v.min), max: pdParse(v.max) || null })));
+    if (pdFail(error, "Os itens não foram incluídos")) return;
+    pdToast(`${pdItems(n)} no catálogo de ${unit.name}.`);
+    await onDone();
+  };
+  return (
+    <PdSheet m={m} width={680} title={`Incluir no catálogo de ${unit.name}`} onClose={onClose} footer={<><PdBtn size="g" onClick={onClose}>Voltar</PdBtn><PdBtn size="g" variant="primary" disabled={!n} onClick={go}>{n ? `Incluir ${pdItems(n)}` : "Escolha os itens"}</PdBtn></>}>
+      <div className="pd-row pd-wrap" style={{ marginBottom: 12 }}>
+        <input className="pd-fld" style={{ flex: "1 1 220px", width: "auto" }} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar item ou categoria" aria-label="Buscar item" />
+        {others.length > 0 && <select className="pd-fld" style={{ width: "auto", maxWidth: 260 }} value="" onChange={(e) => copy(e.target.value)} aria-label="Copiar de outra unidade"><option value="">Copiar de outra unidade</option>{others.map((u) => <option key={u.tenantId} value={u.tenantId}>{u.name}</option>)}</select>}
       </div>
-    );
-  }
-
-  if (kind !== "distribution_center") {
-    return (
-      <div style={{ padding: "24px 28px" }}>
-        <div style={{ fontSize: 12.5, color: "var(--fg-2)", padding: "14px 16px", background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 4, lineHeight: 1.6 }}>
-          Este módulo é exclusivo de unidades do tipo <strong>Central de Distribuição</strong>.
-          Para transformar esta conta em central, fale com o suporte da plataforma.
-        </div>
+      <div className="pd-box pd-div">
+        {list.slice(0, 120).map((i) => (
+          <div key={i.id} className="pd-row" style={{ padding: "6px 12px" }}>
+            <button type="button" className="pd-check" style={{ width: 40, height: 40 }} aria-pressed={!!on[i.id]} aria-label={`Incluir ${i.name}`}
+              onClick={() => setOn((cur) => { const next = { ...cur }; if (next[i.id]) delete next[i.id]; else next[i.id] = { min: "", max: "" }; return next; })}><I.Check size={18} /></button>
+            <span className="grow"><b className="b">{i.name}</b><br /><span className="sm">{i.itemKind === "transformed" ? "Produzido aqui" : i.cat}</span></span>
+            {on[i.id] && ["min", "max"].map((k) => <label key={k} className="pd-lab" style={{ gap: 2 }}>{k === "min" ? "Mínimo" : "Máximo"}<input className="pd-fld r" style={{ width: 78, height: 38 }} inputMode="decimal" value={on[i.id][k]} onChange={(e) => setOn({ ...on, [i.id]: { ...on[i.id], [k]: e.target.value } })} placeholder="0" /></label>)}
+          </div>
+        ))}
+        {list.length > 120 && <p className="pd-pad">Mostrando 120 de {list.length}. Use a busca.</p>}
+        {list.length === 0 && <p className="pd-pad">{free.length ? "Nada com essa busca." : "Todos os itens da central já estão neste catálogo."}</p>}
       </div>
-    );
-  }
+    </PdSheet>
+  );
+}
 
-  const members = (overview?.asCentral || []);
-  const activeMembers = members.filter((m) => m.status === "active");
-  const invitedMembers = members.filter((m) => m.status === "invited");
-  const nameByTenant = {};
-  members.forEach((m) => { nameByTenant[m.tenantId] = m.name; });
-  const fmtCode = (c) => (c && c.length === 8 ? `${c.slice(0, 4)} ${c.slice(4)}` : c || "—");
-
-  const pendingRequests = requests.filter((r) => r.supplierTenantId === tid && r.status === "pending");
-  const unitsCritical = units.filter((u) => u.out > 0).length;
-
-  const invite = async () => {
-    if (inviteBusy || !inviteCode.trim()) return;
-    setInviteBusy(true);
-    try {
-      const { data: found, error: lookErr } = await dbSupplyLookupByCode(tid, inviteCode);
-      if (lookErr) throw lookErr;
-      if (!found) throw new Error("Nenhuma unidade encontrada com esse código");
-      const { error } = await dbSupplyInvite(tid, inviteCode);
-      if (error) throw error;
-      window.showToast?.(`Convite enviado para ${found.tenant_name}`, { tone: "ok" });
-      setInviteCode("");
-      await reload();
-    } catch (e) {
-      window.showToast?.(`${e.message || e}`, { tone: "crit", ttl: 6000 });
-    }
-    setInviteBusy(false);
+// =====================================================================
+// Contas · da rede (central) ou da própria unidade
+// =====================================================================
+const KIND = { transfer_in: "Entrega", transfer_out: "Devolução", adjustment: "Ajuste" };
+export function DistContas({ d, m, own }) {
+  const centralId = own ? d.net.centralId : d.tid;
+  const [month, setMonth] = useState(isoDay().slice(0, 7));
+  const [rows, setRows] = useState(null);
+  const [sel, setSel] = useState(null);
+  const [adjust, setAdjust] = useState(false);
+  const load = async () => {
+    const { data, error } = await dbSupplyListLedger(d.tid, { centralId, limit: 1000 });
+    pdFail(error, "As contas não carregaram");
+    setRows((data || []).filter((r) => !own || r.tenantId === d.tid));
   };
-
-  const removeMember = async () => {
-    if (busy || !removeFor) return;
-    setBusy(true);
-    try {
-      const { error } = await dbSupplyRemoveMember(tid, removeFor.tenantId);
-      if (error) throw error;
-      window.showToast?.(`${removeFor.name} removido da rede`, { tone: "ok" });
-      setRemoveFor(null);
-      await reload();
-    } catch (e) {
-      window.showToast?.(`Erro: ${e.message || e}`, { tone: "crit", ttl: 6000 });
-    }
-    setBusy(false);
-  };
+  useEffect(() => { load(); }, [centralId, own]);
+  if (!rows) return <p>Carregando…</p>;
+  const inMonth = rows.filter((r) => isoDay(r.createdAt).startsWith(month));
+  const units = own ? [{ tenantId: d.tid, name: d.unitName }] : d.members.filter((u) => u.status === "active" || inMonth.some((r) => r.tenantId === u.tenantId));
+  const sum = (id) => inMonth.filter((r) => r.tenantId === id).reduce((s, r) => s + r.delta, 0);
+  const list = units.map((u) => ({ ...u, total: sum(u.tenantId) })).sort((a, b) => b.total - a.total);
+  const cur = list.find((u) => u.tenantId === sel) || list[0];
+  const top = Math.max(...list.map((u) => u.total), 0);
+  const mine = inMonth.filter((r) => r.tenantId === cur?.tenantId);
+  const tr = (id) => d.transfers.find((t) => t.id === id);
+  const diffs = d.transfers.filter((t) => t.status === "received" && t.centralId === centralId && isoDay(t.receivedAt).startsWith(month) && (t.toTenantId === cur?.tenantId)).flatMap((t) => diffLines(t).map((i) => ({ t, i })));
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div style={{ padding: "20px 28px 0" }}>
-        <div className="h-eyebrow" style={{ marginBottom: 6 }}>Rede de suprimentos</div>
-        <h1 className="h-title">Central de Distribuição</h1>
-        <div style={{ display: "flex", gap: 2, borderBottom: "1px solid var(--line)", marginTop: 14 }}>
-          {_DIST_VIEWS.map((v) => (
-            <button key={v.id} onClick={() => setView(v.id)}
-              style={{
-                background: "none", border: "none", cursor: "pointer",
-                padding: "8px 14px", fontSize: 13, marginBottom: -1,
-                color: view === v.id ? "var(--fg-0)" : "var(--fg-3)",
-                fontWeight: view === v.id ? 600 : 400,
-                borderBottom: view === v.id ? "2px solid var(--accent-bright)" : "2px solid transparent",
-                display: "inline-flex", alignItems: "center", gap: 6,
-              }}>
-              {v.label}
-              {v.id === "requests" && pendingRequests.length > 0 && (
-                <span style={{ fontFamily: "var(--mono)", fontSize: 10, padding: "1px 6px", background: "var(--accent-bright)", color: "var(--accent-fg)", borderRadius: 8, fontWeight: 500 }}>{pendingRequests.length}</span>
-              )}
-              {v.id === "replenish" && replenish.length > 0 && (
-                <span style={{ fontFamily: "var(--mono)", fontSize: 10, padding: "1px 6px", background: "var(--warn)", color: "var(--bg-0)", borderRadius: 8, fontWeight: 500 }}>{replenish.length}</span>
-              )}
-              {v.id === "units" && unitsCritical > 0 && (
-                <span style={{ fontFamily: "var(--mono)", fontSize: 10, padding: "1px 6px", background: "var(--crit)", color: "var(--bg-0)", borderRadius: 8, fontWeight: 500 }}>{unitsCritical}</span>
-              )}
-            </button>
-          ))}
+    <>
+      <PdMonthNav month={month} onChange={setMonth}>{!own && cur && <PdBtn onClick={() => setAdjust(true)}>Lançar ajuste</PdBtn>}</PdMonthNav>
+      {list.length === 0 ? <PdEmpty title="Nenhuma unidade na rede">As contas aparecem depois da primeira entrega conferida.</PdEmpty> : (
+        <div className="pd-cols" style={{ gridTemplateColumns: own ? "minmax(0, 1fr)" : "340px minmax(0, 1fr)" }}>
+          {!own && <section className="pd-box pd-div pd-list" style={{ overflow: "hidden" }}>{list.map((u) => (
+            <button key={u.tenantId} type="button" aria-current={u.tenantId === cur.tenantId} onClick={() => setSel(u.tenantId)}>
+              <span className="pd-row" style={{ justifyContent: "space-between", marginBottom: 8 }}><span className="t3">{u.name}</span><b className="t3">{pdMoney(u.total)}</b></span><PdMeter pct={top > 0 ? (u.total / top) * 100 : 0} /></button>
+          ))}</section>}
+          <div style={{ display: "grid", gap: 24 }}>
+            <section className="pd-box pd-scroll">
+              <div className="pd-row pd-pad" style={{ justifyContent: "space-between" }}><h3 className="t2">{own ? `Recebido de ${d.net.centralName}` : `Extrato de ${cur.name}`}</h3><b className="t1">{pdMoney(cur.total)}</b></div>
+              {mine.length === 0 ? <p className="pd-pad">Nenhum lançamento neste mês.</p> : <table className="pd-tb">
+                <thead><tr><th>Lançamento</th><th className="r pd-hide">Itens</th><th className="r pd-hide">Enviado</th><th className="r pd-hide">Diferença</th><th className="r">Valor</th></tr></thead>
+                <tbody>{mine.map((r) => { const t = tr(r.transferId); return (
+                  <tr key={r.id}><th>{KIND[r.kind] || r.kind} {pdDate(r.createdAt).slice(0, 5)}<br /><span className="sm" style={{ fontWeight: 400 }}>{r.notes || t?.code || ""}</span></th>
+                    <td className="r pd-hide">{t ? t.items.filter((i) => i.qty > 0).length : ""}</td><td className="r pd-hide">{t?.totalValue != null ? pdMoney(t.totalValue) : ""}</td>
+                    <td className="r pd-hide">{t?.divergenceValue ? pdMoney(t.divergenceValue) : ""}</td><td className="r b">{pdMoney(r.delta)}</td></tr>); })}</tbody></table>}
+            </section>
+            {diffs.length > 0 && <section><h3 className="t2" style={{ marginBottom: 8 }}>Diferenças no recebimento</h3><div className="pd-box pd-div">{diffs.map(({ t, i }) => (
+              <div key={i.id} className="pd-row pd-wrap pd-pad"><span className="grow"><b className="b">{i.name}</b><br /><span className="sm">{pdDate(t.receivedAt)}, {reasonLabel(i.divergenceReason).toLowerCase()}. Enviado {pdQty(i.qty, i.unit)}, chegou {pdQty(i.receivedQty, i.unit)}</span></span>
+                <b className="b">{pdMoney((i.receivedQty - i.qty) * i.unitCost)}</b></div>))}</div>
+              <p className="sm" style={{ marginTop: 8 }}>A conta já usa o que chegou de verdade. A diferença fica como perda da central.</p></section>}
+          </div>
         </div>
-      </div>
-
-      <div style={{ flex: 1, overflow: "auto", padding: "20px 28px 32px" }}>
-        {view === "units" && (
-          openUnit ? (
-            <DistUnitDetail
-              centralId={tid}
-              // pega a versão recarregada do resumo (contadores atualizados)
-              unit={units.find((u) => u.tenantId === openUnit.tenantId) || openUnit}
-              units={units}
-              centralItems={stockItems}
-              onBack={() => setOpenUnit(null)}
-              onChanged={() => reload()}
-            />
-          ) : activeMembers.length === 0 ? (
-            <div style={{ padding: "48px 20px", textAlign: "center", border: "1px dashed var(--line)", borderRadius: 8 }}>
-              <div style={{ fontSize: 13, color: "var(--fg-2)", marginBottom: 6 }}>Nenhuma unidade ativa na rede.</div>
-              <div style={{ fontSize: 12.5, color: "var(--fg-3)", marginBottom: 14 }}>
-                Convide as cozinhas pelo código de 8 dígitos na aba <strong>Rede</strong>. Depois de aceito,
-                cada unidade aparece aqui com o estoque dela.
-              </div>
-              <button className="btn" data-size="sm" onClick={() => setView("network")}>Ir para a Rede</button>
-            </div>
-          ) : (
-            <div>
-              <div style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "flex-end", paddingBottom: 14, borderBottom: "1px solid var(--line)", marginBottom: 18 }}>
-                <SummaryStat label="Unidades ativas" value={String(units.length)} />
-                <SummaryStat label="Itens geridos" value={String(units.reduce((s, u) => s + u.items, 0))} />
-                <SummaryStat label="Unidades em ruptura" value={String(unitsCritical)} tone={unitsCritical > 0 ? "crit" : "ok"} />
-                <SummaryStat label="Estoque na rede" value={_distFmtBRL(units.reduce((s, u) => s + u.stockValue, 0))} />
-                <span style={{ flex: 1 }} />
-                {replenish.length > 0 && (
-                  <button className="btn" data-variant="primary" data-size="sm" onClick={() => setView("replenish")}>
-                    Repor {replenish.length} item(ns)
-                  </button>
-                )}
-              </div>
-              {units.length === 0 ? (
-                <div style={{ padding: "40px 20px", textAlign: "center", border: "1px dashed var(--line)", borderRadius: 8, fontSize: 12.5, color: "var(--fg-3)" }}>
-                  As unidades aparecem aqui assim que o catálogo de abastecimento estiver disponível no banco.
-                </div>
-              ) : (
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 14 }}>
-                  {units.map((u) => <DistUnitCard key={u.tenantId} u={u} onOpen={setOpenUnit} />)}
-                </div>
-              )}
-            </div>
-          )
-        )}
-
-        {view === "replenish" && (
-          <DistReplenishView
-            centralId={tid} rows={replenish}
-            onGenerated={async () => { await reload(); setView("transfers"); }}
-          />
-        )}
-
-        {view === "load" && (
-          <DistLoadView
-            centralId={tid} units={units}
-            onGenerated={async () => { await reload(); setView("transfers"); }}
-          />
-        )}
-
-        {view === "network" && (
-          <div>
-            <div style={{
-              display: "flex", gap: 10, alignItems: "flex-end", marginBottom: 18,
-              padding: "14px 16px", background: "var(--bg-2)", border: "1px solid var(--line)", borderRadius: 6,
-            }}>
-              <FormRow label="Convidar unidade pelo código" hint="O código aparece em Configurações (e no módulo Cadeia de suprimentos) de cada unidade.">
-                <input className="input mono" value={inviteCode} onChange={(e) => setInviteCode(e.target.value)}
-                  placeholder="0000 0000" style={{ width: 180, letterSpacing: "0.1em" }}
-                  onKeyDown={(e) => { if (e.key === "Enter") invite(); }} />
-              </FormRow>
-              <button className="btn" data-variant="primary" data-size="sm" onClick={invite}
-                disabled={inviteBusy || !inviteCode.trim()} style={{ marginBottom: 4 }}>
-                {inviteBusy ? "Carregando…" : "Convidar"}
-              </button>
-            </div>
-
-            {members.length === 0 ? (
-              <div style={{ padding: "40px 20px", textAlign: "center", border: "1px dashed var(--line)", borderRadius: 6 }}>
-                <div style={{ fontSize: 13, color: "var(--fg-2)", marginBottom: 6 }}>Nenhuma unidade na rede ainda.</div>
-                <div style={{ fontSize: 12, color: "var(--fg-3)" }}>
-                  Peça o código de 8 dígitos de cada cozinha (Configurações → Conta) e convide acima.
-                </div>
-              </div>
-            ) : (
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                <thead>
-                  <tr>
-                    <th style={_distTh}>Unidade</th>
-                    <th style={_distTh}>Código</th>
-                    <th style={_distTh}>Status</th>
-                    <th style={{ ..._distTh, textAlign: "right" }}>Gasto acumulado</th>
-                    <th style={_distTh}>Na rede desde</th>
-                    <th style={{ ..._distTh, width: 60 }}></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {members.map((m) => (
-                    <tr key={m.tenantId}>
-                      <td style={{ ..._distTd, color: "var(--fg-0)" }}>{m.name}</td>
-                      <td style={{ ..._distTd, fontFamily: "var(--mono)" }}>{fmtCode(m.code)}</td>
-                      <td style={_distTd}>
-                        {m.status === "active"
-                          ? <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--ok)", background: "var(--ok-soft)", border: "1px solid var(--ok-line)", borderRadius: 999, padding: "2px 8px" }}>Ativo</span>
-                          : <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--warn)", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 999, padding: "2px 8px" }}>Convidado</span>}
-                      </td>
-                      <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)" }}>{_distFmtBRL(m.balance)}</td>
-                      <td style={_distTd}>{m.respondedAt ? new Date(m.respondedAt).toLocaleDateString("pt-BR") : "—"}</td>
-                      <td style={{ ..._distTd, textAlign: "right" }}>
-                        <button className="btn" data-variant="ghost" data-size="sm" title="Remover da rede"
-                          onClick={() => setRemoveFor(m)}><I.Trash size={12} /></button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-            {invitedMembers.length > 0 && (
-              <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 10 }}>
-                Convites pendentes aparecem para a unidade no módulo Cadeia de suprimentos, onde ela aceita ou recusa.
-              </div>
-            )}
-          </div>
-        )}
-
-        {view === "transfers" && (
-          <div>
-            <div style={{ display: "flex", marginBottom: 14 }}>
-              <button className="btn" data-variant="primary" data-size="sm" style={{ marginLeft: "auto" }}
-                disabled={activeMembers.length === 0}
-                onClick={() => setTransferForm({ prefillRequest: null })}>
-                <I.Plus size={12} /> Nova transferência
-              </button>
-            </div>
-            <SupplyTransferList
-              tid={tid}
-              transfers={transfers}
-              myItems={stockItems}
-              onChanged={() => reload()}
-              emptyHint={activeMembers.length === 0
-                ? "Convide unidades na aba Rede para começar a transferir."
-                : "Nenhuma transferência na rede ainda."}
-            />
-          </div>
-        )}
-
-        {view === "requests" && (
-          <SupplyRequestList
-            tid={tid}
-            requests={requests.filter((r) => r.supplierTenantId === tid)}
-            onChanged={() => reload()}
-            onFulfill={(r) => setTransferForm({ prefillRequest: r })}
-            emptyHint="Nenhuma solicitação recebida das unidades."
-          />
-        )}
-
-        {view === "divergences" && (
-          <SupplyDivergenceView tid={tid} isCentral scopeCentralId={tid} />
-        )}
-
-        {view === "ledger" && (
-          <div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, marginBottom: 18 }}>
-              <SummaryStat label="Gasto total da rede" value={_distFmtBRL(activeMembers.reduce((s, m) => s + (m.balance || 0), 0))} />
-              <SummaryStat label="Unidades ativas" value={String(activeMembers.length)} />
-              <SummaryStat label="Lançamentos" value={String(ledger.length)} />
-            </div>
-
-            <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 22 }}>
-              <thead>
-                <tr>
-                  <th style={_distTh}>Unidade</th>
-                  <th style={{ ..._distTh, textAlign: "right" }}>Gasto acumulado</th>
-                  <th style={{ ..._distTh, width: 120 }}></th>
-                </tr>
-              </thead>
-              <tbody>
-                {activeMembers.map((m) => (
-                  <tr key={m.tenantId}>
-                    <td style={{ ..._distTd, color: "var(--fg-0)" }}>{m.name}</td>
-                    <td style={{ ..._distTd, textAlign: "right", fontFamily: "var(--mono)" }}>{_distFmtBRL(m.balance)}</td>
-                    <td style={{ ..._distTd, textAlign: "right" }}>
-                      <button className="btn" data-size="sm" onClick={() => setAdjustFor(m)}>Ajuste</button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-
-            <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-              <div style={{ fontSize: 13, fontWeight: 600, color: "var(--fg-0)" }}>Extrato</div>
-              <select className="select" style={{ width: "auto", marginLeft: "auto" }} value={ledgerFilter}
-                onChange={(e) => setLedgerFilter(e.target.value)}>
-                <option value="all">Todas as unidades</option>
-                {activeMembers.map((m) => <option key={m.tenantId} value={m.tenantId}>{m.name}</option>)}
-              </select>
-            </div>
-            <SupplyLedgerTable
-              entries={ledgerFilter === "all" ? ledger : ledger.filter((e) => e.tenantId === ledgerFilter)}
-              nameByTenant={nameByTenant}
-              showTenant
-            />
-          </div>
-        )}
-      </div>
-
-      {transferForm && (
-        <SupplyTransferForm
-          tid={tid} centralId={tid}
-          toOptions={transferForm.prefillRequest
-            ? [{ id: transferForm.prefillRequest.requesterTenantId, name: transferForm.prefillRequest.requesterName }]
-            : activeMembers.map((m) => ({ id: m.tenantId, name: m.name }))}
-          stockItems={stockItems}
-          prefillRequest={transferForm.prefillRequest}
-          onClose={() => setTransferForm(null)}
-          onSaved={async () => { setTransferForm(null); await reload(); }}
-        />
       )}
+      {adjust && <AdjustSheet d={d} m={m} unit={cur} onClose={() => setAdjust(false)} onDone={load} />}
+    </>
+  );
+}
 
-      {adjustFor && (
-        <DistLedgerAdjustModal
-          centralId={tid} member={adjustFor}
-          onClose={() => setAdjustFor(null)}
-          onSaved={async () => { setAdjustFor(null); await reload(); }}
-        />
-      )}
+function AdjustSheet({ d, m, unit, onClose, onDone }) {
+  const [sign, setSign] = useState(1);
+  const [value, setValue] = useState("");
+  const [note, setNote] = useState("");
+  const v = pdParse(value);
+  const go = async () => {
+    const { error } = await dbSupplyLedgerAdjust(d.tid, unit.tenantId, sign * v, note.trim());
+    if (pdFail(error, "O ajuste não foi lançado")) return;
+    pdToast("Ajuste lançado.");
+    onClose();
+    await onDone();
+  };
+  return (
+    <PdSheet m={m} width={480} title="Lançar ajuste" subtitle={unit.name} onClose={onClose} footer={<><PdBtn size="g" onClick={onClose}>Voltar</PdBtn><PdBtn size="g" variant="primary" disabled={!(v > 0) || !note.trim()} onClick={go}>Lançar {v > 0 ? pdMoney(sign * v) : ""}</PdBtn></>}>
+      <PdSeg label="Tipo" value={sign} onChange={setSign} options={[{ id: 1, label: "Cobrar a mais" }, { id: -1, label: "Descontar" }]} />
+      <label className="pd-lab" style={{ marginTop: 16 }}>Valor (R$)<input className="pd-fld" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0,00" /></label>
+      <label className="pd-lab" style={{ marginTop: 16 }}>Motivo<input className="pd-fld" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex.: frete dividido" /></label>
+      <p className="sm" style={{ marginTop: 12 }}>O lançamento não pode ser apagado. Para corrigir, lance outro ao contrário.</p>
+    </PdSheet>
+  );
+}
 
-      <ConfirmDialog
-        open={!!removeFor}
-        title="Remover da rede"
-        message={removeFor ? `Remover ${removeFor.name} da rede? O histórico de transferências e gastos é preservado; a unidade pode ser convidada de novo depois.` : ""}
-        confirmLabel="Remover"
-        busy={busy}
-        onConfirm={removeMember}
-        onCancel={() => setRemoveFor(null)}
-      />
+// =====================================================================
+// UNIDADE · Pedir
+// =====================================================================
+export function DistPedir({ d, m, goTo }) {
+  const cfg = d.myDelivery;
+  const windows = useMemo(() => (cfg?.loadDays?.length ? orderWindows(cfg, new Date(), 3) : []), [d]);
+  const [date, setDate] = useState(null);
+  const win = windows.find((w) => isoDay(w.date) === date) || windows[0] || null;
+  const day = win ? isoDay(win.date) : null;
+  const mine = d.requests.filter((r) => r.requesterTenantId === d.tid && r.supplierTenantId === d.net.centralId);
+  const existing = mine.find((r) => (r.status === "pending" || r.status === "approved") && (r.deliveryDate || null) === day) || null;
+  const last = mine.find((r) => r.id !== existing?.id && r.status !== "cancelled" && r.items.length > 0);
+  const [q, setQ] = useState({});
+  const [extra, setExtra] = useState([]);     // itens fora do catálogo
+  const [catalog, setCatalog] = useState(null);
+  const [note, setNote] = useState("");
+  const [asking, setAsking] = useState(false);
+  const Confirm = window.ConfirmDialog;
+
+  // Pedido já enviado abre com o que foi pedido; pedido novo começa pela sugestão.
+  const suggest = (l) => suggestOrder(existing ? { ...l, ordered: 0 } : l, { loadDays: cfg?.loadDays, loadDate: win?.date });
+  useEffect(() => {
+    const known = new Set(d.lines.map((l) => l.centralItemId));
+    if (existing) {
+      setQ(Object.fromEntries(existing.items.map((i) => [i.supplierItemId, i.qty])));
+      setExtra(existing.items.filter((i) => !known.has(i.supplierItemId)).map((i) => ({ centralItemId: i.supplierItemId, name: i.name, unit: i.unit })));
+      setNote(existing.notes || "");
+    } else {
+      setQ(Object.fromEntries(d.lines.map((l) => [l.centralItemId, suggest(l)]).filter(([, v]) => v > 0)));
+      setExtra([]);
+      setNote("");
+    }
+  }, [d.lines, day, existing?.id]);
+  useEffect(() => {
+    let dead = false;
+    dbSupplyCatalog(d.tid, d.net.centralId).then(({ data }) => { if (!dead) setCatalog(data || []); });
+    return () => { dead = true; };
+  }, [d.net.centralId]);
+
+  const rows = [...d.lines, ...extra.map((e) => ({ ...e, category: "Fora do catálogo", qty: null, cost: 0 }))];
+  const cats = [...new Set(rows.map((l) => l.category || "Outros"))].sort((a, b) => a.localeCompare(b));
+  const chosen = rows.filter((l) => q[l.centralItemId] > 0);
+  const total = chosen.reduce((s, l) => s + q[l.centralItemId] * (l.cost || 0), 0);
+  const useLast = () => {
+    const known = new Set(d.lines.map((l) => l.centralItemId));
+    setQ(Object.fromEntries(last.items.map((i) => [i.supplierItemId, i.qty])));
+    setExtra(last.items.filter((i) => !known.has(i.supplierItemId)).map((i) => ({ centralItemId: i.supplierItemId, name: i.name, unit: i.unit })));
+    pdToast("Pedido anterior copiado. Confira antes de enviar.");
+  };
+  const send = async () => {
+    const items = chosen.map((l) => ({ supplierItemId: l.centralItemId, name: l.name, qty: q[l.centralItemId], unit: l.unit }));
+    const { data, error } = existing
+      ? await dbSupplyUpdateRequest(existing.id, { deliveryDate: day, notes: note.trim(), items })
+      : await dbSupplyCreateRequest({ centralId: d.net.centralId, requesterId: d.tid, supplierId: d.net.centralId, deliveryDate: day, notes: note.trim(), items });
+    if (error) { if (!existing && data?.id) await dbSupplyUpdateRequestStatus(data.id, "cancelled", { userId: d.uid }); pdFail(error, "O pedido não foi enviado"); return; }
+    pdToast(existing ? "Pedido atualizado." : `Pedido enviado${day ? ` para ${dayText(day)}` : ""}.`);
+    await d.reload();
+  };
+  const cancel = async () => {
+    const { error } = await dbSupplyUpdateRequestStatus(existing.id, "cancelled", { userId: d.uid });
+    setAsking(false);
+    if (!pdFail(error, "O pedido não foi cancelado")) pdToast("Pedido cancelado.");
+    await d.reload();
+  };
+
+  const coming = d.transfers.find((t) => t.toTenantId === d.tid && t.status === "sent");
+  const locked = existing?.status === "approved";
+  return (
+    <div className="pd-cols" style={{ gridTemplateColumns: "minmax(0, 1fr) 336px" }}>
+      <section>
+        <div className="pd-row pd-wrap" style={{ marginBottom: 12 }}>
+          <h2 className="t1 grow">{day ? `Entrega de ${pdDateLong(day)}` : `Pedido para ${d.net.centralName}`}</h2>
+          {windows.length > 1 && <div className="pd-row" style={{ gap: 6 }}>{windows.map((w) => { const x = isoDay(w.date); return <PdBtn key={x} pressed={x === day} variant={x === day ? "primary" : undefined} onClick={() => setDate(x)}>{pdDateShort(x)}</PdBtn>; })}</div>}
+          {last && !locked && <PdBtn onClick={useLast}>Usar o último pedido</PdBtn>}
+        </div>
+        {coming && <div className="pd-box pd-pad pd-row pd-wrap" style={{ marginBottom: 14 }}><p className="t3 grow">Tem uma entrega a caminho para conferir.</p><PdBtn variant="primary" onClick={() => goTo("receber")}>Conferir</PdBtn></div>}
+        {rows.length === 0 ? <PdEmpty title="O catálogo ainda está vazio">A central escolhe o que cada unidade recebe. Enquanto isso, peça um item avulso abaixo.</PdEmpty> : (
+          <div className="pd-box" style={{ overflow: "hidden" }}>
+            <div className="pd-order pd-hd pd-hide" style={{ minHeight: 36, borderBottom: "1px solid var(--line)" }}><span>Item</span><span className="r">Tem</span><span className="r">Mínimo</span><span className="r">Sugestão</span><span className="r">Pedir</span></div>
+            {cats.map((c) => (
+              <div key={c} className="pd-div"><h3 className="b" style={{ padding: "12px 16px 4px", fontSize: 14 }}>{c}</h3>
+                {rows.filter((l) => (l.category || "Outros") === c).map((l) => {
+                  const low = l.qty != null && l.qty < l.reorder;
+                  const sg = l.qty == null ? 0 : suggest(l);
+                  return (
+                    <div key={l.centralItemId} className="pd-order">
+                      <div style={{ lineHeight: 1.3 }}><b className="b" style={{ fontSize: 15.5 }}>{l.name}</b>
+                        {l.inTransit > 0 && <><br /><span className="sm">{pdQty(l.inTransit, l.unit)} a caminho</span></>}
+                        {m && l.qty != null && <><br /><span className="sm">{low ? "Só tem" : "Tem"} {pdQty(l.qty, l.unit)}, mínimo {pdNum(l.reorder)}</span></>}</div>
+                      <span className="r k pd-hide" style={{ fontSize: 16 }}>{l.qty == null ? "" : low ? <PdStatus tone={l.qty <= 0 ? "crit" : "warn"}>{pdQty(l.qty, l.unit)}</PdStatus> : pdQty(l.qty, l.unit)}</span>
+                      <span className="r pd-hide">{l.qty == null ? "" : pdNum(l.reorder)}</span><span className="r pd-hide">{sg > 0 ? pdQty(sg, l.unit) : ""}</span>
+                      <span className="r">{locked ? <b className="b" style={{ fontSize: 16 }}>{q[l.centralItemId] ? pdQty(q[l.centralItemId], l.unit) : ""}</b> : <PdStepper compact value={q[l.centralItemId] || 0} onChange={(v) => setQ((cur) => ({ ...cur, [l.centralItemId]: v }))} label={`Pedir ${l.name}`} />}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        )}
+        {!locked && catalog?.length > 0 && <div style={{ maxWidth: 420, marginTop: 14 }}><Picker m={m} items={catalog.map((c) => ({ ...c, cat: c.category }))} disabledIds={rows.map((l) => l.centralItemId)} placeholder="Pedir outro item da central"
+          onChange={(id) => { const c = catalog.find((x) => x.id === id); setExtra([...extra, { centralItemId: id, name: c.name, unit: c.unit }]); setQ((cur) => ({ ...cur, [id]: 1 })); }} /></div>}
+      </section>
+      <aside className="pd-box pd-side" style={{ padding: 20 }}>
+        <h2 className="t1">{locked ? "Pedido em separação" : existing ? "Pedido enviado" : "Seu pedido"}</h2>
+        <p className="k" style={{ fontSize: 16, marginTop: 4 }}>
+          {locked ? "A central já está separando. Para mudar, fale com ela." : win ? `${existing ? "Dá para mudar" : "Envie"} até ${dayText(isoDay(win.closesAt))}, ${pdTime(win.closesAt)}` : "Sem dia de entrega combinado"}
+        </p>
+        <div style={{ marginTop: 16 }}><PdFio step={locked ? 2 : existing ? 1 : 0} /></div>
+        <ul className="pd-div" style={{ listStyle: "none", margin: "18px 0 0", padding: 0, borderTop: "1px solid var(--line)" }}>
+          {chosen.map((l) => <li key={l.centralItemId} className="pd-row" style={{ justifyContent: "space-between", padding: "9px 0", fontSize: 15 }}><span className="k">{l.name}</span><b className="b">{pdQty(q[l.centralItemId], l.unit)}</b></li>)}
+          {chosen.length === 0 && <li style={{ padding: "12px 0" }}>Nada escolhido ainda.</li>}
+        </ul>
+        {chosen.length > 0 && <div className="pd-kv" style={{ borderTop: "1px solid var(--line)" }}><span>{pdItems(chosen.length)}, a preço de custo</span><b className="b" style={{ fontSize: 17 }}>{pdMoney(total)}</b></div>}
+        {!locked && <>
+          <label className="pd-lab" style={{ margin: "6px 0 16px" }}>Recado para a central<input className="pd-fld" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex.: entregar pela rua lateral" /></label>
+          <PdBtn size="g" variant="primary" full disabled={!chosen.length} onClick={send}>{existing ? "Salvar mudanças" : "Enviar pedido"}</PdBtn>
+          {existing && <div style={{ marginTop: 8 }}><PdBtn variant="ghost" full onClick={() => setAsking(true)}>Cancelar pedido</PdBtn></div>}
+        </>}
+      </aside>
+      <Confirm open={asking} title="Cancelar este pedido?" confirmLabel="Cancelar pedido" cancelLabel="Voltar" message="A central deixa de separar esta carga." onConfirm={cancel} onCancel={() => setAsking(false)} />
     </div>
   );
 }
 
-Object.assign(window, {
-  CentralDistribuicao,
-  // reusados pela versão mobile (page-mobile-distribution.jsx)
-  SupplyLevelBar, UnitHealthBar,
-  DistLoadDaySwitch, distBuildLoadLines,
-  DistAssortmentAddModal, DistAssortmentEditModal,
-});
+// =====================================================================
+// UNIDADE · Receber
+// =====================================================================
+export function DistReceber({ d, m }) {
+  const arriving = d.transfers.filter((t) => t.toTenantId === d.tid && t.status === "sent");
+  const past = d.transfers.filter((t) => t.status === "received" && (t.toTenantId === d.tid || t.fromTenantId === d.tid)).slice(0, 15);
+  const mySent = d.transfers.filter((t) => t.fromTenantId === d.tid && t.status === "sent");
+  const [sel, setSel] = useState(null);
+  const [sending, setSending] = useState(false);
+  const cur = arriving.find((t) => t.id === sel) || arriving[0];
+  const dests = d.net ? [{ id: d.net.centralId, name: `${d.net.centralName} (central)` }, ...(d.net.peers || []).map((p) => ({ id: p.tenantId, name: p.name }))] : [];
+  return (
+    <>
+      {arriving.length > 1 && <div className="pd-row pd-wrap" style={{ marginBottom: 14 }}>{arriving.map((t) => <PdBtn key={t.id} pressed={t.id === cur.id} variant={t.id === cur.id ? "primary" : undefined} onClick={() => setSel(t.id)}>{t.fromName}, {pdDate(t.sentAt).slice(0, 5)}</PdBtn>)}</div>}
+      {cur ? <Receive key={cur.id} d={d} m={m} t={cur} /> : <PdEmpty title="Nada chegando agora">Quando a carga sair da central, ela aparece aqui para você conferir.</PdEmpty>}
+      <div className="pd-row pd-wrap" style={{ margin: "30px 0 12px" }}><h2 className="t1 grow">Entregas anteriores</h2>{dests.length > 0 && <PdBtn icon="Truck" onClick={() => setSending(true)}>Devolver ou enviar itens</PdBtn>}</div>
+      {mySent.length + past.length === 0 ? <p>Nenhuma entrega ainda.</p> : (
+        <div className="pd-box pd-div">{[...mySent, ...past].map((t) => { const df = diffLines(t); const out = t.fromTenantId === d.tid; return (
+          <div key={t.id} className="pd-row pd-wrap pd-pad"><span className="grow"><b className="t3">{out ? `Para ${t.toName}` : `De ${t.fromName}`}</b><br /><span>{pdDate(t.receivedAt || t.sentAt)}, {pdItems(t.items.filter((i) => i.qty > 0).length)}, {pdMoney(t.receivedValue ?? t.totalValue)}</span></span>
+            {t.status === "sent" ? <PdChip tone="info">A caminho</PdChip> : df.length ? <PdChip tone="warn">{df.length === 1 ? "1 diferença" : `${df.length} diferenças`}</PdChip> : <PdStatus>Tudo certo</PdStatus>}
+            <PdBtn icon="Print" onClick={() => pdPrintManifest(t, d.lotById)}>Romaneio</PdBtn></div>); })}</div>
+      )}
+      {sending && <SendSheet d={d} m={m} centralId={d.net.centralId} dests={dests} onClose={() => setSending(false)} />}
+    </>
+  );
+}
+
+function Receive({ d, m, t }) {
+  const items = t.items.filter((i) => i.qty > 0);
+  const [ops, setOps] = useState([]);
+  const [rows, setRows] = useState(null); // id → { ok, qty, op, reason }
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    let dead = false;
+    (async () => {
+      const [o, lk] = await Promise.all([dbListOperations(d.tid), dbSupplyItemLinks(t.centralId, d.tid)]);
+      if (dead) return;
+      const list = o?.data || [];
+      setOps(list);
+      // Cada item lembra se da última vez foi direto para uma cozinha.
+      setRows(Object.fromEntries(items.map((i) => {
+        const dest = d.byId.get(lk.data?.[i.fromItemId]) || d.items.find((x) => x.unit === i.unit && x.name.trim().toLowerCase() === i.name.trim().toLowerCase());
+        const op = dest?.autoDirectKitchen && list.some((x) => x.id === dest.directKitchenOperationId) ? dest.directKitchenOperationId : "";
+        return [i.id, { ok: false, qty: i.qty, op, reason: "" }];
+      })));
+    })();
+    return () => { dead = true; };
+  }, [t.id]);
+  if (!rows) return <p>Carregando…</p>;
+
+  const set = (id, patch) => setRows((cur) => ({ ...cur, [id]: { ...cur[id], ...patch } }));
+  const differs = (i) => Math.abs(rows[i.id].qty - i.qty) > 0.0001;
+  const why = (i) => (rows[i.id].qty > i.qty ? "sobra" : rows[i.id].reason);
+  const diffs = items.filter(differs);
+  const left = items.filter((i) => !rows[i.id].ok).length;
+  const noReason = diffs.some((i) => !why(i));
+  const places = [...items.reduce((map, i) => map.set(rows[i.id].op, (map.get(rows[i.id].op) || 0) + 1), new Map())];
+  const go = async () => {
+    const { error } = await dbSupplyReceiveTransfer(t, {
+      notes: note.trim(),
+      items: items.map((i) => ({ itemId: i.id, direct: !!rows[i.id].op, operationId: rows[i.id].op, receivedQty: rows[i.id].qty, reason: differs(i) ? why(i) : null })),
+    });
+    if (pdFail(error, "O recebimento não foi confirmado")) return;
+    pdToast(diffs.length ? "Recebido com diferença. A central já foi avisada e a conta usa o que chegou." : "Recebido. O estoque já foi atualizado.");
+    await d.reload();
+  };
+  return (
+    <div className="pd-cols" style={{ gridTemplateColumns: "minmax(0, 1fr) 336px" }}>
+      <section>
+        <div className="pd-row pd-wrap" style={{ marginBottom: 12 }}><div className="grow"><h2 className="t1">Entrega de {t.fromName}</h2><p>Saiu {dayText(isoDay(t.sentAt))} às {pdTime(t.sentAt)}</p></div>
+          <PdBtn size="g" icon="Check" full={m} onClick={() => setRows(Object.fromEntries(items.map((i) => [i.id, { ...rows[i.id], ok: true, qty: i.qty, reason: "" }])))}>Chegou tudo certo</PdBtn></div>
+        <div className="pd-box pd-div">
+          <div className="pd-recv pd-hd pd-hide"><span /><span>Item</span><span className="r">Enviado</span><span style={{ textAlign: "center" }}>Chegou</span><span>Vai para</span></div>
+          {items.map((i) => { const r = rows[i.id]; return (
+            <div key={i.id}>
+              <div className="pd-recv">
+                <button type="button" className="pd-check" aria-pressed={r.ok} aria-label={`Conferi ${i.name}`} onClick={() => set(i.id, { ok: !r.ok })}><I.Check size={24} /></button>
+                <div style={{ lineHeight: 1.3 }}><b className="b" style={{ fontSize: 16 }}>{i.name}</b>{m && <><br />Enviado {pdQty(i.qty, i.unit)}</>}</div>
+                <b className="r b pd-hide" style={{ fontSize: 17 }}>{pdQty(i.qty, i.unit)}</b>
+                <PdStepper value={r.qty} onChange={(v) => set(i.id, { qty: v, ok: true })} label={`Chegou de ${i.name}`} />
+                <select className="pd-fld" value={r.op} onChange={(e) => set(i.id, { op: e.target.value })} aria-label={`Para onde vai ${i.name}`}><option value="">Estoque</option>{ops.map((o) => <option key={o.id} value={o.id}>Cozinha {o.name}</option>)}</select>
+              </div>
+              {differs(i) && <div className="pd-row pd-wrap" style={{ gap: 8, padding: "0 16px 12px" }}>
+                <b className="b">{r.qty > i.qty ? `Vieram ${pdQty(r.qty - i.qty, i.unit)} a mais` : `Faltam ${pdQty(i.qty - r.qty, i.unit)}. O que houve?`}</b>
+                {r.qty < i.qty && REASONS.map((x) => <PdBtn key={x.id} pressed={r.reason === x.id} variant={r.reason === x.id ? "primary" : undefined} onClick={() => set(i.id, { reason: x.id })}>{x.label}</PdBtn>)}
+              </div>}
+            </div>); })}
+        </div>
+      </section>
+      <aside className="pd-box pd-side" style={{ padding: 20 }}>
+        <h2 className="t1">{items.length - left} de {items.length} conferidos</h2>
+        <div style={{ marginTop: 16 }}><PdFio step={4} /></div>
+        {diffs.length > 0 && <><h3 className="t2" style={{ marginTop: 20 }}>Diferenças</h3><div className="pd-div">{diffs.map((i) => <div key={i.id} className="pd-kv"><span className="k">{i.name}</span><b className="b">{rows[i.id].qty > i.qty ? "+" : "−"}{pdQty(Math.abs(rows[i.id].qty - i.qty), i.unit)}</b></div>)}</div>
+          <label className="pd-lab" style={{ marginTop: 6 }}>Recado sobre a diferença<input className="pd-fld" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Opcional" /></label></>}
+        <h3 className="t2" style={{ marginTop: 20 }}>Para onde vai</h3>
+        <div className="pd-div">{places.map(([op, n]) => <div key={op} className="pd-kv"><span className="k">{op ? `Cozinha ${ops.find((o) => o.id === op)?.name}` : "Estoque"}</span><span>{pdItems(n)}</span></div>)}</div>
+        <p className="sm" style={{ margin: "8px 0 16px" }}>O que vai direto para uma cozinha entra e já sai no nome da marca.</p>
+        <PdBtn size="g" variant="primary" full disabled={left > 0 || noReason} onClick={go}>{left > 0 ? `Falta conferir ${pdItems(left)}` : noReason ? "Diga o motivo da falta" : diffs.length ? "Confirmar com diferença" : "Confirmar"}</PdBtn>
+      </aside>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Moldura
+// ---------------------------------------------------------------------
+export function DistView({ view, d, m, goTo }) {
+  if (view === "contas" || view === "extrato") return <DistContas key={view} d={d} m={m} own={view === "extrato"} />;
+  const Section = { entregas: DistEntregas, unidades: DistUnidades, pedir: DistPedir, receber: DistReceber }[view];
+  return <><Invites d={d} />{Section ? <Section d={d} m={m} goTo={goTo} /> : (
+    <PdEmpty title="Sua unidade ainda não recebe de uma central">
+      Passe este código para a central incluir a sua unidade:<br /><b className="big" style={{ display: "inline-block", marginTop: 12, letterSpacing: "0.08em" }}>{fmtCode(d.code)}</b>
+    </PdEmpty>)}</>;
+}
+
+function Distribuicao() {
+  const d = useDistribuicao();
+  const [pick, setPick] = useState(null);
+  if (d.loading) return <PageLoading label="Carregando distribuição…" variant="table" />;
+  if (d.offline || !d.tid) return <DistOffline />;
+  const tabs = distTabs(d);
+  const view = tabs.some((t) => t.id === pick) ? pick : tabs[0]?.id;
+  return (
+    <>
+      <CkPageHead title="Distribuição" eyebrow={d.net && !d.isCentral ? `Central: ${d.net.centralName}` : undefined} />
+      {tabs.length > 0 && <CkTabs tabs={tabs} value={view} onChange={setPick} />}
+      <div className="pd"><div className="pd-body"><DistView view={view} d={d} goTo={setPick} /></div></div>
+    </>
+  );
+}
+
+window.Distribuicao = Distribuicao;

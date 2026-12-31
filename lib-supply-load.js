@@ -72,3 +72,28 @@ export function loadQty(row, { daysUntilLoad, cycleDays }) {
     : Math.round(need * 1000) / 1000;
   return { daily, projected, target, need };
 }
+
+// Entregas em que ainda dá tempo de pedir. O pedido fecha `cutoffDays` dias
+// antes da entrega, às `cutoffTime` ("HH:MM"; vazio = fim do dia).
+export function orderWindows({ loadDays, cutoffDays = 1, cutoffTime = null }, now = new Date(), count = 3) {
+  return upcomingLoadDates(loadDays, now, count + 7).map((date) => {
+    const closesAt = _addDays(date, -(Number(cutoffDays) || 0));
+    const [h, m] = String(cutoffTime || "23:59").split(":").map(Number);
+    closesAt.setHours(h, m, 0, 0);
+    return { date, closesAt };
+  }).filter((w) => w.closesAt > now).slice(0, count);
+}
+
+// Quanto a unidade deve pedir para chegar bem até a entrega seguinte.
+// row: { qty, reorder, max, usage30d, inTransit, ordered, unit }
+export function suggestOrder(row, { loadDays, loadDate, now = new Date() }) {
+  const inTransit = (Number(row.inTransit) || 0) + (Number(row.ordered) || 0);
+  const { need } = loadQty({ ...row, inTransit }, {
+    daysUntilLoad: loadDate ? daysUntil(loadDate, now) : 0,
+    cycleDays: loadDate ? cycleDaysAfter(loadDays, loadDate) : 0,
+  });
+  // Teto: o máximo cadastrado pela central, quando existe.
+  const max = Number(row.max) || 0;
+  if (max > 0) return Math.max(Math.min(need, Math.round((max - (Number(row.qty) || 0) - inTransit) * 1000) / 1000), 0);
+  return need;
+}

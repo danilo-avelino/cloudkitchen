@@ -7,7 +7,7 @@ const _stRoles = ["Super Admin", "Gestor de marca", "Operador cozinha", "Estoqui
 const _stRoleToDb = { "Super Admin": "owner", "Gestor de marca": "manager", "Operador cozinha": "kitchen", "Estoquista": "stock", "Contador": "accountant", "Visualização": "viewer" };
 const _ST_MODULES = [
   { id: "dashboard", label: "Dashboard" }, { id: "stock", label: "Estoque" }, { id: "production", label: "Produção" },
-  { id: "supply", label: "Cadeia de suprimentos" }, { id: "distribution", label: "Central" }, { id: "recipes", label: "Fichas técnicas" },
+  { id: "distribution", label: "Distribuição" }, { id: "recipes", label: "Fichas técnicas" },
   { id: "pdv", label: "PDV" }, { id: "revenue", label: "Faturamento" }, { id: "loyalty", label: "Cartão Fidelidade" }, { id: "requests", label: "Requisições" },
   { id: "purchases", label: "Compras" }, { id: "cmv", label: "CMV & margem" }, { id: "finance", label: "Financeiro" },
   { id: "boletos", label: "Boletos" }, { id: "dre", label: "DRE & Fechamento" }, { id: "settings", label: "Configurações" },
@@ -16,7 +16,7 @@ const _ST_ALL_MODS = _ST_MODULES.map((m) => m.id);
 const _ST_PRESETS = {
   "Super Admin": _ST_ALL_MODS, "Gestor de marca": _ST_ALL_MODS.filter((m) => m !== "settings"),
   "Operador cozinha": ["dashboard", "stock", "requests", "recipes", "production"],
-  "Estoquista": ["dashboard", "stock", "requests", "purchases", "production", "supply", "boletos"],
+  "Estoquista": ["dashboard", "stock", "requests", "purchases", "production", "distribution", "boletos"],
   "Contador": ["dashboard", "revenue", "cmv", "finance", "boletos", "dre"], "Visualização": ["dashboard"],
 };
 function _stGenPwd() {

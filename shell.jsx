@@ -4,7 +4,7 @@
 // Catálogo único de módulos do app — espelha src/App.jsx e page-settings.jsx
 // "saas" é exclusivo do superadmin (gestão multi-tenant da plataforma).
 // "transformed" deixou de ser módulo próprio em 2026-07-12 — virou abas do módulo Produção.
-const APP_MODULES = ["dashboard","requests","stock","production","supply","distribution","recipes","pdv","revenue","delivery","cardapio","loyalty","staff","purchases","cmv","finance","boletos","dre","settings"];
+const APP_MODULES = ["dashboard","requests","stock","production","distribution","recipes","pdv","revenue","delivery","cardapio","loyalty","staff","purchases","cmv","finance","boletos","dre","settings"];
 const SUPERADMIN_MODULES = ["saas"];
 // Cartão Fidelidade: por enquanto só na unidade Terra Querida - Dom Severino.
 const LOYALTY_TENANT_IDS = ["2898f7ca-4df4-4bae-87aa-1b20893ba07d"];
@@ -20,7 +20,7 @@ const ROLE_DEFAULT_MODULES = {
   admin:      APP_MODULES,
   manager:    APP_MODULES.filter((m) => m !== "settings"),
   kitchen:    ["dashboard", "stock", "requests", "recipes", "production"],
-  stock:      ["dashboard", "stock", "requests", "purchases", "production", "supply", "boletos"],
+  stock:      ["dashboard", "stock", "requests", "purchases", "production", "distribution", "boletos"],
   accountant: ["dashboard", "revenue", "cmv", "finance", "boletos", "dre"],
   viewer:     ["dashboard"],
 };
@@ -78,9 +78,8 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
   // Checklist financeiro: itens vencidos / próximos do vencimento neste mês.
   const [financeOverdue, setFinanceOverdue] = useState(0);
   const [financeSoon,    setFinanceSoon]    = useState(0);
-  // Rede de suprimentos: 'distribution' só p/ tenant central; 'supply' só p/
-  // tenant membro/convidado de alguma rede. null = ainda carregando (esconde).
-  const [supplyVis, setSupplyVis] = useState(null);
+  // Distribuição só aparece para a central e para quem recebe de uma (ou foi convidado).
+  const [distVis, setDistVis] = useState(false);
   // Produção: ordens de saída aguardando devolução (etapa crítica de desvio).
   // Tom escala com a idade da mais antiga: warn ≥4h, crit ≥12h.
   const [prodPending, setProdPending] = useState(0);
@@ -90,7 +89,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     if (!dbStatus.isOnline || !user?.tenantId) {
       setPendingReq(0);
       setFinanceOverdue(0); setFinanceSoon(0);
-      setSupplyVis({ distribution: false, supply: false });
+      setDistVis(false);
       setProdPending(0);
       return;
     }
@@ -127,10 +126,8 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
         setFinanceOverdue(over);
         setFinanceSoon(sn);
 
-        // Visibilidade dos módulos da rede de suprimentos (além do gate de módulos):
-        // Central só p/ tenant kind='distribution_center'; Suprimentos p/ quem tem
-        // convite (pendente ou aceito — o aceite mora lá) E p/ centrais de
-        // distribuição (pedido do usuário em 2026-07-12).
+        // Distribuição (além do gate de módulos): a central e quem tem convite,
+        // pendente ou aceito (o aceite mora lá dentro).
         const [ctx, memRes, prodRes, prodReqRes] = await Promise.all([
           typeof dbGetCurrentContext === "function" ? dbGetCurrentContext() : Promise.resolve(null),
           typeof dbSupplyMembershipStatus === "function" ? dbSupplyMembershipStatus(user.tenantId) : Promise.resolve({ data: { member: false } }),
@@ -146,11 +143,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
           ? Math.max(...pend.map((p) => Date.now() - new Date(p.issuedAt || Date.now()).getTime()))
           : 0;
         setProdPendingTone(oldestMs >= 12 * 3600000 ? "crit" : "warn");
-        const isCentral = ctx?.tenant?.kind === "distribution_center";
-        setSupplyVis({
-          distribution: isCentral,
-          supply: isCentral || memRes?.data?.member === true,
-        });
+        setDistVis(ctx?.tenant?.kind === "distribution_center" || memRes?.data?.member === true);
       } catch (e) {
         console.warn("[sidebar] falha ao carregar badges:", e);
       }
@@ -169,8 +162,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     // número não ajudava. Os avisos agora são eventos datados no sino.
     { id: "stock",      label: "Estoque",         icon: I.Stock },
     { id: "production", label: "Produção",        icon: I.Play,        badge: prodPending || null, badgeTone: prodPendingTone },
-    { id: "supply",       label: "Cadeia de suprimentos", icon: I.Truck },
-    { id: "distribution", label: "Central",       icon: I.Truck },
+    { id: "distribution", label: "Distribuição",  icon: I.Truck },
     { id: "recipes",    label: "Fichas técnicas", icon: I.Recipe },
     { id: "pdv",        label: "PDV",             icon: I.Command },
     { id: "revenue",    label: "Faturamento",     icon: I.Revenue },
@@ -186,13 +178,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
     { id: "agents",     label: "Agentes de IA",   icon: I.Command },
     { id: "settings",   label: "Configurações",   icon: I.Settings },
   ].filter((item) => has(item.id))
-   // Módulos da rede: além do gate de módulos, dependem do tipo/vínculo do
-   // tenant (carregados async — escondidos até supplyVis resolver).
-   .filter((item) => {
-     if (item.id === "distribution") return supplyVis?.distribution === true;
-     if (item.id === "supply")       return supplyVis?.supply === true;
-     return true;
-   });
+   .filter((item) => item.id !== "distribution" || distVis);
   // Atalho para a TV do Bônus CMV · Nippon (rota standalone #/bonus-nippon, não é módulo):
   // só para quem vê CMV e só na unidade que tem a operação Nippon.
   if (has("cmv") && window.NIPPON_OP_ID && (window.MOCK?.OPERATIONS || []).some((o) => o.id === window.NIPPON_OP_ID)) {
@@ -208,7 +194,7 @@ function Sidebar({ scope, setScope, page, setPage, opMenuOpen, setOpMenuOpen, us
   // Agrupamento do menu (visual 2026-12). Itens sem acesso somem; grupo vazio some.
   const NAV_GROUPS = [
     { title: null,         ids: ["dashboard"] },
-    { title: "Operação",   ids: ["requests", "stock", "production", "supply", "distribution", "recipes", "purchases", "delivery", "staff"] },
+    { title: "Operação",   ids: ["requests", "stock", "production", "distribution", "recipes", "purchases", "delivery", "staff"] },
     { title: "Vendas",     ids: ["pdv", "revenue", "cardapio", "loyalty"] },
     { title: "Financeiro", ids: ["cmv", "bonus-nippon", "finance", "boletos", "dre"] },
   ];
@@ -364,9 +350,8 @@ function Topbar({ page, scope, theme, setTheme, user, onLogout, onSwitchTenant, 
     saas: "Gestão SaaS",
     dashboard: "Dashboard",
     stock: "Estoque",
-    production: "Produção & Porcionamento",
-    supply: "Cadeia de suprimentos",
-    distribution: "Central de Distribuição",
+    production: "Produção",
+    distribution: "Distribuição",
     recipes: "Fichas técnicas",
     revenue: "Faturamento",
     delivery: "Logística",

@@ -4159,8 +4159,9 @@ async function dbStaffDeleteSector(id) {
 const _PROD_ORDER_FIELDS = `
   id, code, status, total_input_cost, input_weight, output_weight, yield_pct, waste_qty,
   notes, created_by, separated_at, separated_by, issued_at, issued_by, completed_at, completed_by, created_at,
-  inputs:production_order_inputs(id, stock_item_id, display_name, qty, unit, unit_cost, line_cost, sort_order),
-  outputs:production_order_outputs(id, stock_item_id, display_name, expected_qty, returned_qty, weight_qty, cost_share, unit_cost, sort_order)
+  recipe_id, batches, planned_for, responsible_name, team_id, team:production_teams(name),
+  inputs:production_order_inputs(id, stock_item_id, display_name, qty, unit, unit_cost, line_cost, returned_qty, sort_order),
+  outputs:production_order_outputs(id, stock_item_id, display_name, expected_qty, returned_qty, weight_qty, cost_share, unit_cost, ref_value, expires_at, storage, sort_order)
 `;
 
 function mapProductionOrderFromDb(row) {
@@ -4169,6 +4170,7 @@ function mapProductionOrderFromDb(row) {
     id: it.id, itemId: it.stock_item_id, name: it.display_name,
     qty: Number(it.qty) || 0, unit: it.unit,
     unitCost: Number(it.unit_cost) || 0, lineCost: Number(it.line_cost) || 0,
+    returnedQty: Number(it.returned_qty) || 0,
   }));
   const outputs = (row.outputs || []).slice().sort(sortLines).map((it) => ({
     id: it.id, itemId: it.stock_item_id, name: it.display_name,
@@ -4177,11 +4179,20 @@ function mapProductionOrderFromDb(row) {
     weightQty:   it.weight_qty   != null ? Number(it.weight_qty)   : null,
     costShare:   it.cost_share   != null ? Number(it.cost_share)   : null,
     unitCost:    it.unit_cost    != null ? Number(it.unit_cost)    : null,
+    refValue:    it.ref_value    != null ? Number(it.ref_value)    : null,
+    expiresAt:   it.expires_at || null,
+    storage:     it.storage || null,
   }));
   return {
     id:     row.id,
     code:   row.code || row.id?.slice(0, 8),
     status: row.status,
+    recipeId:    row.recipe_id || null,
+    batches:     row.batches != null ? Number(row.batches) : null,
+    plannedFor:  row.planned_for || null,
+    responsible: row.responsible_name || null,
+    teamId:   row.team_id || null,
+    teamName: row.team?.name || null,
     totalInputCost: row.total_input_cost != null ? Number(row.total_input_cost) : null,
     inputWeight:  row.input_weight  != null ? Number(row.input_weight)  : null,
     outputWeight: row.output_weight != null ? Number(row.output_weight) : null,
@@ -4230,17 +4241,18 @@ function prodOrderWithLiveWeights(order, stockItems) {
 
   let inputWeight = 0;
   for (const l of order.inputs || []) {
-    const w = _prodLineWeightKg(l.qty, l.unit, byId.get(l.itemId));
+    const w = _prodLineWeightKg(l.qty - (l.returnedQty || 0), l.unit, byId.get(l.itemId));
     if (w == null) { inputWeight = null; break; }
     inputWeight += w;
   }
   if (inputWeight == null || inputWeight <= 0) inputWeight = order.inputWeight;
 
-  // Saída é sempre em porções: o peso vem da porção atual do transformado.
+  // Saída estocada em kg/g já é o próprio peso; em unidade, vale a porção atual.
   let outputWeight = 0;
   for (const l of order.outputs || []) {
     if (!(l.returnedQty > 0)) continue;
-    const w = _prodLineWeightKg(l.returnedQty, "un", byId.get(l.itemId));
+    const outItem = byId.get(l.itemId);
+    const w = _prodLineWeightKg(l.returnedQty, outItem?.unit || "un", outItem);
     if (w == null) { outputWeight = null; break; }
     outputWeight += w;
   }
@@ -4284,7 +4296,8 @@ async function _maxProductionCodeSeq(tenantId) {
   return max;
 }
 
-// Cria ordem em rascunho. inputs: [{itemId, name, qty, unit}]; outputs: [{itemId, name, expectedQty}]
+// Cria ordem em rascunho. inputs: [{itemId, name, qty, unit}];
+// outputs: [{itemId, name, expectedQty, refValue}]
 async function dbInsertProductionOrder(tenantId, draft) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   const { data: { session } = {} } = await _client.auth.getSession();
@@ -4296,12 +4309,18 @@ async function dbInsertProductionOrder(tenantId, draft) {
     tenant_id:  tenantId,
     code:       code || null,
     status:     "draft",
+    recipe_id:  draft.recipeId || null,
+    batches:    Number(draft.batches) > 0 ? Number(draft.batches) : null,
+    planned_for: draft.plannedFor || null,
+    responsible_name: draft.responsible || null,
+    team_id:    draft.teamId || null,
     notes:      draft.notes || null,
     created_by: session?.user?.id || null,
   }).select("id, code").single();
 
   const isCodeClash = (e) => e?.code === "23505" && /tenant_id_code_key/.test(e?.message || "");
-  let { data: row, error } = await insertHeader(draft.code);
+  const firstCode = draft.code || `PRD-${String((await _maxProductionCodeSeq(tenantId)) + 1).padStart(4, "0")}`;
+  let { data: row, error } = await insertHeader(firstCode);
   for (let attempt = 0; isCodeClash(error) && attempt < 5; attempt++) {
     const next = (await _maxProductionCodeSeq(tenantId)) + 1 + attempt;
     ({ data: row, error } = await insertHeader(`PRD-${String(next).padStart(4, "0")}`));
@@ -4325,6 +4344,7 @@ async function dbInsertProductionOrder(tenantId, draft) {
     stock_item_id: it.itemId,
     display_name:  it.name,
     expected_qty:  it.expectedQty != null && Number(it.expectedQty) > 0 ? Number(it.expectedQty) : null,
+    ref_value:     Number(it.refValue) > 0 ? Number(it.refValue) : null,
     sort_order:    i,
   }));
   if (outputRows.length > 0) {
@@ -4398,9 +4418,8 @@ async function dbReplaceProductionOrderInputs(orderId, inputs) {
 }
 
 // Um UPDATE que não casa nenhuma linha é ambíguo: pode ser corrida de status ou
-// RLS barrando a escrita. Quem separa está no módulo Requisições, mas escreve em
-// production_orders (RLS: can_access_module 'production'), então a segunda
-// hipótese é real. Relê a ordem para dizer qual das duas foi.
+// RLS barrando a escrita (quem só vê as próprias requisições não separa).
+// Relê a ordem para dizer qual das duas foi.
 async function _explainProductionNoop(orderId, expected) {
   const { data } = await _client.from("production_orders")
     .select("id, status, separated_at").eq("id", orderId).maybeSingle();
@@ -4415,7 +4434,7 @@ async function _explainProductionNoop(orderId, expected) {
     return new Error("A ordem já foi separada (recarregue a página)");
   }
   // Estado bate com o esperado e mesmo assim nada mudou: falta permissão.
-  return new Error("Sem permissão para alterar esta ordem — o acesso ao módulo Produção é necessário para separar/entregar");
+  return new Error("Sem permissão para alterar esta ordem: é preciso ter o módulo Produção, ou Requisições com Estoque");
 }
 
 // Marca/desmarca a ordem como separada. Não mexe em status nem em estoque — é
@@ -4460,9 +4479,16 @@ async function dbIssueProductionOrder(orderId, userId) {
 // aproveitamento. O que a receita mandava produzir volta em expectedQty e é
 // regravado — inclusive nas linhas que não voltaram (returned 0), senão a ordem
 // concluída perderia o denominador da variância.
-// outputs: [{itemId, name, returnedQty, expectedQty?}]
-async function dbCompleteProductionOrder(orderId, outputs, userId) {
+// outputs:   [{itemId, name, returnedQty, expectedQty?, refValue?, expiresAt?, storage?}]
+// leftovers: [{id, qty}] — sobra de insumo que volta ao estoque
+async function dbCompleteProductionOrder(orderId, { outputs, leftovers, responsible }, userId) {
   if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  // Grava também o zero: numa segunda tentativa a sobra anterior não pode ficar.
+  for (const l of leftovers || []) {
+    const { error: lErr } = await _client.from("production_order_inputs")
+      .update({ returned_qty: Number(l.qty) || 0 }).eq("id", l.id).eq("order_id", orderId);
+    if (lErr) return { error: lErr };
+  }
   // Substitui as saídas (cobre re-tentativa e rascunhos antigos com saídas pré-definidas)
   const del = await _client.from("production_order_outputs").delete().eq("order_id", orderId);
   if (del.error) return { error: del.error };
@@ -4474,6 +4500,9 @@ async function dbCompleteProductionOrder(orderId, outputs, userId) {
       display_name:  o.name,
       expected_qty:  Number(o.expectedQty) > 0 ? Number(o.expectedQty) : null,
       returned_qty:  Number(o.returnedQty) || 0,
+      ref_value:     Number(o.refValue) > 0 ? Number(o.refValue) : null,
+      expires_at:    o.expiresAt || null,
+      storage:       o.storage || null,
       sort_order:    i,
     }));
   if (!rows.some((r) => r.returned_qty > 0)) {
@@ -4483,7 +4512,8 @@ async function dbCompleteProductionOrder(orderId, outputs, userId) {
   if (ins.error) return { error: ins.error };
 
   const { data, error } = await _client.from("production_orders")
-    .update({ status: "completed", completed_at: new Date().toISOString(), completed_by: userId || null })
+    .update({ status: "completed", completed_at: new Date().toISOString(), completed_by: userId || null,
+      ...(responsible ? { responsible_name: responsible } : {}) })
     .eq("id", orderId).eq("status", "issued")
     .select("id").maybeSingle();
   if (error) return { error };
@@ -4556,9 +4586,9 @@ async function dbDeleteProductionOrder(orderId) {
 
 // ---------- Receitas de produção (templates de lote) ------------------
 const _PROD_RECIPE_FIELDS = `
-  id, name, notes, created_at,
+  id, name, notes, storage, shelf_life_days, shelf_life_frozen_days, team_ids, created_at,
   inputs:production_recipe_inputs(id, stock_item_id, qty, unit, sort_order),
-  outputs:production_recipe_outputs(id, stock_item_id, expected_qty, sort_order)
+  outputs:production_recipe_outputs(id, stock_item_id, expected_qty, ref_value, sort_order)
 `;
 
 function mapProductionRecipeFromDb(row) {
@@ -4567,12 +4597,17 @@ function mapProductionRecipeFromDb(row) {
     id:    row.id,
     name:  row.name,
     notes: row.notes,
+    storage: row.storage || "refrigerado",
+    shelfDays: row.shelf_life_days != null ? Number(row.shelf_life_days) : null,
+    teamIds: row.team_ids || [],
+    shelfFrozenDays: row.shelf_life_frozen_days != null ? Number(row.shelf_life_frozen_days) : null,
     inputs: (row.inputs || []).slice().sort(sortLines).map((it) => ({
       itemId: it.stock_item_id, qty: Number(it.qty) || 0, unit: it.unit,
     })),
     outputs: (row.outputs || []).slice().sort(sortLines).map((it) => ({
       itemId: it.stock_item_id,
       expectedQty: it.expected_qty != null ? Number(it.expected_qty) : null,
+      refValue: it.ref_value != null ? Number(it.ref_value) : null,
     })),
   };
 }
@@ -4591,9 +4626,15 @@ async function dbListProductionRecipes(tenantId) {
 async function dbSaveProductionRecipe(tenantId, recipe) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   let recipeId = recipe.id || null;
+  const head = {
+    name: recipe.name, notes: recipe.notes || null,
+    storage: recipe.storage || "refrigerado",
+    team_ids: recipe.teamIds || [],
+    shelf_life_days: Number(recipe.shelfDays) > 0 ? Math.round(Number(recipe.shelfDays)) : null,
+    shelf_life_frozen_days: Number(recipe.shelfFrozenDays) > 0 ? Math.round(Number(recipe.shelfFrozenDays)) : null,
+  };
   if (recipeId) {
-    const { error } = await _client.from("production_recipes")
-      .update({ name: recipe.name, notes: recipe.notes || null }).eq("id", recipeId);
+    const { error } = await _client.from("production_recipes").update(head).eq("id", recipeId);
     if (error) return { data: null, error };
     const d1 = await _client.from("production_recipe_inputs").delete().eq("recipe_id", recipeId);
     if (d1.error) return { data: null, error: d1.error };
@@ -4601,7 +4642,7 @@ async function dbSaveProductionRecipe(tenantId, recipe) {
     if (d2.error) return { data: null, error: d2.error };
   } else {
     const { data, error } = await _client.from("production_recipes")
-      .insert({ tenant_id: tenantId, name: recipe.name, notes: recipe.notes || null })
+      .insert({ tenant_id: tenantId, ...head })
       .select("id").single();
     if (error) return { data: null, error };
     recipeId = data.id;
@@ -4617,6 +4658,7 @@ async function dbSaveProductionRecipe(tenantId, recipe) {
   const outputRows = (recipe.outputs || []).map((it, i) => ({
     recipe_id: recipeId, stock_item_id: it.itemId,
     expected_qty: it.expectedQty != null && Number(it.expectedQty) > 0 ? Number(it.expectedQty) : null,
+    ref_value: Number(it.refValue) > 0 ? Number(it.refValue) : null,
     sort_order: i,
   }));
   if (outputRows.length > 0) {
@@ -4637,8 +4679,182 @@ async function dbDeleteProductionRecipe(recipeId) {
   return { error: null };
 }
 
+// ---------- Equipes da cozinha -----------------------------------------
+async function dbListProductionTeams(tenantId) {
+  if (!isDbOnline() || !_client) return { data: [], error: null };
+  const { data, error } = await _client.from("production_teams")
+    .select("id, name, sort_order").eq("tenant_id", tenantId).eq("is_active", true)
+    .order("sort_order").order("created_at");
+  return { data: (data || []).map((r) => ({ id: r.id, name: r.name, sort: r.sort_order })), error: error || null };
+}
+
+// id nulo = criar. active false tira de uso sem apagar o histórico.
+async function dbSaveProductionTeam(tenantId, { id, name, sort, active }) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const patch = {};
+  if (name !== undefined) patch.name = name.trim();
+  if (sort !== undefined) patch.sort_order = sort;
+  if (active !== undefined) patch.is_active = active;
+  const q = id
+    ? _client.from("production_teams").update(patch).eq("id", id).eq("tenant_id", tenantId)
+    : _client.from("production_teams").insert({ tenant_id: tenantId, ...patch });
+  const { data, error } = await q.select("id").maybeSingle();
+  if (error?.code === "23505") return { error: new Error("já existe uma equipe com esse nome") };
+  if (error) return { error };
+  return { data, error: data ? null : new Error("sem permissão para mudar equipes") };
+}
+
+// ---------- Agenda, lotes e demanda ------------------------------------
+async function dbListProductionSchedules(tenantId) {
+  if (!isDbOnline() || !_client) return { data: [], error: null };
+  const { data, error } = await _client.from("production_schedules")
+    .select("id, recipe_id, weekday, batches").eq("tenant_id", tenantId);
+  if (error) return { data: [], error };
+  return { data: (data || []).map((r) => ({ id: r.id, recipeId: r.recipe_id, weekday: r.weekday, batches: Number(r.batches) || 0 })), error: null };
+}
+
+// batches 0 (ou vazio) tira a receita daquele dia.
+async function dbSetProductionSchedule(tenantId, recipeId, weekday, batches) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  if (!(Number(batches) > 0)) {
+    const { error } = await _client.from("production_schedules").delete()
+      .eq("tenant_id", tenantId).eq("recipe_id", recipeId).eq("weekday", weekday);
+    return { error };
+  }
+  const { error } = await _client.from("production_schedules").upsert(
+    { tenant_id: tenantId, recipe_id: recipeId, weekday, batches: Number(batches) },
+    { onConflict: "recipe_id,weekday" });
+  return { error };
+}
+
+const _LOT_FIELDS = "id, stock_item_id, code, source, production_order_id, transfer_id, origin_name, qty_initial, qty_left, made_at, expires_at, storage, responsible_name";
+function mapStockLotFromDb(r) {
+  return {
+    id: r.id, itemId: r.stock_item_id, code: r.code, source: r.source,
+    orderId: r.production_order_id, transferId: r.transfer_id, originName: r.origin_name,
+    qtyInitial: Number(r.qty_initial) || 0, qtyLeft: Number(r.qty_left) || 0,
+    madeAt: r.made_at, expiresAt: r.expires_at, storage: r.storage, responsible: r.responsible_name,
+  };
+}
+
+// open = só o que ainda tem saldo. A lista completa pagina (PostgREST corta em 1000).
+async function dbListStockLots(tenantId, { open = true, limit = 1000 } = {}) {
+  if (!isDbOnline() || !_client) return { data: [], error: null };
+  const rows = [];
+  for (let from = 0; from < limit; from += 1000) {
+    let q = _client.from("stock_lots").select(_LOT_FIELDS).eq("tenant_id", tenantId);
+    if (open) q = q.gt("qty_left", 0);
+    const { data, error } = await q.order("made_at", { ascending: false }).order("id")
+      .range(from, Math.min(from + 1000, limit) - 1);
+    if (error) return { data: [], error };
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return { data: rows.map(mapStockLotFromDb), error: null };
+}
+
+async function dbListLotsByOrder(orderId) {
+  if (!isDbOnline() || !_client) return { data: [], error: null };
+  const { data, error } = await _client.from("stock_lots").select(_LOT_FIELDS)
+    .eq("production_order_id", orderId).order("code");
+  return { data: (data || []).map(mapStockLotFromDb), error: error || null };
+}
+
+// Rastro do lote: para onde foi cada porção. Resolve requisição → marca e
+// transferência → unidade, que é o que se precisa saber num recolhimento.
+async function dbTraceStockLot(lotId) {
+  if (!isDbOnline() || !_client) return { data: [], error: null };
+  const { data, error } = await _client.from("stock_lot_moves")
+    .select("qty, created_at, movement:stock_movements(kind, reference_type, reference_id, operation_id, notes, performed_at, loss_reason)")
+    .eq("lot_id", lotId).order("created_at", { ascending: true });
+  if (error) return { data: [], error };
+  const moves = (data || []).map((r) => ({
+    qty: Number(r.qty) || 0, at: r.movement?.performed_at || r.created_at, kind: r.movement?.kind,
+    refType: r.movement?.reference_type || null, refId: r.movement?.reference_id || null,
+    operationId: r.movement?.operation_id || null, notes: r.movement?.notes || "",
+    lossReason: r.movement?.loss_reason || null, toName: null, refCode: null,
+  }));
+  const ids = (t) => [...new Set(moves.filter((m) => m.refType === t).map((m) => m.refId))];
+  const [tr, kr] = await Promise.all([
+    ids("supply_transfer").length ? _client.from("supply_transfers").select("id, code, to_name").in("id", ids("supply_transfer")) : { data: [] },
+    ids("kitchen_request").length ? _client.from("kitchen_requests").select("id, code").in("id", ids("kitchen_request")) : { data: [] },
+  ]);
+  const t = new Map((tr.data || []).map((r) => [r.id, r]));
+  const k = new Map((kr.data || []).map((r) => [r.id, r]));
+  for (const m of moves) {
+    if (t.has(m.refId)) { m.toName = t.get(m.refId).to_name; m.refCode = t.get(m.refId).code; }
+    if (k.has(m.refId)) m.refCode = k.get(m.refId).code;
+  }
+  return { data: moves, error: null };
+}
+
+// Descarte de um lote. Vira perda no Estoque, com motivo: aparece em Desperdícios.
+async function dbDiscardStockLot(tenantId, lot, { qty, reason, unitCost, notes }, userId) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const { error } = await _client.from("stock_movements").insert({
+    tenant_id: tenantId, stock_item_id: lot.itemId, lot_id: lot.id,
+    kind: reason === "vencido" ? "expiration" : "loss", loss_reason: reason,
+    qty: -Math.abs(Number(qty) || 0), unit_cost: Number(unitCost) || null,
+    notes: `Lote ${lot.code}${notes ? ` · ${notes}` : ""}`, performed_by: userId || null,
+  });
+  return { error };
+}
+
+// Quem está esperando produto: requisições da cozinha ainda não entregues e
+// pedidos de unidades ainda não despachados. itemIds limita aos produzidos.
+async function dbProductionDemand(tenantId, itemIds) {
+  if (!isDbOnline() || !_client) return { data: [], error: null };
+  const wanted = new Set(itemIds || []);
+  const [kr, sr, sent] = await Promise.all([
+    _client.from("kitchen_requests")
+      .select("id, code, requested_at, operation:operations(name), items:kitchen_request_items(stock_item_id, qty, separated_qty)")
+      .eq("tenant_id", tenantId).in("status", ["pending", "approved", "separated"]).limit(500),
+    _client.from("supply_requests")
+      .select("id, code, requester_name, delivery_date, items:supply_request_items(supplier_item_id, qty)")
+      .eq("supplier_tenant_id", tenantId).in("status", ["pending", "approved"]).limit(500),
+    _client.from("supply_transfers").select("request_id")
+      .eq("from_tenant_id", tenantId).eq("status", "sent").not("request_id", "is", null).limit(500),
+  ]);
+  const error = kr.error || sr.error || sent.error;
+  if (error) return { data: [], error };
+  const gone = new Set((sent.data || []).map((r) => r.request_id));
+  const out = [];
+  for (const r of kr.data || []) for (const it of r.items || []) {
+    if (wanted.has(it.stock_item_id)) out.push({ itemId: it.stock_item_id, qty: Number(it.separated_qty ?? it.qty) || 0, kind: "kitchen", who: r.operation?.name || "Cozinha", code: r.code, due: null });
+  }
+  for (const r of sr.data || []) {
+    if (gone.has(r.id)) continue;
+    for (const it of r.items || []) {
+      if (wanted.has(it.supplier_item_id)) out.push({ itemId: it.supplier_item_id, qty: Number(it.qty) || 0, kind: "unit", who: r.requester_name || "Unidade", code: r.code, due: r.delivery_date });
+    }
+  }
+  return { data: out, error: null };
+}
+
+// Passa um item que já existe para "produzido aqui": grava o peso da porção,
+// mínimo e máximo, e acerta o saldo com a contagem (ajuste de inventário).
+async function dbAdoptProducedItem(tenantId, item, { counted, portionQty, reorder, max }, userId) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const patch = { item_kind: "transformed" };
+  if (portionQty != null) { patch.portion_qty = portionQty > 0 ? portionQty : null; patch.portion_unit = "kg"; }
+  if (reorder != null) patch.reorder_point = Number(reorder) || 0;
+  if (max != null) patch.max_qty = Number(max) > 0 ? Number(max) : null;
+  const { data, error } = await _client.from("stock_items").update(patch)
+    .eq("id", item.id).select("id, current_qty").maybeSingle();
+  if (error) return { error };
+  if (!data) return { error: new Error("Sem permissão para alterar itens do Estoque") };
+  if (counted == null) return { error: null };
+  const delta = Number(counted) - Number(data.current_qty);
+  if (Math.abs(delta) < 0.0001) return { error: null };
+  const { error: mErr } = await _client.from("stock_movements").insert({
+    tenant_id: tenantId, stock_item_id: item.id, kind: "adjust", qty: delta,
+    notes: "Contagem ao passar o item para Produção", performed_by: userId || null,
+  });
+  return { error: mErr };
+}
+
 // =====================================================================
-// REDE DE SUPRIMENTOS (módulos 'supply' e 'distribution')
+// REDE DE SUPRIMENTOS (módulo 'distribution')
 // Rede = central de distribuição + tenants membros. Transferências mudam de
 // status por UPDATE simples — triggers SECURITY DEFINER no banco fazem os
 // efeitos (baixa/entrada, ledger de gastos, lançamentos financeiros).
@@ -4707,12 +4923,13 @@ async function dbSupplyCatalog(viewerId, supplierId) {
 
 const _SUPPLY_TRANSFER_FIELDS = `
   id, central_tenant_id, from_tenant_id, to_tenant_id, from_name, to_name, code, status,
-  request_id, direct_to_kitchen, receive_operation_id, total_value, notes,
+  request_id, direct_to_kitchen, receive_operation_id, total_value, notes, delivery_date,
   received_value, divergence_value, divergence_notes,
   created_at, sent_at, received_at,
   items:supply_transfer_items(id, from_item_id, to_item_id, display_name, item_kind, category_name,
     qty, unit, unit_cost, portion_qty, portion_unit, sort_order,
-    direct_to_kitchen, receive_operation_id, received_qty, divergence_reason)
+    direct_to_kitchen, receive_operation_id, received_qty, divergence_reason,
+    ordered_qty, lot_id, picked_at)
 `;
 
 function mapSupplyTransferFromDb(row) {
@@ -4729,6 +4946,9 @@ function mapSupplyTransferFromDb(row) {
       // null = não conferido no recebimento (assume o enviado)
       receivedQty: it.received_qty != null ? Number(it.received_qty) : null,
       divergenceReason: it.divergence_reason || null,
+      orderedQty: it.ordered_qty != null ? Number(it.ordered_qty) : null,
+      lotId: it.lot_id || null,
+      pickedAt: it.picked_at || null,
     }));
   return {
     id: row.id,
@@ -4740,6 +4960,7 @@ function mapSupplyTransferFromDb(row) {
     code: row.code || row.id?.slice(0, 8),
     status: row.status,
     requestId: row.request_id,
+    deliveryDate: row.delivery_date || null,
     // Flag da transferência (linhas antigas) OU qualquer item marcado — usado só
     // pra exibição; o efeito no recebimento é decidido item a item.
     directToKitchen: !!row.direct_to_kitchen || items.some((it) => it.directToKitchen),
@@ -4784,7 +5005,7 @@ async function dbSupplyTransferDestinations(ids) {
   return { data: map, error: null };
 }
 
-// Cria transferência em rascunho. items: [{fromItemId, name, qty, unit}]
+// Cria transferência em rascunho. items: [{fromItemId, name, qty, unit, orderedQty}]
 async function dbSupplyCreateTransfer(t) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   const { data: { session } = {} } = await _client.auth.getSession();
@@ -4793,7 +5014,7 @@ async function dbSupplyCreateTransfer(t) {
     from_tenant_id:    t.fromTenantId,
     to_tenant_id:      t.toTenantId,
     request_id:        t.requestId || null,
-    direct_to_kitchen: !!t.directToKitchen,
+    delivery_date:     t.deliveryDate || null,
     notes:             t.notes || null,
     created_by:        session?.user?.id || null,
   }).select("id, code").single();
@@ -4803,6 +5024,7 @@ async function dbSupplyCreateTransfer(t) {
     from_item_id: it.fromItemId,
     display_name: it.name,
     qty:          Number(it.qty) || 0,
+    ordered_qty:  it.orderedQty != null ? Number(it.orderedQty) : null,
     unit:         it.unit || "un",
     sort_order:   i,
   }));
@@ -4811,6 +5033,26 @@ async function dbSupplyCreateTransfer(t) {
     if (iErr) return { data: row, error: iErr };
   }
   return { data: row, error: null };
+}
+
+// Grava uma linha da separação (quantidade, lote escolhido, conferida ou não).
+async function dbSupplyPickItem(itemId, { qty, lotId, picked }) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const { data, error } = await _client.from("supply_transfer_items")
+    .update({ qty: Number(qty) || 0, lot_id: lotId || null, picked_at: picked ? new Date().toISOString() : null })
+    .eq("id", itemId).select("id").maybeSingle();
+  if (error) return { error };
+  if (!data) return { error: new Error("Item não encontrado nesta carga (recarregue)") };
+  return { error: null };
+}
+
+async function dbSupplyAddTransferItems(transferId, items, fromOrder = 0) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const { error } = await _client.from("supply_transfer_items").insert((items || []).map((it, i) => ({
+    transfer_id: transferId, from_item_id: it.fromItemId, display_name: it.name,
+    qty: Number(it.qty) || 0, unit: it.unit || "un", sort_order: fromOrder + i,
+  })));
+  return { error };
 }
 
 // draft → sent (trigger: guard de saldo + baixa no remetente + total)
@@ -4848,7 +5090,7 @@ async function dbSupplyReceiveTransfer(transfer, { items, notes } = {}) {
 
 // Divergências de recebimento da rede: linhas conferidas com diferença +
 // os recebimentos do período (denominador do % de divergência). Alimenta a
-// aba Divergências da Central e da Cadeia de suprimentos.
+// conta de cada unidade (Distribuição) e o Resultado da Produção.
 async function dbSupplyDivergences(tenantId, { limit = 3000 } = {}) {
   if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
   const scope = `from_tenant_id.eq.${tenantId},to_tenant_id.eq.${tenantId},central_tenant_id.eq.${tenantId}`;
@@ -4939,7 +5181,7 @@ async function dbSupplyDeleteTransfer(id) {
 
 const _SUPPLY_REQUEST_FIELDS = `
   id, central_tenant_id, requester_tenant_id, supplier_tenant_id, requester_name, supplier_name,
-  code, status, notes, rejection_reason, requested_at, responded_at, created_at,
+  code, status, notes, rejection_reason, requested_at, responded_at, created_at, delivery_date,
   items:supply_request_items(id, supplier_item_id, display_name, qty, unit, sort_order)
 `;
 
@@ -4955,6 +5197,7 @@ function mapSupplyRequestFromDb(row) {
     status: row.status,
     notes: row.notes,
     rejectionReason: row.rejection_reason,
+    deliveryDate: row.delivery_date || null,
     requestedAt: row.requested_at,
     respondedAt: row.responded_at,
     items: (row.items || []).slice()
@@ -4984,6 +5227,7 @@ async function dbSupplyCreateRequest(r) {
     central_tenant_id:   r.centralId,
     requester_tenant_id: r.requesterId,
     supplier_tenant_id:  r.supplierId,
+    delivery_date:       r.deliveryDate || null,
     notes:               r.notes || null,
   }).select("id, code").single();
   if (error) return { data: null, error };
@@ -5000,6 +5244,23 @@ async function dbSupplyCreateRequest(r) {
     if (iErr) return { data: row, error: iErr };
   }
   return { data: row, error: null };
+}
+
+// Pedido ainda não separado pode ser corrigido: troca itens, entrega e recado.
+async function dbSupplyUpdateRequest(id, r) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const { data, error } = await _client.from("supply_requests")
+    .update({ delivery_date: r.deliveryDate || null, notes: r.notes || null })
+    .eq("id", id).eq("status", "pending").select("id").maybeSingle();
+  if (error) return { error };
+  if (!data) return { error: new Error("A central já começou a separar este pedido") };
+  const del = await _client.from("supply_request_items").delete().eq("request_id", id);
+  if (del.error) return { error: del.error };
+  const { error: iErr } = await _client.from("supply_request_items").insert((r.items || []).map((it, i) => ({
+    request_id: id, supplier_item_id: it.supplierItemId, display_name: it.name,
+    qty: Number(it.qty) || 0, unit: it.unit || "un", sort_order: i,
+  })));
+  return { error: iErr };
 }
 
 // approve/reject (fornecedor) · cancel (solicitante). Trigger valida os lados.
@@ -5146,26 +5407,49 @@ async function dbSupplyAssortmentRemove(centralId, unitId, unitItemId) {
   return { error };
 }
 
-// Dias de carregamento por unidade (0=dom … 6=sáb): { [unitTenantId]: number[] }.
-// A RLS de supply_members já libera a leitura para membros da central.
-async function dbSupplyLoadDays(centralId) {
+// Combinado de entrega de cada unidade: dias (0=dom … 6=sáb) e até quando pedir.
+// { [unitTenantId]: { loadDays, cutoffDays, cutoffTime } }
+async function dbSupplyDelivery(centralId, unitId = null) {
   if (!isDbOnline() || !_client) return { data: {}, error: new Error("DB offline") };
-  const { data, error } = await _client.from("supply_members")
-    .select("member_tenant_id, load_days")
+  let q = _client.from("supply_members")
+    .select("member_tenant_id, load_days, order_cutoff_days, order_cutoff_time")
     .eq("central_tenant_id", centralId);
+  if (unitId) q = q.eq("member_tenant_id", unitId);
+  const { data, error } = await q;
   if (error) return { data: {}, error };
   const map = {};
-  for (const r of data || []) map[r.member_tenant_id] = (r.load_days || []).map(Number);
+  for (const r of data || []) map[r.member_tenant_id] = {
+    loadDays: (r.load_days || []).map(Number),
+    cutoffDays: Number(r.order_cutoff_days) || 0,
+    cutoffTime: r.order_cutoff_time ? String(r.order_cutoff_time).slice(0, 5) : null,
+  };
   return { data: map, error: null };
 }
 
-async function dbSupplySetLoadDays(centralId, unitId, days) {
-  if (!isDbOnline() || !_client) return { data: null, error: new Error("DB offline") };
-  const { data, error } = await _client.rpc("supply_set_load_days", {
-    p_central: centralId, p_unit: unitId, p_days: days || [],
+async function dbSupplySetDelivery(centralId, unitId, { loadDays, cutoffDays, cutoffTime }) {
+  if (!isDbOnline() || !_client) return { error: new Error("DB offline") };
+  const { error } = await _client.rpc("supply_set_delivery", {
+    p_central: centralId, p_unit: unitId, p_days: loadDays || [],
+    p_cutoff_days: Number(cutoffDays) || 0, p_cutoff_time: cutoffTime || "",
   });
-  if (error) return { data: null, error };
-  return { data: (data || []).map(Number), error: null };
+  return { error };
+}
+
+// Itens que a unidade recebe da central, com saldo, consumo, a caminho e já pedido.
+async function dbSupplyOrderLines(centralId, unitId) {
+  if (!isDbOnline() || !_client) return { data: [], error: new Error("DB offline") };
+  const { data, error } = await _client.rpc("supply_order_lines", { p_central: centralId, p_unit: unitId });
+  if (error) return { data: [], error };
+  return {
+    data: (data || []).map((r) => ({
+      unitItemId: r.unit_item_id, centralItemId: r.central_item_id, name: r.name, unit: r.unit,
+      itemKind: r.item_kind, category: r.category_name,
+      qty: Number(r.current_qty) || 0, reorder: Number(r.reorder_point) || 0, max: _supNum(r.max_qty),
+      usage30d: Number(r.usage30d) || 0, inTransit: Number(r.in_transit_qty) || 0,
+      ordered: Number(r.ordered_qty) || 0, cost: Number(r.unit_cost) || 0,
+    })),
+    error: null,
+  };
 }
 
 // Reposição sugerida (abaixo do mínimo → completa até o máximo, descontando
@@ -5264,6 +5548,8 @@ Object.assign(window, {
   dbSeparateProductionOrder, dbUnseparateProductionOrder, dbReplaceProductionOrderInputs,
   dbListProductionPending, dbCountProductionRequestsPending,
   dbListProductionRecipes, dbSaveProductionRecipe, dbDeleteProductionRecipe,
+  dbListProductionTeams, dbSaveProductionTeam, dbListProductionSchedules, dbSetProductionSchedule, dbProductionDemand, dbAdoptProducedItem,
+  dbListStockLots, dbListLotsByOrder, dbTraceStockLot, dbDiscardStockLot,
   mapProductionOrderFromDb, mapProductionRecipeFromDb, prodOrderWithLiveWeights,
   dbSupplyMembershipStatus,
   dbSupplyOverview, dbSupplyLookupByCode, dbSupplyInvite, dbSupplyRespondInvite, dbSupplyRemoveMember,
@@ -5274,7 +5560,8 @@ Object.assign(window, {
   dbSupplyListLedger, dbSupplyLedgerAdjust,
   dbSupplyUnitsSummary, dbSupplyUnitAssortment, dbSupplyAssortmentAdd,
   dbSupplyAssortmentSet, dbSupplyAssortmentRemove, dbSupplyReplenishment,
-  dbSupplyLoadDays, dbSupplySetLoadDays,
+  dbSupplyDelivery, dbSupplySetDelivery, dbSupplyOrderLines, dbSupplyUpdateRequest,
+  dbSupplyPickItem, dbSupplyAddTransferItems,
   mapSupplyTransferFromDb, mapSupplyRequestFromDb,
   dbSubscribeTable,
   getSession, useSession, matchMemberOps, allowedOperations,

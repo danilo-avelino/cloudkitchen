@@ -6,15 +6,14 @@
 // permite lançar mobile PÁGINA POR PÁGINA sem quebrar o resto.
 
 // id → componente mobile dedicado (lidos lazy do window no render).
-const MOBILE_PAGE_IDS = ["dashboard", "stock", "purchases", "requests", "revenue", "cmv", "production", "finance", "recipes", "settings", "dre", "delivery", "cardapio", "loyalty", "pdv", "staff", "supply", "distribution", "boletos", "agents"];
+const MOBILE_PAGE_IDS = ["dashboard", "stock", "purchases", "requests", "revenue", "cmv", "production", "finance", "recipes", "settings", "dre", "delivery", "cardapio", "loyalty", "pdv", "staff", "distribution", "boletos", "agents"];
 
 // Config de navegação (espelha shell.jsx · label + ícone por módulo).
 const MNAV = [
   { id: "dashboard",    label: "Dashboard",       icon: "Dashboard" },
   { id: "stock",        label: "Estoque",          icon: "Stock" },
   { id: "production",   label: "Produção",         icon: "Play" },
-  { id: "supply",       label: "Cadeia de suprimentos", short: "Cadeia", icon: "Truck" },
-  { id: "distribution", label: "Central",          icon: "Truck" },
+  { id: "distribution", label: "Distribuição",     icon: "Truck" },
   { id: "recipes",      label: "Fichas técnicas",  icon: "Recipe" },
   { id: "pdv",          label: "PDV",              icon: "Command" },
   { id: "revenue",      label: "Faturamento",      icon: "Revenue" },
@@ -34,11 +33,11 @@ const MNAV = [
 const MNAV_BY_ID = Object.fromEntries(MNAV.map((n) => [n.id, n]));
 
 // Ordem de prioridade pra escolher os 4 atalhos da bottom nav.
-const MNAV_PRIORITY = ["dashboard", "requests", "stock", "purchases", "production", "pdv", "revenue", "cmv", "finance", "boletos", "dre", "recipes", "delivery", "supply", "distribution", "cardapio", "loyalty", "staff", "settings", "agents"];
+const MNAV_PRIORITY = ["dashboard", "requests", "stock", "purchases", "production", "pdv", "revenue", "cmv", "finance", "boletos", "dre", "recipes", "delivery", "distribution", "cardapio", "loyalty", "staff", "settings", "agents"];
 
 const M_TITLE = {
-  dashboard: "Dashboard", stock: "Estoque", production: "Produção", supply: "Cadeia de suprimentos",
-  distribution: "Central", recipes: "Fichas técnicas", revenue: "Faturamento",
+  dashboard: "Dashboard", stock: "Estoque", production: "Produção",
+  distribution: "Distribuição", recipes: "Fichas técnicas", revenue: "Faturamento",
   delivery: "Logística", cardapio: "Cardápio", loyalty: "Cartão Fidelidade", pdv: "PDV", staff: "Escala", requests: "Requisições",
   purchases: "Compras", cmv: "CMV & margem", finance: "Financeiro", boletos: "Boletos", dre: "DRE",
   agents: "Agentes de IA", settings: "Configurações", saas: "Gestão SaaS",
@@ -275,13 +274,13 @@ function DesktopPageRender({ page, Comp, scope, setPage, user, onLogout }) {
 // Nome do componente mobile dedicado por página.
 function mobileCompName(page) {
   return { dashboard: "MobileDashboard", stock: "MobileStock", purchases: "MobilePurchases", requests: "MobileRequestsBoard", revenue: "MobileRevenue", cmv: "MobileCMV", production: "MobileProduction", finance: "MobileFinance", recipes: "MobileRecipes", settings: "MobileSettings",
-    dre: "MobileDre", delivery: "MobileDelivery", cardapio: "MobileCardapio", loyalty: "MobileFidelidade", pdv: "MobilePdv", staff: "MobileEscala", boletos: "MobileBoletos", supply: "MobileSupply", distribution: "MobileDistribution", agents: "MobileAgents" }[page] || null;
+    dre: "MobileDre", delivery: "MobileDelivery", cardapio: "MobileCardapio", loyalty: "MobileFidelidade", pdv: "MobilePdv", staff: "MobileEscala", boletos: "MobileBoletos", distribution: "MobileDistribution", agents: "MobileAgents" }[page] || null;
 }
 // Nome do componente desktop por página (globais).
 function desktopCompName(page) {
   return {
-    dashboard: "Dashboard", stock: "Stock", production: "Production", supply: "Suprimentos",
-    distribution: "CentralDistribuicao", recipes: "Recipes", revenue: "Revenue",
+    dashboard: "Dashboard", stock: "Stock", production: "Production",
+    distribution: "Distribuicao", recipes: "Recipes", revenue: "Revenue",
     delivery: "DeliveryTimes", cardapio: "Cardapio", loyalty: "Fidelidade", pdv: "Pdv", staff: "Escala", requests: "Requests",
     purchases: "Purchases", cmv: "CMV", finance: "Finance", boletos: "Boletos", dre: "Dre",
     agents: "Agents", settings: "Settings", saas: "SuperAdmin",

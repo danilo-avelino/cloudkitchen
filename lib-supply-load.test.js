@@ -1,7 +1,7 @@
 // Testes do cálculo de carregamento. Rodar: `node --test lib-supply-load.test.js`
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { upcomingLoadDates, cycleDaysAfter, daysUntil, loadQty } from "./lib-supply-load.js";
+import { upcomingLoadDates, cycleDaysAfter, daysUntil, loadQty, orderWindows, suggestOrder } from "./lib-supply-load.js";
 
 // 2026-11-02 é uma segunda-feira
 const MON = new Date(2026, 10, 2, 15, 30);
@@ -53,4 +53,21 @@ test("sem consumo: completa até o mínimo", () => {
 test("item contável arredonda para cima", () => {
   const r = loadQty({ qty: 0, reorder: 0, usage30d: 10, inTransit: 0, unit: "un" }, { daysUntilLoad: 0, cycleDays: 4 });
   assert.equal(r.need, 2); // 1,33 → 2
+});
+
+test("prazo do pedido: fecha na véspera às 18h", () => {
+  const cfg = { loadDays: [2, 5], cutoffDays: 1, cutoffTime: "18:00" };
+  const w = orderWindows(cfg, MON, 2); // segunda 15:30, entrega terça fecha 18:00
+  assert.deepEqual(w.map((x) => x.date.getDate()), [3, 6]);
+  const tarde = orderWindows(cfg, new Date(2026, 10, 2, 18, 30), 1);
+  assert.equal(tarde[0].date.getDate(), 6);
+  assert.deepEqual(orderWindows({ loadDays: [] }, MON), []);
+});
+
+test("sugestão respeita o máximo e o que já foi pedido", () => {
+  const row = { qty: 5, reorder: 10, max: 30, usage30d: 300, inTransit: 0, ordered: 0, unit: "un" };
+  const opt = { loadDays: [2], loadDate: new Date(2026, 10, 3), now: MON };
+  assert.equal(suggestOrder(row, opt), 25);
+  assert.equal(suggestOrder({ ...row, ordered: 20 }, opt), 5);
+  assert.equal(suggestOrder({ ...row, max: 0 }, opt), 80);
 });

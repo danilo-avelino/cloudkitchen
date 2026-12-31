@@ -685,8 +685,7 @@ const USER_MODULES = [
   { id: "dashboard", label: "Dashboard"        },
   { id: "stock",     label: "Estoque"          },
   { id: "production", label: "Produção"        },
-  { id: "supply",     label: "Cadeia de suprimentos" },
-  { id: "distribution", label: "Central de Distribuição" },
+  { id: "distribution", label: "Distribuição"  },
   { id: "recipes",   label: "Fichas técnicas"  },
   { id: "pdv",       label: "PDV"              },
   { id: "revenue",   label: "Faturamento"      },
@@ -708,7 +707,7 @@ const ROLE_MODULE_PRESETS = {
   "Super Admin":      ALL_MODULE_IDS,
   "Gestor de marca":  ALL_MODULE_IDS.filter((m) => m !== "settings"),
   "Operador cozinha": ["dashboard", "stock", "requests", "recipes", "production"],
-  "Estoquista":       ["dashboard", "stock", "requests", "purchases", "production", "supply", "boletos"],
+  "Estoquista":       ["dashboard", "stock", "requests", "purchases", "production", "distribution", "boletos"],
   "Contador":         ["dashboard", "revenue", "cmv", "finance", "boletos", "dre"],
   "Visualização":     ["dashboard"],
 };

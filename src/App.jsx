@@ -16,8 +16,7 @@ const PAGE_SLUGS = {
   dashboard: "dashboard",
   stock:     "estoque",
   production:  "producao",
-  supply:      "cadeia-de-suprimentos",
-  distribution: "central",
+  distribution: "distribuicao",
   recipes:   "fichas-tecnicas",
   revenue:   "faturamento",
   delivery:  "logistica",
@@ -36,8 +35,9 @@ const PAGE_SLUGS = {
   saas:      "admin",
 };
 const SLUG_TO_PAGE = Object.fromEntries(Object.entries(PAGE_SLUGS).map(([id, s]) => [s, id]));
-// Slug legado: Transformados virou aba do módulo Produção (2026-07-12).
+// Endereços antigos: Transformados virou Produção; Central e Cadeia viraram Distribuição.
 SLUG_TO_PAGE["transformados"] = "production";
+SLUG_TO_PAGE["central"] = SLUG_TO_PAGE["cadeia-de-suprimentos"] = "distribution";
 // Rota standalone (tela cheia, sem shell): página mobile de lançamento de requisição.
 const MOBILE_SLUG = "mobile";
 // Rota standalone (tela cheia, sem shell): TV do Bônus CMV · Nippon. Exige o módulo CMV.
@@ -343,8 +343,7 @@ function AppShell({ t, setTweak, scope, setScope, page, setPage, opMenuOpen, set
           {page === "dashboard" && <Dashboard scope={scope} setPage={setPage} />}
           {page === "stock"     && <Stock scope={scope} />}
           {page === "production" && <Production scope={scope} />}
-          {page === "supply"     && <Suprimentos scope={scope} />}
-          {page === "distribution" && <CentralDistribuicao scope={scope} />}
+          {page === "distribution" && <Distribuicao scope={scope} />}
           {page === "recipes"   && <Recipes scope={scope} />}
           {page === "revenue"   && <Revenue scope={scope} />}
           {page === "delivery"  && <DeliveryTimes scope={scope} />}

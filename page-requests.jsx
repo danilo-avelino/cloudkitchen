@@ -219,7 +219,7 @@ function Requests({ scope, pdv }) {
           ? o.totalInputCost
           : (o.inputs || []).reduce((s, l) => s + l.qty * (costById[l.itemId] || 0), 0);
         return {
-          id: o.id, code: o.code, isProduction: true, status,
+          id: o.id, code: o.code, isProduction: true, status, team: o.teamName,
           items: (o.inputs || []).map((l) => [l.name, `${l.qty.toLocaleString("pt-BR")} ${l.unit}`, l.itemId]),
           itemsCount: (o.inputs || []).length,
           totalNum,
@@ -1216,7 +1216,7 @@ function ProductionRequestCard({ c, onAdvance, advancing, onRevert, reverting, o
   return (
     <div style={{ background: "var(--bg-1)", border: "1px solid var(--line)", borderRadius: 12, padding: 14, display: "flex", flexDirection: "column", gap: 12, borderColor: "var(--accent-line)" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: "var(--accent-soft)", color: "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>Produção</span>
+        <span style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: "var(--accent-soft)", color: "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>{c.team ? `Produção ${c.team}` : "Produção"}</span>
         <span className="tnum" style={{ fontSize: 12, color: "var(--fg-3)" }}>{c.code}</span>
         <span style={{ flex: 1 }} />
       </div>
@@ -1409,7 +1409,7 @@ function PrintTicket({ request, userName, tenantName }) {
       {request.isProduction ? (
         <div className="row">
           <span>Destino:</span>
-          <span className="bold">PRODUÇÃO</span>
+          <span className="bold">PRODUÇÃO{request.team ? ` ${request.team.toUpperCase()}` : ""}</span>
         </div>
       ) : (
         <>

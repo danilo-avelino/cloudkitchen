@@ -87,7 +87,7 @@ function MobileRequestsBoard({ scope = "all", onNew }) {
         ? o.totalInputCost
         : (o.inputs || []).reduce((s, l) => s + l.qty * (costById[l.itemId] || 0), 0);
       return {
-        id: o.id, code: o.code, isProduction: true, status,
+        id: o.id, code: o.code, isProduction: true, status, team: o.teamName,
         items: (o.inputs || []).map((l) => [l.name, `${l.qty.toLocaleString("pt-BR")} ${l.unit}`, l.itemId]),
         itemsCount: (o.inputs || []).length,
         total: "R$ " + (totalNum || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
@@ -241,7 +241,7 @@ function MobileRequestsBoard({ scope = "all", onNew }) {
             {prodList.map((c) => (
               <MobileCard key={c.id} onClick={() => setDetail(c)}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: "var(--accent-soft)", color: "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>Produção</span>
+                  <span style={{ display: "inline-flex", alignItems: "center", height: 22, padding: "0 9px", borderRadius: 999, background: "var(--accent-soft)", color: "var(--accent-bright)", fontSize: 12, fontWeight: 600 }}>{c.team ? `Produção ${c.team}` : "Produção"}</span>
                   <span className="tnum" style={{ fontSize: 12.5, color: "var(--fg-3)" }}>{c.code}</span>
                   <span style={{ flex: 1 }} />
                   <span className="tnum" style={{ fontSize: 14, color: "var(--fg-0)", fontWeight: 600 }}>{c.total}</span>
@@ -508,7 +508,7 @@ function RequestDetailSheet({ r, busy, ownOnly, onClose, onAdvance, onRevert, on
     <BottomSheet
       title={`${r.code || r.id}`}
       subtitle={r.isProduction
-        ? `🏭 Produção · ${r.itemsCount} insumo(s) · ${r.total}`
+        ? `🏭 Produção${r.team ? ` ${r.team}` : ""} · ${r.itemsCount} insumo(s) · ${r.total}`
         : `${_reqOpName(r)} · ${r.by || "—"} · ${_reqTime(r)}`}
       onClose={onClose}
       footer={ownOnly && r.status !== "pending" ? null :
