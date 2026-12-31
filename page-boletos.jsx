@@ -13,7 +13,7 @@
 // Excluir: o dono, qualquer boleto (RPC bill_delete); quem enviou, só antes do cadastro.
 // Compartilhado com page-mobile-boletos.jsx via window (useBoletosData, BoletoUploadModal…).
 
-import { PERIODOS, FILTRO_PADRAO, intervalo, filtrarBoletos } from "./lib-boletos-filtro.js";
+import { PERIODOS, FILTRO_PADRAO, intervalo, atrasado, filtrarBoletos } from "./lib-boletos-filtro.js";
 
 const _bolBRL = (v) => "R$ " + (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const _bolDate = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : "—");
@@ -151,44 +151,123 @@ function useBoletosData(user) {
   return { dbStatus, tid, loading, bills, subs, canFinance, isOwner, reload, groups };
 }
 
-// ---------- Filtro da aba "A pagar" (desktop e celular) ----------
+// ---------- Busca e filtro numa linha só (desktop e celular) ----------
 // Abre sempre no padrão: em aberto que vence até a próxima sexta, com os atrasados.
 function useBolFiltro(data) {
   const [filtro, setFiltro] = useState(FILTRO_PADRAO);
   const rows = useMemo(() => filtrarBoletos(data.bills, filtro, _bolToday()), [data.bills, filtro]);
-  return { filtro, setFiltro, rows };
+  const tudo = useMemo(() => filtrarBoletos(data.bills, { ...filtro, agendados: true, pagos: true }, _bolToday()), [data.bills, filtro]); // para os contadores
+  return { filtro, setFiltro, rows, tudo };
 }
-function BolFiltro({ filtro, setFiltro, rows, mobile }) {
-  const set = (patch) => setFiltro((f) => ({ ...f, ...patch }));
-  const { de, ate } = intervalo(filtro, _bolToday());
-  const mudou = Object.keys(FILTRO_PADRAO).some((k) => filtro[k] !== FILTRO_PADRAO[k]);
-  const invertido = filtro.periodo === "datas" && de && ate && de > ate;
-  const datas = de && ate ? (de === ate ? _bolDate(de) : `${_bolDate(de)} a ${_bolDate(ate)}`) : ate ? `até ${_bolDate(ate)}` : de ? `a partir de ${_bolDate(de)}` : null;
-  const campo = { height: mobile ? 44 : 34, borderRadius: mobile ? 10 : 9, fontSize: mobile ? 15 : 13, ...(mobile ? { width: "100%", minWidth: 0 } : { width: "auto" }) };
-  const check = (k, label) => (
-    <label style={{ display: "inline-flex", alignItems: "center", gap: 7, minHeight: campo.height, fontSize: mobile ? 14 : 13, color: "var(--fg-1)", cursor: "pointer" }}>
-      <input type="checkbox" checked={filtro[k]} onChange={(e) => set({ [k]: e.target.checked })} style={{ width: 16, height: 16 }} />
-      {label}
-    </label>
-  );
+const _bolFaixa = (periodo) => {
+  const { de, ate } = intervalo(periodo, _bolToday()), d = (x) => _bolDate(x).slice(0, 5);
+  return de && ate ? (de === ate ? d(de) : `${d(de)} a ${d(ate)}`) : ate ? `até ${d(ate)}` : de ? `desde ${d(de)}` : "";
+};
+// Quantidade, total e quantos estão atrasados na lista.
+function BolResumo({ rows }) {
+  const n = rows.filter((b) => b.status === "ready" && atrasado(b, _bolToday())).length;
   return (
-    <div role="group" aria-label="Filtros" style={{ padding: mobile ? "10px 14px 0" : "12px 32px 0", display: "flex", flexWrap: "wrap", alignItems: "center", gap: mobile ? "8px 16px" : "8px 14px" }}>
-      <select className="select" aria-label="Período do vencimento" value={filtro.periodo} onChange={(e) => set({ periodo: e.target.value })} style={campo}>
-        {PERIODOS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-      </select>
-      {filtro.periodo === "datas" && (
-        <div style={{ display: "flex", alignItems: "center", gap: 8, ...(mobile ? { width: "100%" } : null) }}>
-          <input className="input" type="date" aria-label="Vencimento de" value={filtro.de} onChange={(e) => set({ de: e.target.value })} style={campo} />
-          <span style={{ fontSize: 13, color: "var(--fg-3)" }}>até</span>
-          <input className="input" type="date" aria-label="Vencimento até" value={filtro.ate} onChange={(e) => set({ ate: e.target.value })} style={campo} />
+    <span className="tnum" role="status" style={{ fontSize: 13, color: "var(--fg-3)" }}>
+      {rows.length} {rows.length === 1 ? "boleto" : "boletos"}{n > 0 && <> · <span style={{ color: "var(--crit)", fontWeight: 600 }}>{n} {n === 1 ? "atrasado" : "atrasados"}</span></>} · <strong style={{ fontWeight: 600, color: "var(--fg-0)" }}>{_bolBRL(rows.reduce((s, b) => s + (Number(b.amount) || 0), 0))}</strong>
+    </span>
+  );
+}
+// Sem `filtro` (outras abas), só a busca.
+function BolBarra({ q, setQ, filtro: f, mobile }) {
+  const [aberto, setAberto] = useState(false);
+  const caixa = useRef(null);
+  useEffect(() => {
+    if (!aberto || mobile) return; // no celular quem fecha é o Modal
+    const fora = (e) => { if (!caixa.current?.contains(e.target)) setAberto(false); };
+    const esc = (e) => { if (e.key === "Escape") setAberto(false); };
+    document.addEventListener("mousedown", fora); document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", fora); document.removeEventListener("keydown", esc); };
+  }, [aberto, mobile]);
+
+  const alt = mobile ? 44 : 38, borda = "1px solid var(--line)";
+  const filtro = f?.filtro || FILTRO_PADRAO, set = (patch) => f.setFiltro((x) => ({ ...x, ...patch }));
+  const limpar = () => { f.setFiltro(FILTRO_PADRAO); setAberto(false); };
+  const mudou = Object.keys(FILTRO_PADRAO).some((k) => filtro[k] !== FILTRO_PADRAO[k]);
+  const invertido = filtro.periodo === "datas" && filtro.de && filtro.ate && filtro.de > filtro.ate;
+  const extras = Number(filtro.agendados) + Number(filtro.pagos);
+  const conta = (st) => (f?.tudo || []).filter((b) => b.status === st).length;
+  const ativo = (on) => (on ? { background: "linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg-1)", color: "var(--accent-bright)", borderColor: "var(--accent-line)" } : null);
+  const botao = { height: alt, borderRadius: 10, whiteSpace: "nowrap", fontSize: mobile ? 14 : 13 };
+
+  const datas = (
+    <>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
+        {[["de", "Vencimento de"], ["ate", "Vencimento até"]].map(([k, label]) => (
+          <input key={k} className="input" type="date" aria-label={label} value={filtro[k]} onChange={(e) => set({ periodo: "datas", [k]: e.target.value })} style={{ width: "100%", minWidth: 0, height: mobile ? 44 : 34, fontSize: mobile ? 14 : 12.5 }} />
+        ))}
+      </div>
+      {invertido && <div role="alert" style={{ marginTop: 6, fontSize: 12.5, color: "var(--crit)" }}>A data inicial é depois da final.</div>}
+    </>
+  );
+  const periodos = PERIODOS.filter((p) => p.id !== "datas");
+  const alternar = (k, label, st) => (
+    <button key={k} type="button" className="btn" aria-pressed={filtro[k]} aria-label={`Exibir ${label.toLowerCase()}`} onClick={() => set({ [k]: !filtro[k] })} style={{ ...botao, ...ativo(filtro[k]), ...(mobile ? { justifyContent: "center" } : null) }}>
+      {filtro[k] && <I.Check size={13} style={{ color: "inherit", stroke: "currentColor" }} />}{label} <span className="tnum" style={{ fontSize: 12, fontWeight: 400 }}>{conta(st)}</span>
+    </button>
+  );
+
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, padding: mobile ? "12px 14px 0" : "16px 32px 0" }}>
+      <div style={{ position: "relative", flex: "1 1 160px", minWidth: 0 }}>
+        <span aria-hidden="true" style={{ position: "absolute", left: 12, top: 0, height: alt, display: "flex", alignItems: "center", color: "var(--fg-3)", pointerEvents: "none" }}><I.Search size={15} /></span>
+        <input type="search" className="input" aria-label="Buscar por fornecedor, NF, valor, CNPJ, linha digitável ou data" value={q} onChange={(e) => setQ(e.target.value)}
+          placeholder={mobile && f ? "Buscar boleto" : "Buscar fornecedor, NF, valor, CNPJ, data…"} style={{ width: "100%", height: alt, paddingLeft: 36, borderRadius: 10, fontSize: mobile ? 15 : 13 }} />
+      </div>
+      {f && (
+        <div ref={caixa} style={{ position: "relative", flex: "none" }}>
+          <button type="button" className="btn" aria-haspopup="dialog" aria-expanded={aberto} title="Período do vencimento" onClick={() => setAberto((v) => !v)} style={{ ...botao, padding: "0 12px" }}>
+            <I.Calendar size={15} /> {PERIODOS.find((p) => p.id === filtro.periodo).curto}
+            {!mobile && <span className="tnum" style={{ fontWeight: 400, color: "var(--fg-3)" }}>{filtro.periodo === "sexta" ? _bolFaixa(filtro).slice(4) : _bolFaixa(filtro)}</span>}
+            {mobile && extras > 0 && <span className="tnum" style={{ minWidth: 22, height: 20, padding: "0 5px", display: "grid", placeItems: "center", borderRadius: 10, background: "var(--accent-bright)", color: "var(--accent-fg)", fontSize: 12, fontWeight: 600 }}>+{extras}</span>}
+            <I.Chevron size={13} />
+          </button>
+          {aberto && !mobile && (
+            <div role="dialog" aria-label="Período do vencimento" style={{ position: "absolute", right: 0, top: alt + 6, zIndex: 50, width: 312, padding: 6, background: "var(--bg-1)", border: borda, borderRadius: 14, boxShadow: "var(--shadow-float)" }}>
+              {periodos.map((p) => (
+                <button key={p.id} type="button" className="btn" data-variant="ghost" aria-pressed={filtro.periodo === p.id} onClick={() => { set({ periodo: p.id, de: "", ate: "" }); setAberto(false); }}
+                  style={{ width: "100%", height: 36, justifyContent: "space-between", padding: "0 10px", borderRadius: 9, ...(filtro.periodo === p.id ? { background: "var(--accent-soft)", color: "var(--accent-bright)" } : null) }}>
+                  {p.label}<span className="tnum" style={{ fontSize: 12, fontWeight: 400, color: "var(--fg-3)" }}>{_bolFaixa({ periodo: p.id }) || "sem limite"}</span>
+                </button>
+              ))}
+              <div style={{ marginTop: 6, padding: "10px 10px 8px", borderTop: "1px solid var(--line-soft)" }}>
+                <div style={{ marginBottom: 7, fontSize: 12, fontWeight: 500, color: "var(--fg-3)" }}>Escolher datas</div>
+                {datas}
+              </div>
+            </div>
+          )}
         </div>
       )}
-      {check("agendados", "Exibir agendados")}
-      {check("pagos", "Exibir pagos")}
-      {mudou && <CkBusyButton size="sm" style={mobile ? { height: 44 } : undefined} onClick={() => setFiltro(FILTRO_PADRAO)}>Voltar ao padrão</CkBusyButton>}
-      <span className="tnum" role="status" style={{ fontSize: 12.5, color: invertido ? "var(--crit)" : "var(--fg-3)", ...(mobile ? { width: "100%" } : { marginLeft: "auto" }) }}>
-        {invertido ? "A data inicial é depois da final." : `${datas ? `Vencimento ${datas}` : "Todas as datas"} · ${rows.length} boleto(s) · ${_bolBRL(rows.reduce((s, b) => s + (Number(b.amount) || 0), 0))}`}
-      </span>
+      {f && !mobile && <>
+        {alternar("agendados", "Agendados", "scheduled")}
+        {alternar("pagos", "Pagos", "paid")}
+        {mudou && <button type="button" className="btn" data-variant="ghost" aria-label="Voltar ao filtro padrão" title="Voltar ao filtro padrão" onClick={limpar} style={{ width: 38, height: alt, padding: 0, justifyContent: "center", flex: "none" }}><I.X size={14} /></button>}
+      </>}
+      {f && mobile && aberto && (
+        <Modal title="Filtrar boletos" subtitle="Pelo vencimento" onClose={() => setAberto(false)}
+          footer={<>
+            <CkBusyButton style={{ height: 44 }} disabled={!mudou} onClick={limpar}>Limpar</CkBusyButton>
+            <CkBusyButton variant="primary" style={{ height: 44, flex: 1, justifyContent: "center" }} onClick={() => setAberto(false)}>Ver {f.rows.length} {f.rows.length === 1 ? "boleto" : "boletos"}</CkBusyButton>
+          </>}>
+          <div style={{ display: "grid", gap: 12 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
+              {periodos.map((p) => (
+                <button key={p.id} type="button" className="btn" aria-pressed={filtro.periodo === p.id} onClick={() => set({ periodo: p.id, de: "", ate: "" })}
+                  style={{ ...botao, padding: "0 6px", justifyContent: "center", ...ativo(filtro.periodo === p.id) }}>{p.id === "sexta" ? "Até a próxima sexta" : p.label}</button>
+              ))}
+            </div>
+            <div>{datas}</div>
+            <div style={{ paddingTop: 12, borderTop: "1px solid var(--line-soft)" }}>
+              <div style={{ marginBottom: 7, fontSize: 13, fontWeight: 500, color: "var(--fg-3)" }}>Exibir também</div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>{alternar("agendados", "Agendados", "scheduled")}{alternar("pagos", "Pagos", "paid")}</div>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -875,14 +954,10 @@ function Boletos({ user }) {
       )}
 
       <CkTabs tabs={tabs} value={cur} onChange={setTab} style={{ marginTop: 20 }} />
-      <div style={{ padding: "16px 32px 0" }}>
-        <CkSearch value={q} onChange={setQ} width={420} placeholder="Buscar por fornecedor, NF, valor, CNPJ, linha digitável, data…" />
-      </div>
-
-      {cur === "pay" && <BolFiltro {...filtro} rows={payRows} />}
+      <BolBarra q={q} setQ={setQ} filtro={cur === "pay" ? { ...filtro, rows: payRows, tudo: F(filtro.tudo) } : null} />
       {cur === "pay" && <StoneBar data={data} stone={stone} style={{ margin: "16px 32px 0" }} />}
       {cur === "pay" && (
-        <CkTableCard title="A pagar" sub={stone.ready ? "Agende pela Stone ou marque o que foi feito no banco. A aprovação final do pagamento é sempre do dono, no app do banco." : "Agende no app do banco e marque aqui. A aprovação final do pagamento é sempre do dono, no banco."}
+        <CkTableCard title="A pagar" right={<BolResumo rows={payRows} />} sub={stone.ready ? "Agende pela Stone ou marque o que foi feito no banco. A aprovação final do pagamento é sempre do dono, no app do banco." : "Agende no app do banco e marque aqui. A aprovação final do pagamento é sempre do dono, no banco."}
           dense cols={`76px 76px minmax(110px, 1fr) 92px 112px minmax(170px, ${stone.ready ? 430 : 300}px)`}
           head={[{ label: "Vencimento" }, { label: "Competência" }, { label: "Beneficiário" }, { label: "Valor", align: "right" }, { label: "Status" }, { label: "", align: "right" }]}
           empty={q ? `Nada encontrado para “${q}” neste filtro.` : "Nenhum boleto neste filtro."}
@@ -1060,7 +1135,7 @@ function BoletoPayModal({ data, bill, onClose }) {
 }
 
 Object.assign(window, {
-  Boletos, useBoletosData, useBolFiltro, BolFiltro, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BoletoComprovanteModal, BoletoDetalhesModal, BolComprovanteDaDespesa, BolStatusPill,
+  Boletos, useBoletosData, useBolFiltro, BolBarra, BolResumo, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BoletoComprovanteModal, BoletoDetalhesModal, BolComprovanteDaDespesa, BolStatusPill,
   useStoneStatus, StoneBar, StoneScheduleModal, bolStoneCancel, BOL_STONE_STATUS,
   bolCopyLine, BolCopyTodayButton, bolOpenFile, bolArquivos, bolMatch, bolSetStatus, bolApproveSupplier, BoletoFornecedorModal, bolSubmitToast,
   _bolBRL, _bolDate, _bolDays, _bolCnpj, _bolLine, BOL_STATUS,

@@ -24,7 +24,7 @@ function MobileBoletos({ user }) {
     return <MobilePage><div style={{ padding: 24 }}><div style={{ fontSize: 12.5, color: "var(--warn)", padding: "12px 14px", background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: 8 }}>Boletos só ficam disponíveis com o banco de dados online.</div></div></MobilePage>;
   }
 
-  const { BolStatusPill, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BolCopyTodayButton, BolFiltro, StoneBar, StoneScheduleModal, _bolBRL, _bolDate, _bolDays, _bolCnpj } = window;
+  const { BolStatusPill, BoletoUploadModal, BoletoReviewModal, BoletoPayModal, BoletoDeleteModal, BolCopyTodayButton, BolBarra, BolResumo, StoneBar, StoneScheduleModal, _bolBRL, _bolDate, _bolDays, _bolCnpj } = window;
   const { toPay, review, history, suppliers, pendingSup } = data.groups;
   const tabs = data.canFinance ? [
     { id: "pay", label: "A pagar", count: toPay.length },
@@ -49,7 +49,7 @@ function MobileBoletos({ user }) {
     <MobilePage>
       <SegTabs value={cur} onChange={setView} options={tabs} />
       <MobileScroll>
-        <CkMSearch value={q} onChange={setQ} placeholder="Buscar fornecedor, NF, valor, CNPJ…" />
+        <BolBarra mobile q={q} setQ={setQ} filtro={cur === "pay" ? { ...filtro, rows: payRows, tudo: F(filtro.tudo) } : null} />
         {cur === "pay" && (
           <>
             <CkMKpis items={[
@@ -59,8 +59,8 @@ function MobileBoletos({ user }) {
             <div style={{ margin: "12px 14px 0", display: "grid" }}><BolCopyTodayButton bills={toPay} /></div>
             <StoneBar data={data} stone={stone} style={{ margin: "12px 14px 0" }} />
             <CkMTitle>{stone.ready ? "Agende pela Stone ou marque o que fez no banco" : "Agende no app do banco e marque aqui"}</CkMTitle>
-            <BolFiltro {...filtro} rows={payRows} mobile />
-            <CkMList style={{ marginTop: 12 }} empty={q ? `Nada encontrado para “${q}” neste filtro.` : "Nenhum boleto neste filtro."} rows={payRows.map((b) => ({
+            <div style={{ padding: "0 16px 10px" }}><BolResumo rows={payRows} /></div>
+            <CkMList empty={q ? `Nada encontrado para “${q}” neste filtro.` : "Nenhum boleto neste filtro."} rows={payRows.map((b) => ({
               key: b.id, title: name(b),
               sub: join(`vence ${_bolDate(b.due_date)}`, meta(b), b.description, b.status === "ready" && b.payment_error && `Stone: ${b.payment_error}`),
               value: _bolBRL(b.amount), valueSub: <BolStatusPill bill={b} />,

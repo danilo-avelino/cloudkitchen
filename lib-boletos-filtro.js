@@ -7,16 +7,16 @@ const partes = (s) => { const [y, m, d] = s.split("-").map(Number); return [y, m
 const soma = (s, n) => { const [y, m, d] = partes(s); return iso(y, m, d + n); };
 
 export const PERIODOS = [
-  { id: "sexta", label: "Vence até a próxima sexta" },
-  { id: "vencidos", label: "Já vencidos" },
-  { id: "hoje", label: "Vence hoje" },
-  { id: "7dias", label: "Próximos 7 dias" },
-  { id: "30dias", label: "Próximos 30 dias" },
-  { id: "mes", label: "Este mês" },
-  { id: "mes_que_vem", label: "Mês que vem" },
-  { id: "mes_passado", label: "Mês passado" },
-  { id: "todos", label: "Todos os períodos" },
-  { id: "datas", label: "Escolher datas…" },
+  { id: "sexta", label: "Vence até a próxima sexta", curto: "Até sexta" },
+  { id: "vencidos", label: "Já vencidos", curto: "Vencidos" },
+  { id: "hoje", label: "Vence hoje", curto: "Hoje" },
+  { id: "7dias", label: "Próximos 7 dias", curto: "7 dias" },
+  { id: "30dias", label: "Próximos 30 dias", curto: "30 dias" },
+  { id: "mes", label: "Este mês", curto: "Este mês" },
+  { id: "mes_que_vem", label: "Mês que vem", curto: "Mês que vem" },
+  { id: "mes_passado", label: "Mês passado", curto: "Mês passado" },
+  { id: "todos", label: "Todos os períodos", curto: "Todos" },
+  { id: "datas", label: "Escolher datas", curto: "Período" },
 ];
 
 export const FILTRO_PADRAO = { periodo: "sexta", de: "", ate: "", agendados: false, pagos: false };
@@ -44,6 +44,11 @@ export function intervalo(filtro, hoje) {
   }
 }
 
+// Vencido e não pago aparece em qualquer período, para ninguém esquecer dele.
+// Só não entra quando a pessoa pede datas passadas ou exatas.
+export const atrasado = (b, hoje) => b.status !== "paid" && !!b.due_date && b.due_date < hoje;
+const SEM_ATRASADOS = ["mes_passado", "datas"];
+
 // Em aberto e agendados pelo vencimento; os pagos ficam no fim, do mais recente ao mais antigo.
 export function filtrarBoletos(bills, filtro, hoje) {
   const { de, ate } = intervalo(filtro, hoje);
@@ -51,7 +56,7 @@ export function filtrarBoletos(bills, filtro, hoje) {
   const venc = (b) => String(b.due_date || "");
   return bills
     .filter((b) => status.includes(b.status))
-    .filter((b) => (!de && !ate) || (b.due_date && (!de || b.due_date >= de) && (!ate || b.due_date <= ate)))
+    .filter((b) => (!de && !ate) || (atrasado(b, hoje) && !SEM_ATRASADOS.includes(filtro.periodo)) || (b.due_date && (!de || b.due_date >= de) && (!ate || b.due_date <= ate)))
     .sort((a, b) => {
       const pa = a.status === "paid", pb = b.status === "paid";
       if (pa !== pb) return pa ? 1 : -1;

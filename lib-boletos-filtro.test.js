@@ -34,6 +34,13 @@ test("agendados e pagos entram quando ligados; pagos no fim", () => {
     ["atrasado", "agendado", "sex", "sab", "pago2", "pago1", "semdata"]);
 });
 
+test("vencido e não pago entra em qualquer período, menos em datas passadas ou escolhidas", () => {
+  for (const periodo of ["sexta", "vencidos", "hoje", "7dias", "30dias", "mes", "mes_que_vem", "todos"]) assert.equal(ids({ periodo })[0], "atrasado", periodo);
+  assert.deepEqual(ids({ periodo: "hoje", pagos: true }), ["atrasado"]); // pago antigo não volta
+  assert.deepEqual(ids({ periodo: "mes_passado" }), []);
+  assert.deepEqual(ids({ periodo: "datas", de: "2027-01-02" }), ["sab"]);
+});
+
 test("meses viram o ano", () => {
   assert.deepEqual(intervalo({ periodo: "mes" }, HOJE), { de: "2026-12-01", ate: "2026-12-31" });
   assert.deepEqual(intervalo({ periodo: "mes_que_vem" }, HOJE), { de: "2027-01-01", ate: "2027-01-31" });
